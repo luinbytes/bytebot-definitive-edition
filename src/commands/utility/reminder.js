@@ -3,77 +3,35 @@ const { db } = require('../../database');
 const { reminders } = require('../../database/schema');
 const { eq, and, count } = require('drizzle-orm');
 const embeds = require('../../utils/embeds');
-const { parseTime, formatDuration } = require('../../utils/timeParser');
+const { parseTime } = require('../../utils/timeParser');
 const { handleCommandError } = require('../../utils/errorHandlerUtil');
 
+const addSubcommands = require('../../utils/common/addSubcommands');
+
 const MAX_REMINDERS_PER_USER = 25;
+
+const reminderOptions = messageDescription => sub => sub
+    .addStringOption(option => option.setName('time')
+        .setDescription('Time until reminder (e.g., 10m, 2h, 3d, 2h 30m)').setRequired(true))
+    .addStringOption(option => option.setName('message').setDescription(messageDescription).setRequired(true).setMaxLength(1000));
+const idOption = description => sub => sub
+    .addIntegerOption(option => option.setName('id').setDescription(description).setRequired(true).setMinValue(1));
 
 module.exports = {
     register: false,
     data: new SlashCommandBuilder()
         .setName('reminder')
         .setDescription('Set and manage reminders')
-        .addSubcommandGroup(group => group
-            .setName('create')
-            .setDescription('Create new reminders')
-            .addSubcommand(subcommand =>
-                subcommand
-                    .setName('me')
-                    .setDescription('Set a personal DM reminder')
-                    .addStringOption(option =>
-                        option.setName('time')
-                            .setDescription('Time until reminder (e.g., 10m, 2h, 3d, 2h 30m)')
-                            .setRequired(true)
-                    )
-                    .addStringOption(option =>
-                        option.setName('message')
-                            .setDescription('What to remind you about')
-                            .setRequired(true)
-                            .setMaxLength(1000)
-                    )
-            )
-            .addSubcommand(subcommand =>
-                subcommand
-                    .setName('here')
-                    .setDescription('Set a reminder in this channel')
-                    .addStringOption(option =>
-                        option.setName('time')
-                            .setDescription('Time until reminder (e.g., 10m, 2h, 3d, 2h 30m)')
-                            .setRequired(true)
-                    )
-                    .addStringOption(option =>
-                        option.setName('message')
-                            .setDescription('What to remind about')
-                            .setRequired(true)
-                            .setMaxLength(1000)
-                    )
-            ))
-        .addSubcommandGroup(group => group
-            .setName('manage')
-            .setDescription('Review and cancel reminders')
-            .addSubcommand(subcommand =>
-                subcommand
-                    .setName('list')
-                    .setDescription('View your active reminders')
-            )
-            .addSubcommand(subcommand =>
-                subcommand
-                    .setName('cancel')
-                    .setDescription('Cancel a reminder')
-                    .addIntegerOption(option =>
-                        option.setName('id')
-                            .setDescription('Reminder ID (from /me reminder list)')
-                            .setRequired(true)
-                            .setMinValue(1)
-                    )
-            )
-            .addSubcommand(subcommand =>
-                subcommand
-                    .setName('snooze')
-                    .setDescription('Snooze an active reminder')
-                    .addIntegerOption(option => option.setName('id').setDescription('Reminder ID').setRequired(true).setMinValue(1))
-                    .addStringOption(option => option.setName('time').setDescription('New time until reminder').setRequired(true))
-            )),
+        .addSubcommandGroup(group => addSubcommands(group.setName('create').setDescription('Create new reminders'), [
+            ['me', 'Set a personal DM reminder', reminderOptions('What to remind you about')],
+            ['here', 'Set a reminder in this channel', reminderOptions('What to remind about')]
+        ]))
+        .addSubcommandGroup(group => addSubcommands(group.setName('manage').setDescription('Review and cancel reminders'), [
+            ['list', 'View your active reminders'],
+            ['cancel', 'Cancel a reminder', idOption('Reminder ID (from /me reminder list)')],
+            ['snooze', 'Snooze an active reminder', idOption('Reminder ID'), sub =>
+                sub.addStringOption(option => option.setName('time').setDescription('New time until reminder').setRequired(true))]
+        ])),
 
     longRunning: true,
     deferEphemeral: true,
@@ -83,10 +41,8 @@ module.exports = {
 
         switch (subcommand) {
             case 'me':
-                await handleRemindMe(interaction, client);
-                break;
             case 'here':
-                await handleRemindHere(interaction, client);
+                await handleCreate(interaction, client, subcommand === 'here');
                 break;
             case 'list':
                 await handleList(interaction, client);
@@ -101,94 +57,30 @@ module.exports = {
     }
 };
 
-/**
- * Handle /reminder me
- */
-async function handleRemindMe(interaction, client) {
+async function handleCreate(interaction, client, inChannel) {
     const timeInput = interaction.options.getString('time');
     const message = interaction.options.getString('message');
 
-    // Parse time
-    const parsedTime = parseTime(timeInput);
-    if (!parsedTime.success) {
-        return interaction.editReply({
-            embeds: [embeds.error('Invalid Time', parsedTime.error)]
-        });
-    }
-
-    // Check user reminder count
-    const countResult = await db.select({ count: count() })
-        .from(reminders)
-        .where(and(
-            eq(reminders.userId, interaction.user.id),
-            eq(reminders.active, true)
-        ))
-        .get();
-
-    if (countResult.count >= MAX_REMINDERS_PER_USER) {
-        return interaction.editReply({
-            embeds: [embeds.error(
-                'Reminder Limit Reached',
-                `You have reached the maximum of ${MAX_REMINDERS_PER_USER} active reminders. Use \`/me reminder list\` to manage them.`
-            )]
-        });
-    }
-
-    try {
-        // Insert reminder
-        const result = await db.insert(reminders).values({
-            userId: interaction.user.id,
-            guildId: null,
-            channelId: null,
-            message: message,
-            triggerAt: new Date(parsedTime.timestamp),
-            createdAt: new Date(),
-            active: true
-        }).returning().get();
-
-        // Schedule reminder
-        if (client.reminderService) {
-            client.reminderService.scheduleReminder(result);
+    if (inChannel) {
+        // Check if in guild
+        if (!interaction.guild) {
+            return interaction.editReply({
+                embeds: [embeds.error('Guild Only', 'Channel reminders can only be set in servers. Use `/me reminder add delivery:dm` in a server for DM reminders.')]
+            });
         }
 
-        const embed = embeds.success(
-            '✅ Reminder Set',
-            `I'll remind you **<t:${Math.floor(parsedTime.timestamp / 1000)}:R>** (<t:${Math.floor(parsedTime.timestamp / 1000)}:F>)\n\n**Message:** ${message}`
-        );
-        embed.setFooter({ text: `Reminder ID: ${result.id} • Use /me reminder cancel id:${result.id} to cancel` });
+        // Check bot permissions in channel
+        const botMember = await interaction.guild.members.fetch(client.user.id);
+        const permissions = interaction.channel.permissionsFor(botMember);
 
-        await interaction.editReply({ embeds: [embed] });
-
-    } catch (error) {
-        await handleCommandError(error, interaction, 'creating reminder');
-    }
-}
-
-/**
- * Handle /reminder here
- */
-async function handleRemindHere(interaction, client) {
-    const timeInput = interaction.options.getString('time');
-    const message = interaction.options.getString('message');
-
-    // Check if in guild
-    if (!interaction.guild) {
-        return interaction.editReply({
-            embeds: [embeds.error('Guild Only', 'Channel reminders can only be set in servers. Use `/me reminder add delivery:dm` in a server for DM reminders.')]
-        });
-    }
-
-    // Check bot permissions in channel
-    const botMember = await interaction.guild.members.fetch(client.user.id);
-    const permissions = interaction.channel.permissionsFor(botMember);
-
-    if (!permissions.has(PermissionFlagsBits.SendMessages)) {
-        return interaction.editReply({
-            embeds: [embeds.error(
-                'Missing Permissions',
-                "I don't have permission to send messages in this channel."
-            )]
-        });
+        if (!permissions.has(PermissionFlagsBits.SendMessages)) {
+            return interaction.editReply({
+                embeds: [embeds.error(
+                    'Missing Permissions',
+                    "I don't have permission to send messages in this channel."
+                )]
+            });
+        }
     }
 
     // Parse time
@@ -221,8 +113,8 @@ async function handleRemindHere(interaction, client) {
         // Insert reminder
         const result = await db.insert(reminders).values({
             userId: interaction.user.id,
-            guildId: interaction.guild.id,
-            channelId: interaction.channel.id,
+            guildId: inChannel ? interaction.guild.id : null,
+            channelId: inChannel ? interaction.channel.id : null,
             message: message,
             triggerAt: new Date(parsedTime.timestamp),
             createdAt: new Date(),
@@ -234,16 +126,18 @@ async function handleRemindHere(interaction, client) {
             client.reminderService.scheduleReminder(result);
         }
 
+        const timestamp = Math.floor(parsedTime.timestamp / 1000);
+        const introduction = inChannel ? "I'll send a reminder in this channel" : "I'll remind you";
         const embed = embeds.success(
             '✅ Reminder Set',
-            `I'll send a reminder in this channel **<t:${Math.floor(parsedTime.timestamp / 1000)}:R>** (<t:${Math.floor(parsedTime.timestamp / 1000)}:F>)\n\n**Message:** ${message}`
+            `${introduction} **<t:${timestamp}:R>** (<t:${timestamp}:F>)\n\n**Message:** ${message}`
         );
         embed.setFooter({ text: `Reminder ID: ${result.id} • Use /me reminder cancel id:${result.id} to cancel` });
 
         await interaction.editReply({ embeds: [embed] });
 
     } catch (error) {
-        await handleCommandError(error, interaction, 'creating channel reminder');
+        await handleCommandError(error, interaction, inChannel ? 'creating channel reminder' : 'creating reminder');
     }
 }
 
