@@ -269,15 +269,7 @@ class ReminderService {
             }
 
             // Clear timeout/interval
-            if (this.activeTimers.has(reminderId)) {
-                clearTimeout(this.activeTimers.get(reminderId));
-                this.activeTimers.delete(reminderId);
-            }
-
-            if (this.longDelayChecks.has(reminderId)) {
-                clearInterval(this.longDelayChecks.get(reminderId));
-                this.longDelayChecks.delete(reminderId);
-            }
+            this.clearReminderTimers(reminderId);
 
             logger.debug(`Cancelled reminder ${reminderId}`);
             return result[0];
@@ -302,12 +294,16 @@ class ReminderService {
             { reminderId, userId, operation: 'snooze' }
         );
         if (!result.length) throw new Error('Reminder not found or already inactive');
+        this.clearReminderTimers(reminderId);
+        this.scheduleReminder(result[0]);
+        return result[0];
+    }
+
+    clearReminderTimers(reminderId) {
         if (this.activeTimers.has(reminderId)) clearTimeout(this.activeTimers.get(reminderId));
         if (this.longDelayChecks.has(reminderId)) clearInterval(this.longDelayChecks.get(reminderId));
         this.activeTimers.delete(reminderId);
         this.longDelayChecks.delete(reminderId);
-        this.scheduleReminder(result[0]);
-        return result[0];
     }
 
     /**

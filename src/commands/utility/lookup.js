@@ -2,33 +2,30 @@ const { AttachmentBuilder, SlashCommandBuilder } = require('discord.js');
 const embeds = require('../../utils/embeds');
 const { evaluateExpression } = require('../../services/informationLookupService');
 const { UserFacingError } = require('../../utils/errorHandlerUtil');
+const addSubcommands = require('../../utils/common/addSubcommands');
+
+const textOption = (name, description, maxLength) => sub => sub
+    .addStringOption(option => option.setName(name).setDescription(description).setRequired(true).setMaxLength(maxLength));
+
+const data = addSubcommands(
+    new SlashCommandBuilder().setName('lookup').setDescription('Calculate, translate, and look up public information').setDMPermission(true),
+    [
+        ['calculate', 'Evaluate a mathematical expression', textOption('expression', 'Arithmetic expression', 500)],
+        ['qr', 'Generate a QR code for a website URL', textOption('url', 'HTTP or HTTPS website URL', 2048)],
+        ['screenshot', 'Capture a screenshot of a public HTTPS website', textOption('url', 'Public HTTPS website URL', 2048)],
+        ['weather', 'Check current weather for a location', textOption('location', 'City or place', 100)],
+        ['definition', 'Look up an Urban Dictionary definition', textOption('word', 'Word or phrase', 100)],
+        ['translate', 'Translate text to another language',
+            textOption('language', 'Language code or full name', 50), textOption('text', 'Text to translate', 2000)]
+    ]
+).addSubcommandGroup(group => addSubcommands(group.setName('github').setDescription('View information about a GitHub user.'), [
+    ['user', 'View information about a GitHub user.', textOption('username', 'GitHub username', 39)],
+    ['repository', 'Search public GitHub repositories', textOption('query', 'Repository name', 100)],
+    ['email', 'Find public commits authored by an email', textOption('email', 'Commit author email', 254)]
+]));
 
 module.exports = {
-    data: new SlashCommandBuilder()
-        .setName('lookup')
-        .setDescription('Calculate, translate, and look up public information')
-        .setDMPermission(true)
-        .addSubcommand(sub => sub.setName('calculate').setDescription('Evaluate a mathematical expression')
-            .addStringOption(option => option.setName('expression').setDescription('Arithmetic expression').setRequired(true).setMaxLength(500)))
-        .addSubcommand(sub => sub.setName('qr').setDescription('Generate a QR code for a website URL')
-            .addStringOption(option => option.setName('url').setDescription('HTTP or HTTPS website URL').setRequired(true).setMaxLength(2048)))
-        .addSubcommand(sub => sub.setName('screenshot').setDescription('Capture a screenshot of a public HTTPS website')
-            .addStringOption(option => option.setName('url').setDescription('Public HTTPS website URL').setRequired(true).setMaxLength(2048)))
-        .addSubcommand(sub => sub.setName('weather').setDescription('Check current weather for a location')
-            .addStringOption(option => option.setName('location').setDescription('City or place').setRequired(true).setMaxLength(100)))
-        .addSubcommand(sub => sub.setName('definition').setDescription('Look up an Urban Dictionary definition')
-            .addStringOption(option => option.setName('word').setDescription('Word or phrase').setRequired(true).setMaxLength(100)))
-        .addSubcommand(sub => sub.setName('translate').setDescription('Translate text to another language')
-            .addStringOption(option => option.setName('language').setDescription('Language code or full name').setRequired(true).setMaxLength(50))
-            .addStringOption(option => option.setName('text').setDescription('Text to translate').setRequired(true).setMaxLength(2000)))
-        .addSubcommandGroup(group => group.setName('github').setDescription('View information about a GitHub user.')
-            .addSubcommand(sub => sub.setName('user').setDescription('View information about a GitHub user.')
-                .addStringOption(option => option.setName('username').setDescription('GitHub username').setRequired(true).setMaxLength(39)))
-            .addSubcommand(sub => sub.setName('repository').setDescription('Search public GitHub repositories')
-                .addStringOption(option => option.setName('query').setDescription('Repository name').setRequired(true).setMaxLength(100)))
-            .addSubcommand(sub => sub.setName('email').setDescription('Find public commits authored by an email')
-                .addStringOption(option => option.setName('email').setDescription('Commit author email').setRequired(true).setMaxLength(254)))),
-
+    data,
     longRunning: true,
     sourceCategories: ['Information', 'Utility'],
 

@@ -2,36 +2,38 @@ const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
 const { boundedList, configOf } = require('../../services/roleAutomationService');
 const { messageToScript, sourceReply } = require('../../services/richContentService');
 const { fetchReadableMessage } = require('../../utils/messageAccess');
+const addSubcommands = require('../../utils/common/addSubcommands');
 
-const named = option => option.setName('name').setDescription('Saved embed name').setRequired(true).setMaxLength(32);
-const script = option => option.setName('script').setDescription('Message, embed, or Components V2 script').setRequired(true).setMaxLength(6000);
+const named = sub => sub.addStringOption(option => option.setName('name').setDescription('Saved embed name').setRequired(true).setMaxLength(32));
+const script = sub => sub.addStringOption(option => option.setName('script').setDescription('Message, embed, or Components V2 script').setRequired(true).setMaxLength(6000));
 
 module.exports = {
-    data: new SlashCommandBuilder().setName('embed').setDescription('Create and manage rich messages')
-        .addSubcommand(sub => sub.setName('create').setDescription('Send a script in this channel').addStringOption(script))
-        .addSubcommand(sub => sub.setName('copy').setDescription('Copy a message or published embed')
+    data: addSubcommands(new SlashCommandBuilder().setName('embed').setDescription('Create and manage rich messages'), [
+        ['create', 'Send a script in this channel', script],
+        ['copy', 'Copy a message or published embed', sub => sub
             .addStringOption(option => option.setName('message').setDescription('Message link or ID'))
             .addStringOption(option => option.setName('published').setDescription('Published embed ID'))
-            .addStringOption(option => option.setName('save_as').setDescription('Name for the copied published embed').setMaxLength(32)))
-        .addSubcommand(sub => sub.setName('save').setDescription('Save a reusable embed').addStringOption(named).addStringOption(script))
-        .addSubcommand(sub => sub.setName('list').setDescription('List your saved embeds'))
-        .addSubcommand(sub => sub.setName('raw').setDescription('Show saved embed source').addStringOption(named))
-        .addSubcommand(sub => sub.setName('rename').setDescription('Rename a saved embed').addStringOption(named)
-            .addStringOption(option => option.setName('new_name').setDescription('New name').setRequired(true).setMaxLength(32)))
-        .addSubcommand(sub => sub.setName('remove').setDescription('Remove a saved embed').addStringOption(named))
-        .addSubcommand(sub => sub.setName('publish').setDescription('Publish a saved embed for discovery').addStringOption(named)
+            .addStringOption(option => option.setName('save_as').setDescription('Name for the copied published embed').setMaxLength(32))],
+        ['save', 'Save a reusable embed', named, script],
+        ['list', 'List your saved embeds'],
+        ['raw', 'Show saved embed source', named],
+        ['rename', 'Rename a saved embed', named, sub =>
+            sub.addStringOption(option => option.setName('new_name').setDescription('New name').setRequired(true).setMaxLength(32))],
+        ['remove', 'Remove a saved embed', named],
+        ['publish', 'Publish a saved embed for discovery', named, sub => sub
             .addStringOption(option => option.setName('category').setDescription('Discovery category').setRequired(true).setMaxLength(32))
-            .addStringOption(option => option.setName('description').setDescription('Public description').setMaxLength(200)))
-        .addSubcommand(sub => sub.setName('published').setDescription('Browse published embeds')
-            .addStringOption(option => option.setName('category').setDescription('Optional exact category').setMaxLength(32)))
-        .addSubcommand(sub => sub.setName('unpublish').setDescription('Remove your published embed').addStringOption(named))
-        .addSubcommand(sub => sub.setName('colors').setDescription('View server embed colors'))
-        .addSubcommand(sub => sub.setName('setcolor').setDescription('Set a server embed color')
+            .addStringOption(option => option.setName('description').setDescription('Public description').setMaxLength(200))],
+        ['published', 'Browse published embeds', sub =>
+            sub.addStringOption(option => option.setName('category').setDescription('Optional exact category').setMaxLength(32))],
+        ['unpublish', 'Remove your published embed', named],
+        ['colors', 'View server embed colors'],
+        ['setcolor', 'Set a server embed color', sub => sub
             .addStringOption(option => option.setName('type').setDescription('information, success, error, or warning').setRequired(true)
                 .addChoices(...['information', 'success', 'error', 'warning'].map(value => ({ name: value, value }))))
-            .addStringOption(option => option.setName('color').setDescription('Six-digit hex color').setRequired(true)))
-        .addSubcommand(sub => sub.setName('resetcolors').setDescription('Reset all server embed colors')
-            .addBooleanOption(option => option.setName('confirm').setDescription('Confirm reset').setRequired(true))),
+            .addStringOption(option => option.setName('color').setDescription('Six-digit hex color').setRequired(true))],
+        ['resetcolors', 'Reset all server embed colors', sub =>
+            sub.addBooleanOption(option => option.setName('confirm').setDescription('Confirm reset').setRequired(true))]
+    ]),
     permissions: [], cooldown: 2, longRunning: true, deferEphemeral: true,
     async execute(interaction, client) {
         const service = client.richContentService;

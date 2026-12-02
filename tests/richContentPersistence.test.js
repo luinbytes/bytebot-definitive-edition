@@ -192,6 +192,28 @@ describe('rich-content persistence', () => {
         });
     });
 
+    test('rendering reads custom scripts and colors only when needed and reflects changes', async () => {
+        const guild = { id: 'guild1' };
+        const customNames = jest.spyOn(service, 'customNames');
+        const getEmbedColors = jest.spyOn(service, 'getEmbedColors');
+        expect(service.render('{content: Hello}', { guild }).content).toBe('Hello');
+        expect(service.render('{embed}$v{title: Explicit}$v{color: #abcdef}', { guild }).embeds[0].data.color).toBe(0xabcdef);
+        expect(customNames).not.toHaveBeenCalled();
+        expect(getEmbedColors).not.toHaveBeenCalled();
+
+        const buttons = '{cv2}$v{button: Rules && custom:rules}$v{button: Help && custom:help}';
+        const renderButtons = () => service.render(buttons, { guild }).components[0].toJSON().components;
+        expect(renderButtons().map(button => button.disabled)).toEqual([true, true]);
+        expect(customNames).toHaveBeenCalledTimes(1);
+        await service.saveCustom(guild.id, 'admin1', 'rules', '{content: Be kind}');
+        expect(renderButtons().map(button => button.disabled)).toEqual([false, true]);
+        expect(customNames).toHaveBeenCalledTimes(2);
+        expect(getEmbedColors).not.toHaveBeenCalled();
+
+        service.setEmbedColor(guild.id, 'information', '#123456', 'admin1');
+        expect(service.render('{embed}$v{title: Default}', { guild }).embeds[0].data.color).toBe(0x123456);
+    });
+
     test('pagination persists bot-owned pages and reaction navigation survives restart', async () => {
         service.client = { user: { id: 'bot1' } };
         const message = {
@@ -201,7 +223,7 @@ describe('rich-content persistence', () => {
             edit: jest.fn().mockResolvedValue({})
         };
         await service.setupPagination(message, 'admin1');
-        await service.addPaginationPage(message, '{embed}$v{title: Page two}', 'admin1');
+        expect(service.addPaginationPage(message, '{embed}$v{title: Page two}')).toBe(2);
 
         const remove = jest.fn().mockResolvedValue({});
         await service.handlePaginationReaction({ message, emoji: { name: '➡️' }, users: { remove } }, { id: 'user1', bot: false });

@@ -1,0 +1,622 @@
+{
+  "administration/pagination": {
+    "options": [
+      {
+        "type": 1,
+        "name": "set",
+        "description": "Register a ByteBot embed message",
+        "options": [
+          {
+            "type": 3,
+            "name": "message",
+            "description": "Message link or ID",
+            "required": true
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "add",
+        "description": "Append an embed page",
+        "options": [
+          {
+            "type": 3,
+            "name": "message",
+            "description": "Message link or ID",
+            "required": true
+          },
+          {
+            "type": 3,
+            "name": "script",
+            "description": "Embed script for the page",
+            "required": true,
+            "max_length": 6000
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "update",
+        "description": "Update an embed page",
+        "options": [
+          {
+            "type": 3,
+            "name": "message",
+            "description": "Message link or ID",
+            "required": true
+          },
+          {
+            "max_value": 10,
+            "min_value": 1,
+            "type": 4,
+            "name": "page",
+            "description": "One-based page number",
+            "required": true
+          },
+          {
+            "type": 3,
+            "name": "script",
+            "description": "Embed script for the page",
+            "required": true,
+            "max_length": 6000
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "remove",
+        "description": "Remove one embed page",
+        "options": [
+          {
+            "type": 3,
+            "name": "message",
+            "description": "Message link or ID",
+            "required": true
+          },
+          {
+            "max_value": 10,
+            "min_value": 1,
+            "type": 4,
+            "name": "page",
+            "description": "One-based page number",
+            "required": true
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "delete",
+        "description": "Delete pagination from a message",
+        "options": [
+          {
+            "type": 3,
+            "name": "message",
+            "description": "Message link or ID",
+            "required": true
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "reset",
+        "description": "Delete every pagination in this server",
+        "options": [
+          {
+            "name": "confirm",
+            "description": "Confirm permanent removal",
+            "required": true,
+            "type": 5
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "list",
+        "description": "List paginated embeds",
+        "options": []
+      },
+      {
+        "type": 1,
+        "name": "restorereactions",
+        "description": "Restore navigation reactions",
+        "options": [
+          {
+            "type": 3,
+            "name": "message",
+            "description": "Message link or ID",
+            "required": true
+          }
+        ]
+      }
+    ],
+    "name": "pagination",
+    "description": "Manage durable paginated embeds",
+    "default_member_permissions": "8192",
+    "dm_permission": false,
+    "type": 1
+  },
+  "utility/embed": {
+    "options": [
+      {
+        "type": 1,
+        "name": "create",
+        "description": "Send a script in this channel",
+        "options": [
+          {
+            "type": 3,
+            "name": "script",
+            "description": "Message, embed, or Components V2 script",
+            "required": true,
+            "max_length": 6000
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "copy",
+        "description": "Copy a message or published embed",
+        "options": [
+          {
+            "type": 3,
+            "name": "message",
+            "description": "Message link or ID",
+            "required": false
+          },
+          {
+            "type": 3,
+            "name": "published",
+            "description": "Published embed ID",
+            "required": false
+          },
+          {
+            "type": 3,
+            "name": "save_as",
+            "description": "Name for the copied published embed",
+            "required": false,
+            "max_length": 32
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "save",
+        "description": "Save a reusable embed",
+        "options": [
+          {
+            "type": 3,
+            "name": "name",
+            "description": "Saved embed name",
+            "required": true,
+            "max_length": 32
+          },
+          {
+            "type": 3,
+            "name": "script",
+            "description": "Message, embed, or Components V2 script",
+            "required": true,
+            "max_length": 6000
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "list",
+        "description": "List your saved embeds",
+        "options": []
+      },
+      {
+        "type": 1,
+        "name": "raw",
+        "description": "Show saved embed source",
+        "options": [
+          {
+            "type": 3,
+            "name": "name",
+            "description": "Saved embed name",
+            "required": true,
+            "max_length": 32
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "rename",
+        "description": "Rename a saved embed",
+        "options": [
+          {
+            "type": 3,
+            "name": "name",
+            "description": "Saved embed name",
+            "required": true,
+            "max_length": 32
+          },
+          {
+            "type": 3,
+            "name": "new_name",
+            "description": "New name",
+            "required": true,
+            "max_length": 32
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "remove",
+        "description": "Remove a saved embed",
+        "options": [
+          {
+            "type": 3,
+            "name": "name",
+            "description": "Saved embed name",
+            "required": true,
+            "max_length": 32
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "publish",
+        "description": "Publish a saved embed for discovery",
+        "options": [
+          {
+            "type": 3,
+            "name": "name",
+            "description": "Saved embed name",
+            "required": true,
+            "max_length": 32
+          },
+          {
+            "type": 3,
+            "name": "category",
+            "description": "Discovery category",
+            "required": true,
+            "max_length": 32
+          },
+          {
+            "type": 3,
+            "name": "description",
+            "description": "Public description",
+            "required": false,
+            "max_length": 200
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "published",
+        "description": "Browse published embeds",
+        "options": [
+          {
+            "type": 3,
+            "name": "category",
+            "description": "Optional exact category",
+            "required": false,
+            "max_length": 32
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "unpublish",
+        "description": "Remove your published embed",
+        "options": [
+          {
+            "type": 3,
+            "name": "name",
+            "description": "Saved embed name",
+            "required": true,
+            "max_length": 32
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "colors",
+        "description": "View server embed colors",
+        "options": []
+      },
+      {
+        "type": 1,
+        "name": "setcolor",
+        "description": "Set a server embed color",
+        "options": [
+          {
+            "type": 3,
+            "choices": [
+              {
+                "name": "information",
+                "value": "information"
+              },
+              {
+                "name": "success",
+                "value": "success"
+              },
+              {
+                "name": "error",
+                "value": "error"
+              },
+              {
+                "name": "warning",
+                "value": "warning"
+              }
+            ],
+            "name": "type",
+            "description": "information, success, error, or warning",
+            "required": true
+          },
+          {
+            "type": 3,
+            "name": "color",
+            "description": "Six-digit hex color",
+            "required": true
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "resetcolors",
+        "description": "Reset all server embed colors",
+        "options": [
+          {
+            "name": "confirm",
+            "description": "Confirm reset",
+            "required": true,
+            "type": 5
+          }
+        ]
+      }
+    ],
+    "name": "embed",
+    "description": "Create and manage rich messages",
+    "type": 1
+  },
+  "utility/lookup": {
+    "options": [
+      {
+        "type": 1,
+        "name": "calculate",
+        "description": "Evaluate a mathematical expression",
+        "options": [
+          {
+            "type": 3,
+            "name": "expression",
+            "description": "Arithmetic expression",
+            "required": true,
+            "max_length": 500
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "qr",
+        "description": "Generate a QR code for a website URL",
+        "options": [
+          {
+            "type": 3,
+            "name": "url",
+            "description": "HTTP or HTTPS website URL",
+            "required": true,
+            "max_length": 2048
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "screenshot",
+        "description": "Capture a screenshot of a public HTTPS website",
+        "options": [
+          {
+            "type": 3,
+            "name": "url",
+            "description": "Public HTTPS website URL",
+            "required": true,
+            "max_length": 2048
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "weather",
+        "description": "Check current weather for a location",
+        "options": [
+          {
+            "type": 3,
+            "name": "location",
+            "description": "City or place",
+            "required": true,
+            "max_length": 100
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "definition",
+        "description": "Look up an Urban Dictionary definition",
+        "options": [
+          {
+            "type": 3,
+            "name": "word",
+            "description": "Word or phrase",
+            "required": true,
+            "max_length": 100
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "translate",
+        "description": "Translate text to another language",
+        "options": [
+          {
+            "type": 3,
+            "name": "language",
+            "description": "Language code or full name",
+            "required": true,
+            "max_length": 50
+          },
+          {
+            "type": 3,
+            "name": "text",
+            "description": "Text to translate",
+            "required": true,
+            "max_length": 2000
+          }
+        ]
+      },
+      {
+        "type": 2,
+        "name": "github",
+        "description": "View information about a GitHub user.",
+        "options": [
+          {
+            "type": 1,
+            "name": "user",
+            "description": "View information about a GitHub user.",
+            "options": [
+              {
+                "type": 3,
+                "name": "username",
+                "description": "GitHub username",
+                "required": true,
+                "max_length": 39
+              }
+            ]
+          },
+          {
+            "type": 1,
+            "name": "repository",
+            "description": "Search public GitHub repositories",
+            "options": [
+              {
+                "type": 3,
+                "name": "query",
+                "description": "Repository name",
+                "required": true,
+                "max_length": 100
+              }
+            ]
+          },
+          {
+            "type": 1,
+            "name": "email",
+            "description": "Find public commits authored by an email",
+            "options": [
+              {
+                "type": 3,
+                "name": "email",
+                "description": "Commit author email",
+                "required": true,
+                "max_length": 254
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "name": "lookup",
+    "description": "Calculate, translate, and look up public information",
+    "dm_permission": true,
+    "type": 1
+  },
+  "utility/reminder": {
+    "options": [
+      {
+        "type": 2,
+        "name": "create",
+        "description": "Create new reminders",
+        "options": [
+          {
+            "type": 1,
+            "name": "me",
+            "description": "Set a personal DM reminder",
+            "options": [
+              {
+                "type": 3,
+                "name": "time",
+                "description": "Time until reminder (e.g., 10m, 2h, 3d, 2h 30m)",
+                "required": true
+              },
+              {
+                "type": 3,
+                "name": "message",
+                "description": "What to remind you about",
+                "required": true,
+                "max_length": 1000
+              }
+            ]
+          },
+          {
+            "type": 1,
+            "name": "here",
+            "description": "Set a reminder in this channel",
+            "options": [
+              {
+                "type": 3,
+                "name": "time",
+                "description": "Time until reminder (e.g., 10m, 2h, 3d, 2h 30m)",
+                "required": true
+              },
+              {
+                "type": 3,
+                "name": "message",
+                "description": "What to remind about",
+                "required": true,
+                "max_length": 1000
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": 2,
+        "name": "manage",
+        "description": "Review and cancel reminders",
+        "options": [
+          {
+            "type": 1,
+            "name": "list",
+            "description": "View your active reminders",
+            "options": []
+          },
+          {
+            "type": 1,
+            "name": "cancel",
+            "description": "Cancel a reminder",
+            "options": [
+              {
+                "min_value": 1,
+                "type": 4,
+                "name": "id",
+                "description": "Reminder ID (from /me reminder list)",
+                "required": true
+              }
+            ]
+          },
+          {
+            "type": 1,
+            "name": "snooze",
+            "description": "Snooze an active reminder",
+            "options": [
+              {
+                "min_value": 1,
+                "type": 4,
+                "name": "id",
+                "description": "Reminder ID",
+                "required": true
+              },
+              {
+                "type": 3,
+                "name": "time",
+                "description": "New time until reminder",
+                "required": true
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "name": "reminder",
+    "description": "Set and manage reminders",
+    "type": 1
+  }
+}
