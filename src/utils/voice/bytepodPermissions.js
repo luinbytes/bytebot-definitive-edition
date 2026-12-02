@@ -22,16 +22,27 @@ async function transferPodPermissions(channel, oldOwnerId, newOwnerId, updateOwn
     const overwrites = channel.permissionOverwrites;
     const oldOwnerHadConnect = overwrites.cache.get(oldOwnerId)?.allow.has(PermissionFlagsBits.Connect);
 
-    await updateOwner();
-    // Keep the previous owner's whitelist access when removing their management permissions.
+    // Fail closed: remove the old owner's management permissions (one retry) before the DB
+    // owner changes or the new owner is granted anything, so two users never manage the pod.
+    const revokeOldOwner = () => overwrites.edit(oldOwnerId, {
+        // Keep the previous owner's whitelist access when removing their management permissions.
+        ...(oldOwnerHadConnect && { Connect: true }),
+        ManageChannels: null,
+        MoveMembers: null
+    });
     try {
-        await overwrites.edit(oldOwnerId, {
-            ...(oldOwnerHadConnect && { Connect: true }),
-            ManageChannels: null,
-            MoveMembers: null
-        });
+        await revokeOldOwner();
     } catch (error) {
-        logger.debug(`Old BytePod owner permission edit failed: ${error.message}`);
+        logger.warn(`Old BytePod owner permission edit failed, retrying once: ${error.message}`);
+        await revokeOldOwner();
+    }
+    try {
+        await updateOwner();
+    } catch (error) {
+        // DB ownership is unchanged, so give the old owner their management permissions back.
+        await overwrites.edit(oldOwnerId, OWNER_PERMISSIONS).catch(restoreError =>
+            logger.warn(`Failed to restore BytePod owner permissions for ${oldOwnerId}: ${restoreError.message}`));
+        throw error;
     }
     await overwrites.edit(newOwnerId, OWNER_PERMISSIONS);
 
