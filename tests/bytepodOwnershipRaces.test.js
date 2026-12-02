@@ -794,3 +794,37 @@ describe('round 6: departures and attempts are tracked exactly', () => {
         expect(database.sqlite.prepare('SELECT original_owner_id FROM bytepods').pluck().get()).toBe('creator');
     });
 });
+
+describe('stale pod cleanup on hub join', () => {
+    test('the last owner moving to the hub, with their pod deleted mid-handler, leaves no transfer timer', async () => {
+        database.sqlite.exec('UPDATE bytepods SET owner_left_at = NULL');
+        const pod = makePod([]);
+        const { PermissionsBitField: Bits } = require('discord.js');
+        const hubChannel = { id: 'hub', parentId: null };
+        pod.guild.client = { user: { id: 'bot' } };
+        pod.guild.members = { cache: new Map([['bot', { permissions: new Bits(Bits.All) }]]) };
+        pod.guild.voiceStates = { cache: new Map([['old', { channelId: 'hub' }]]) };
+        pod.guild.channels.cache.set('hub', hubChannel);
+        // The pod still exists when the owner leaves; creation fails once the stale row is gone.
+        pod.guild.channels.create = jest.fn().mockRejectedValue(new Error('stop after cleanup'));
+        const oldMember = { id: 'old', user: { bot: false, tag: 'old#0001' }, send: jest.fn(), voice: { channelId: 'hub', disconnect: jest.fn() } };
+        const service = deferred();
+
+        const moving = voiceStateUpdate.execute(
+            { channelId: 'pod', channel: pod.channel },
+            { member: oldMember, guild: pod.guild, channelId: 'hub', channel: hubChannel, client: clientWith(service) }
+        );
+        // syncOwnerPresence armed the pinned 5-minute timer before the handler's first await.
+        expect(jest.getTimerCount()).toBe(1);
+        // The pod is deleted while the handler awaits.
+        pod.guild.channels.fetch.mockRejectedValue(Object.assign(new Error('Unknown Channel'), { code: 10003 }));
+        service.resolve();
+        await moving;
+        await flush();
+
+        expect(database.sqlite.prepare('SELECT COUNT(*) FROM bytepods').pluck().get()).toBe(0);
+        expect(jest.getTimerCount()).toBe(0);
+        await advance(5 * 60 * 1000 + 1);
+        expect(logger.debug.mock.calls.filter(([m]) => String(m).includes('[Transfer Timeout]'))).toEqual([]);
+    });
+});
