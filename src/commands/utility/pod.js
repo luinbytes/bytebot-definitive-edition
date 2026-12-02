@@ -1,42 +1,20 @@
 const { SlashCommandBuilder, ChannelType } = require('discord.js');
 const { executeAliasCommand } = require('../../utils/commandAlias');
 
+const SUBCOMMAND_ALIASES = new Map([
+    ['settings:name-style', 'namestyle'],
+    ['template:remove', 'delete'],
+    ['null:top', 'leaderboard']
+]);
+
 function aliasFor(interaction) {
     const group = interaction.options.getSubcommandGroup(false);
     const subcommand = interaction.options.getSubcommand(false);
-
-    if (group === 'settings') {
-        return {
-            commandName: 'bytepod',
-            requirePath: 'src/commands/utility/bytepod.js',
-            subcommand: subcommand === 'name-style' ? 'namestyle' : subcommand,
-            subcommandGroup: null
-        };
-    }
-
-    if (group === 'template') {
-        return {
-            commandName: 'bytepod',
-            requirePath: 'src/commands/utility/bytepod.js',
-            subcommand: subcommand === 'remove' ? 'delete' : subcommand,
-            subcommandGroup: 'template'
-        };
-    }
-
-    if (group === 'preset') {
-        return {
-            commandName: 'bytepod',
-            requirePath: 'src/commands/utility/bytepod.js',
-            subcommand,
-            subcommandGroup: 'preset'
-        };
-    }
-
     return {
         commandName: 'bytepod',
         requirePath: 'src/commands/utility/bytepod.js',
-        subcommand: subcommand === 'top' ? 'leaderboard' : subcommand,
-        subcommandGroup: null
+        subcommand: SUBCOMMAND_ALIASES.get(`${group ?? null}:${subcommand}`) ?? subcommand,
+        subcommandGroup: group === 'template' || group === 'preset' ? group : null
     };
 }
 
