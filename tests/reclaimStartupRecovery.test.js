@@ -5,7 +5,6 @@ const mockDbLog = {
     delete: jest.fn()
 };
 const mockRecordActivity = jest.fn();
-const mockScheduleOwnershipTransfer = jest.fn();
 const mockRecoverPendingIncidents = jest.fn().mockResolvedValue({ recovered: 0, remaining: 0, retryAfterMs: null, failures: [] });
 const mockAnalyticsInstances = [];
 
@@ -31,9 +30,6 @@ jest.mock('../src/services/activityStreakService', () => jest.fn().mockImplement
     cleanupOrphanedRoles: jest.fn().mockResolvedValue(undefined),
     recordActivity: mockRecordActivity
 })));
-jest.mock('../src/events/voiceStateUpdate', () => ({
-    scheduleOwnershipTransfer: mockScheduleOwnershipTransfer
-}));
 jest.mock('../src/services/antinukeService', () => ({
     recoverPendingIncidents: mockRecoverPendingIncidents
 }));
@@ -65,17 +61,69 @@ describe('stale BytePod reclaim reservations on startup', () => {
     let client;
     let channel;
 
-    function startupClient(messages, canReadHistory = true) {
-        const { PermissionFlagsBits, PermissionsBitField } = require('discord.js');
+    const { PermissionFlagsBits, PermissionsBitField } = require('discord.js');
+    const { Connect, ManageChannels, MoveMembers } = PermissionFlagsBits;
+    const flush = async () => { for (let i = 0; i < 100; i++) await Promise.resolve(); };
+    const advance = async ms => { await jest.advanceTimersByTimeAsync(ms); await flush(); };
+    const deferred = () => {
+        let resolve;
+        const promise = new Promise(r => { resolve = r; });
+        return { promise, resolve };
+    };
+    const member = id => ({ id, user: { bot: false } });
+    const owner = () => database.sqlite.prepare('SELECT owner_id AS o FROM bytepods WHERE channel_id = ?').get('pod').o;
+
+    // Overwrites that follow the edits they receive; `owner` starts with the full owner grant.
+    function statefulOverwrites() {
+        const cache = new Map();
+        const set = (id, allow) => cache.set(id, { id, type: 1, allow: new PermissionsBitField(allow), deny: new PermissionsBitField() });
+        set('owner', [Connect, ManageChannels, MoveMembers]);
+        const edit = jest.fn(async (id, perms) => {
+            const allow = new PermissionsBitField(cache.get(id)?.allow ?? 0n);
+            for (const [key, value] of Object.entries(perms)) {
+                if (value === true) allow.add(PermissionFlagsBits[key]);
+                else allow.remove(PermissionFlagsBits[key]);
+            }
+            set(id, allow.bitfield);
+        });
+        return { cache, edit };
+    }
+    const managers = () => [...channel.permissionOverwrites.cache.values()]
+        .filter(o => o.allow.has(ManageChannels)).map(o => o.id).sort();
+
+    // Voice events through the real handler.
+    const voice = () => jest.requireActual('../src/events/voiceStateUpdate');
+    const join = id => voice().execute({ channelId: null }, {
+        member: member(id), guild: channel.guild, channelId: 'pod', channel, client: {}
+    });
+    const leave = id => voice().execute({ channelId: 'pod', channel }, {
+        member: member(id), guild: channel.guild, channelId: null, channel: null, client: {}
+    });
+
+    // Start ready and run it until it is reading the pod's message history. Returns [startup promise]
+    // in an array so awaiting this helper does not also wait for startup.
+    async function startUntilHistoryFetch() {
+        const starting = require('../src/events/ready').execute(client);
+        for (let i = 0; i < 50 && !channel.messages.fetch.mock.calls.length; i++) await flush();
+        expect(channel.messages.fetch).toHaveBeenCalled();
+        return [starting];
+    }
+
+    function startupClient(messages, canReadHistory = true, memberIds = ['owner']) {
+        const members = new Map(memberIds.map(id => [id, member(id)]));
+        members.find = fn => [...members.values()].find(fn);
+        const guild = { id: 'guild', channels: { cache: new Map([['hub', {}]]), fetch: jest.fn(async () => channel) } };
         channel = {
-            members: new Map([['member', { id: 'member' }]]),
+            id: 'pod', guild, userLimit: 0, setUserLimit: jest.fn(),
+            members,
+            send: jest.fn().mockResolvedValue(undefined),
+            permissionOverwrites: statefulOverwrites(),
             delete: jest.fn(),
             messages: { fetch: jest.fn().mockImplementation(async () => messages) },
             permissionsFor: jest.fn(() => new PermissionsBitField(canReadHistory
                 ? [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory]
                 : [PermissionFlagsBits.ViewChannel]))
         };
-        const guild = { id: 'guild', channels: { fetch: jest.fn().mockResolvedValue(channel) } };
         client = {
             user: { id: 'bot', tag: 'ByteBot#0001', setPresence: jest.fn() },
             users: { fetch: jest.fn() },
@@ -98,9 +146,10 @@ describe('stale BytePod reclaim reservations on startup', () => {
         database = jest.requireActual('../src/database');
         await database.runMigrations();
         Object.assign(require('../src/database'), database);
-        database.sqlite.exec(`INSERT INTO bytepods (channel_id, guild_id, owner_id, original_owner_id, reclaim_request_pending)
+        database.sqlite.exec(`INSERT INTO guilds (id, voice_hub_channel_id) VALUES ('guild', 'hub');
+            INSERT INTO bytepods (channel_id, guild_id, owner_id, original_owner_id, reclaim_request_pending)
             VALUES ('pod', 'guild', 'owner', 'creator', 1)`);
-        mockDbLog.select.mockImplementation(async (table, fn) => table === 'bytepods' ? fn() : []);
+        mockDbLog.select.mockImplementation(async (table, fn) => fn());
         mockDbLog.update.mockImplementation(async (table, fn) => fn());
         mockDbLog.insert.mockResolvedValue(undefined);
         mockDbLog.delete.mockResolvedValue(undefined);
@@ -146,12 +195,16 @@ describe('stale BytePod reclaim reservations on startup', () => {
 
     test('keeps the reservation when messages cannot be read, and still resumes transfers', async () => {
         database.sqlite.exec("UPDATE bytepods SET owner_left_at = " + (Date.now() - 60000));
-        startupClient(collection([]));
+        startupClient(collection([]), true, ['member']);
         channel.messages.fetch.mockRejectedValue(new Error('Missing Access'));
         await require('../src/events/ready').execute(client);
         expect(pending()).toBe(1);
-        expect(mockScheduleOwnershipTransfer).toHaveBeenCalledWith(expect.anything(), 'pod', expect.any(Number),
-            0, { ownerId: 'owner', ownerLeftAt: expect.any(Number) });
+
+        client.stopReadyTasks();
+        await advance(4 * 60 * 1000 - 1);
+        expect(owner()).toBe('owner');
+        await advance(1);
+        expect(owner()).toBe('member');
     });
 
     test('keeps the reservation when a full page of messages has no prompt', async () => {
@@ -175,17 +228,13 @@ describe('stale BytePod reclaim reservations on startup', () => {
             const recent = collection([]);
             // While recovery reads history: the old request is denied and the creator rejoins,
             // so this process reserves again and sends a prompt the page above does not contain.
-            database.sqlite.exec(`UPDATE bytepods SET reclaim_request_pending = 0;
-                INSERT INTO guilds (id, voice_hub_channel_id) VALUES ('guild', 'hub');`);
-            const creator = { id: 'creator', user: { bot: false } };
-            const selectFallback = mockDbLog.select.getMockImplementation();
-            mockDbLog.select.mockImplementation(async (_table, fn) => fn());
+            database.sqlite.exec('UPDATE bytepods SET reclaim_request_pending = 0');
+            const creator = member('creator');
             await voiceJoin({ channelId: null }, {
                 member: creator, channelId: 'pod', client: {},
                 guild: { id: 'guild', channels: { cache: new Map([['hub', {}]]) } },
-                channel: { members: new Map([['creator', creator]]), send }
+                channel: { id: 'pod', members: new Map([['owner', member('owner')], ['creator', creator]]), send }
             });
-            mockDbLog.select.mockImplementation(selectFallback);
             return recent;
         });
         await require('../src/events/ready').execute(client);
@@ -199,13 +248,12 @@ describe('stale BytePod reclaim reservations on startup', () => {
         await require('../src/events/ready').execute(client);
         expect(pending()).toBe(0);
 
-        database.sqlite.exec("INSERT INTO guilds (id, voice_hub_channel_id) VALUES ('guild', 'hub')");
-        mockDbLog.select.mockImplementation(async (_table, fn) => fn());
-        const creator = { id: 'creator', user: { bot: false } };
+        const creator = member('creator');
         await jest.requireActual('../src/events/voiceStateUpdate').execute({ channelId: null }, {
             member: creator, channelId: 'pod', client: {},
             guild: { id: 'guild', channels: { cache: new Map([['hub', {}]]) } },
-            channel: { members: new Map([['creator', creator]]), send: jest.fn().mockResolvedValue(undefined) }
+            channel: { id: 'pod', members: new Map([['owner', member('owner')], ['creator', creator]]),
+                send: jest.fn().mockResolvedValue(undefined) }
         });
         expect(pending()).toBe(1);
         expect(require('../src/utils/voice/bytepodOwnershipState').reclaimReservationsSinceBoot.size).toBe(0);
@@ -220,7 +268,6 @@ describe('stale BytePod reclaim reservations on startup', () => {
     });
 
     test('leaves a complete owner grant alone on startup', async () => {
-        const { PermissionFlagsBits, PermissionsBitField } = require('discord.js');
         startupClient(collection([]));
         channel.permissionOverwrites = {
             cache: new Map([['owner', { id: 'owner', type: 1, deny: new PermissionsBitField(),
@@ -239,5 +286,52 @@ describe('stale BytePod reclaim reservations on startup', () => {
         });
         await require('../src/events/ready').execute(client);
         expect(pending()).toBe(1);
+    });
+
+    test('R1: a reclaim accepted while startup reads history leaves only the new owner managing', async () => {
+        startupClient(collection([]), true, ['owner', 'creator']);
+        const history = deferred();
+        channel.messages.fetch.mockImplementation(() => history.promise);
+        const [starting] = await startUntilHistoryFetch();
+
+        const interaction = {
+            channel, guild: channel.guild,
+            customId: 'bytepod_reclaim_accept_pod_creator',
+            user: { id: 'owner', tag: 'owner#0001' },
+            reply: jest.fn().mockResolvedValue(undefined),
+            followUp: jest.fn().mockResolvedValue(undefined),
+            message: { delete: jest.fn().mockResolvedValue(undefined) }
+        };
+        await require('../src/commands/utility/bytepod').handleInteraction(interaction);
+        expect(owner()).toBe('creator');
+
+        history.resolve(collection([]));
+        await starting;
+        expect(owner()).toBe('creator');
+        expect(managers()).toEqual(['creator']);
+    });
+
+    test('R2: an owner who returns and leaves during startup keeps the fresh grace period', async () => {
+        database.sqlite.exec("UPDATE bytepods SET owner_left_at = " + (Date.now() - 60000));
+        startupClient(collection([]), true, ['member']);
+        const history = deferred();
+        channel.messages.fetch.mockImplementation(() => history.promise);
+        const [starting] = await startUntilHistoryFetch();
+
+        channel.members.set('owner', member('owner'));
+        await join('owner');
+        await advance(1000);
+        channel.members.delete('owner');
+        await leave('owner');
+        const secondLeftAt = database.sqlite.prepare('SELECT owner_left_at AS t FROM bytepods').get().t;
+        expect(secondLeftAt).toBe(Date.now());
+
+        history.resolve(collection([]));
+        await starting;
+        client.stopReadyTasks();
+        await advance(5 * 60 * 1000 - 1);
+        expect(owner()).toBe('owner');
+        await advance(1);
+        expect(owner()).toBe('member');
     });
 });
