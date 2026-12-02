@@ -1,4 +1,5 @@
 const { SlashCommandBuilder } = require('discord.js');
+const { games, minBet, maxBet } = require('../../utils/economy/games');
 
 const amountOrAll = sub => sub
     .addIntegerOption(option => option.setName('amount').setDescription('Whole currency amount').setMinValue(1).setMaxValue(1000000000000))
@@ -10,7 +11,19 @@ const memberAmountReason = sub => sub
     .addStringOption(option => option.setName('reason').setDescription('Audit reason').setMinLength(1).setMaxLength(256).setRequired(true));
 
 const confirmation = sub => sub.addStringOption(option => option.setName('confirmation').setDescription('Code from the exact action preview').setMinLength(10).setMaxLength(10));
-const gameBet = sub => sub.addIntegerOption(option => option.setName('amount').setDescription('Wager from 10 to 1,000,000').setMinValue(10).setMaxValue(1000000).setRequired(true));
+function gameSubcommands(group) {
+    group.setName('game').setDescription('Play ByteBot-rules economy games');
+    for (const [name, { description, choice }] of Object.entries(games)) {
+        group.addSubcommand(sub => {
+            sub.setName(name).setDescription(description);
+            if (choice) sub.addStringOption(option => option.setName(choice.name).setDescription(choice.description)
+                .setRequired(true).addChoices(...Object.entries(choice.labels).map(([value, name]) => ({ name, value }))));
+            return sub.addIntegerOption(option => option.setName('amount').setDescription('Wager from 10 to 1,000,000')
+                .setMinValue(minBet).setMaxValue(maxBet).setRequired(true));
+        });
+    }
+    return group;
+}
 
 const data = new SlashCommandBuilder()
     .setName('economy')
@@ -74,25 +87,7 @@ const data = new SlashCommandBuilder()
     .addSubcommand(sub => sub.setName('rob').setDescription('Attempt to rob a member')
         .addUserOption(option => option.setName('member').setDescription('Member to rob').setRequired(true)))
     .addSubcommand(sub => sub.setName('leaderboard').setDescription('View the guild economy leaderboard'))
-    .addSubcommandGroup(group => group.setName('game').setDescription('Play ByteBot-rules economy games')
-        .addSubcommand(sub => gameBet(sub.setName('coinflip').setDescription('Bet on heads or tails')
-            .addStringOption(option => option.setName('side').setDescription('Coin side').setRequired(true)
-                .addChoices({ name: 'Heads', value: 'heads' }, { name: 'Tails', value: 'tails' }))))
-        .addSubcommand(sub => gameBet(sub.setName('dice').setDescription('Roll dice against ByteBot')))
-        .addSubcommand(sub => gameBet(sub.setName('gamble').setDescription('Try the ByteBot multiplier table')))
-        .addSubcommand(sub => gameBet(sub.setName('roulette').setDescription('Play ByteBot roulette')
-            .addStringOption(option => option.setName('bet').setDescription('Roulette bet').setRequired(true)
-                .addChoices(...['red', 'black', 'green', 'odd', 'even'].map(value => ({ name: value, value }))))))
-        .addSubcommand(sub => gameBet(sub.setName('highlow').setDescription('Guess higher or lower')
-            .addStringOption(option => option.setName('guess').setDescription('Card guess').setRequired(true)
-                .addChoices({ name: 'Higher', value: 'higher' }, { name: 'Lower', value: 'lower' }))))
-        .addSubcommand(sub => gameBet(sub.setName('slots').setDescription('Play ByteBot slots')))
-        .addSubcommand(sub => gameBet(sub.setName('plinko').setDescription('Drop a ByteBot plinko chip')))
-        .addSubcommand(sub => gameBet(sub.setName('bombs').setDescription('Reveal cells and avoid bombs')))
-        .addSubcommand(sub => gameBet(sub.setName('ladder').setDescription('Climb for larger returns')))
-        .addSubcommand(sub => gameBet(sub.setName('crash').setDescription('Cash out before the crash')))
-        .addSubcommand(sub => gameBet(sub.setName('scratch').setDescription('Play a scratch-card draw')))
-        .addSubcommand(sub => gameBet(sub.setName('blackjack').setDescription('Play blackjack against ByteBot'))))
+    .addSubcommandGroup(gameSubcommands)
     .addSubcommandGroup(group => group.setName('gang').setDescription('Manage guild-local gangs')
         .addSubcommand(sub => sub.setName('create').setDescription('Create a gang')
             .addStringOption(option => option.setName('name').setDescription('1-5 alphanumeric characters').setMinLength(1).setMaxLength(5).setRequired(true)))

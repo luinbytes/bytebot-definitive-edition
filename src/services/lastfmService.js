@@ -167,6 +167,15 @@ class LastfmService {
         return this.sqlite.prepare('SELECT * FROM lastfm_accounts WHERE user_id = ?').get(userId) || null;
     }
 
+    linkedUsers(memberIds, limit = 1000) {
+        if (!memberIds) {
+            return this.sqlite.prepare('SELECT user_id, username FROM lastfm_accounts ORDER BY user_id LIMIT ?').all(limit);
+        }
+        return this.sqlite.prepare(`SELECT account.user_id, account.username FROM json_each(?) AS member
+            CROSS JOIN lastfm_accounts AS account ON account.user_id = member.value
+            ORDER BY member.key LIMIT ?`).all(JSON.stringify(memberIds), limit);
+    }
+
     requireAccount(userId) {
         const account = this.account(userId);
         if (!account) throw new Error('User has not linked a Last.fm account.');

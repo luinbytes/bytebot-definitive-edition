@@ -88,6 +88,18 @@ describe('LastfmService', () => {
         await expect(service.request('user.getInfo', { user: 'Bob' })).rejects.toThrow('large');
     });
 
+    test('lists linked members in guild cache order and applies the limit after excluding unlinked users', () => {
+        const { LastfmService } = require('../src/services/lastfmService');
+        const service = new LastfmService({ sqlite });
+        sqlite.exec(`INSERT INTO lastfm_accounts (user_id, username, linked_at, refreshed_at)
+            VALUES ('u1', 'alice', 1, 1), ('u2', 'bob', 1, 1), ('u3', 'charlie', 1, 1)`);
+
+        expect(service.linkedUsers(['missing', 'u2', 'u1'], 1)).toEqual([{ user_id: 'u2', username: 'bob' }]);
+        expect(service.linkedUsers(['u2', 'u1']).map(row => row.user_id)).toEqual(['u2', 'u1']);
+        expect(service.linkedUsers(null).map(row => row.user_id)).toEqual(['u1', 'u2', 'u3']);
+        expect(service.linkedUsers([])).toEqual([]);
+    });
+
     test('replaces a bounded artist index and computes deterministic rankings and taste', async () => {
         const { LastfmService } = require('../src/services/lastfmService');
         const service = new LastfmService({ sqlite, apiKey: 'key', fetch: jest.fn(), now: () => 5000 });
