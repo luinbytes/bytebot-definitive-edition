@@ -53,28 +53,6 @@ function isValidSnowflake(id) {
 }
 
 /**
- * Validates Discord channel ID
- * Alias for isValidSnowflake for semantic clarity
- *
- * @param {string} id - Channel ID to validate
- * @returns {boolean} - True if valid channel ID
- */
-function isValidChannelId(id) {
-    return isValidSnowflake(id);
-}
-
-/**
- * Validates Discord role ID
- * Alias for isValidSnowflake for semantic clarity
- *
- * @param {string} id - Role ID to validate
- * @returns {boolean} - True if valid role ID
- */
-function isValidRoleId(id) {
-    return isValidSnowflake(id);
-}
-
-/**
  * Validates hex color codes
  * Format: #RRGGBB (case-insensitive)
  *
@@ -153,8 +131,6 @@ module.exports = {
     isValidSQLIdentifier,
     isValidSQLType,
     isValidSnowflake,
-    isValidChannelId,
-    isValidRoleId,
     isValidHexColor,
     isValidURL,
     sanitizeInput,

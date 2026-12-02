@@ -83,29 +83,6 @@ function handleDMError(error, userId, action) {
 }
 
 /**
- * Handle Discord API errors specifically
- * @param {Error} error - The Discord API error
- * @param {Interaction} interaction - Discord interaction
- * @returns {Promise<void>}
- */
-async function handleDiscordAPIError(error, interaction) {
-    const errorId = generateErrorId();
-    logger.error(`[${errorId}] Discord API Error:`, error);
-
-    const embed = embeds.error(
-        'Discord API Error',
-        error.code === 10003 ? 'The channel no longer exists.' :
-        error.code === 10008 ? 'The message no longer exists.' :
-        error.code === 10013 ? 'Unknown user.' :
-        error.code === 50013 ? 'I don\'t have permission to perform this action.' :
-        'A Discord API error occurred. Please try again.'
-    );
-    embed.setFooter({ text: `Error ID: ${errorId}` });
-
-    await safeReply(interaction, { embeds: [embed], ephemeral: true });
-}
-
-/**
  * Safely reply to an interaction (handles deferred/replied states)
  * @param {Interaction} interaction - Discord interaction
  * @param {Object} replyOptions - Reply options (embeds, content, etc.)
@@ -128,7 +105,6 @@ module.exports = {
     UserFacingError,
     handleCommandError,
     handleDMError,
-    handleDiscordAPIError,
     generateErrorId,
     publicErrorMessage,
     safeReply,
