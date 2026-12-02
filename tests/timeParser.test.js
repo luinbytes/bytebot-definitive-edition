@@ -1,4 +1,4 @@
-const { parseTime, formatDuration } = require('../src/utils/timeParser');
+const { parseTime, formatDuration, formatDurationSeconds } = require('../src/utils/timeParser');
 
 describe('Time Parser Utility', () => {
     describe('parseTime', () => {
@@ -90,6 +90,15 @@ describe('Time Parser Utility', () => {
 
         test('should handle zero duration', () => {
             expect(formatDuration(0)).toBe('0 seconds');
+        });
+    });
+
+    describe('formatDurationSeconds', () => {
+        test.each([
+            [0, '0s'], [59, '59s'], [60, '1m'], [61, '1m 1s'], [3599, '59m 59s'],
+            [3600, '1h'], [3661, '1h 1m 1s'], [86400, '24h'], [90061, '25h 1m 1s'], [360000, '100h']
+        ])('%i seconds -> %s', (input, expected) => {
+            expect(formatDurationSeconds(input)).toBe(expected);
         });
     });
 });

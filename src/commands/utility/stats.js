@@ -4,20 +4,7 @@ const { activityLogs, moderationCases, bytepods, bytepodVoiceStats, serverDailyM
 const { and, asc, desc, eq, gte, sql } = require('drizzle-orm');
 const embeds = require('../../utils/embeds');
 const { shouldBeEphemeral } = require('../../utils/ephemeralHelper');
-
-// Helper to format seconds into human-readable time
-function formatDuration(totalSeconds) {
-    const hours = Math.floor(totalSeconds / 3600);
-    const minutes = Math.floor((totalSeconds % 3600) / 60);
-    const seconds = totalSeconds % 60;
-
-    const parts = [];
-    if (hours > 0) parts.push(`${hours}h`);
-    if (minutes > 0) parts.push(`${minutes}m`);
-    if (seconds > 0 || parts.length === 0) parts.push(`${seconds}s`);
-
-    return parts.join(' ');
-}
+const { formatDurationSeconds } = require('../../utils/timeParser');
 
 module.exports = {
     register: false,
@@ -144,7 +131,7 @@ module.exports = {
                     const stat = topVoice[i];
                     const user = await interaction.client.users.fetch(stat.userId).catch(() => null);
                     const username = user ? user.username : 'Unknown';
-                    lines.push(`${medals[i]} ${username} — ${formatDuration(stat.totalSeconds)}`);
+                    lines.push(`${medals[i]} ${username} — ${formatDurationSeconds(stat.totalSeconds)}`);
                 }
                 topVoiceText = lines.join('\n');
             }
