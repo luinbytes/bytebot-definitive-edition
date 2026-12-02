@@ -39,20 +39,13 @@ async function transferPodPermissions(channel, oldOwnerId, newOwnerId, updateOwn
     const editMember = (id, permissions) => overwrites.edit(id, permissions, MEMBER_OVERWRITE);
 
     // Fail closed: remove the old owner's management permissions (one retry) before the DB owner
-    // changes or anyone is granted, so two users never manage the pod. A throw here changed nothing.
+    // changes or anyone is granted, so two users never manage the pod. A throw here leaves the DB unchanged.
     const revokeOldOwner = () => editMember(oldOwnerId, {
         // Keep the previous owner's whitelist access when removing their management permissions.
         ...(oldOwnerHadConnect && { Connect: true }),
         ManageChannels: null,
         MoveMembers: null
     });
-    try {
-        await revokeOldOwner();
-    } catch (error) {
-        logger.warn(`Old BytePod owner permission edit failed, retrying once: ${error.message}`);
-        await revokeOldOwner();
-    }
-
     const grantOwner = async ownerId => {
         try {
             await ensureOwnerPermissions(channel, ownerId);
@@ -61,6 +54,18 @@ async function transferPodPermissions(channel, oldOwnerId, newOwnerId, updateOwn
             if (error.code !== 10003) onDrift();
         }
     };
+    try {
+        await revokeOldOwner();
+    } catch (error) {
+        logger.warn(`Old BytePod owner permission edit failed, retrying once: ${error.message}`);
+        try {
+            await revokeOldOwner();
+        } catch (retryError) {
+            // A revoke may have applied even though its response was lost: re-grant the unchanged DB owner.
+            await grantOwner(oldOwnerId);
+            throw retryError;
+        }
+    }
 
     // Grant whoever the DB names after the commit attempt, even when updateOwner throws.
     let committed = false;

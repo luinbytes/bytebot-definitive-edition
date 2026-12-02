@@ -118,6 +118,7 @@ function acceptInteraction(pod) {
     const bytepod = require('../src/commands/utility/bytepod');
     const interaction = {
         channel: pod.channel,
+        guild: pod.guild,
         customId: 'bytepod_reclaim_accept_pod_creator',
         user: { id: 'old', tag: 'old#0001' },
         reply: jest.fn().mockResolvedValue(undefined),
@@ -345,7 +346,7 @@ describe('reclaim accept and automatic transfers', () => {
 
     test('S1: an accepted reclaim cancels the previous owner\'s queued transfer', async () => {
         database.sqlite.exec('UPDATE bytepods SET owner_left_at = NULL');
-        const pod = makePod(['new']);
+        const pod = makePod(['new', 'creator']);
         await leave(pod, 'old');
         expect(jest.getTimerCount()).toBe(1);
 
@@ -356,6 +357,99 @@ describe('reclaim accept and automatic transfers', () => {
         expect(readPod().owner_id).toBe('creator');
         expect(pod.managers()).toEqual(['creator']);
         expect(pod.sent()).toEqual(['Ownership Transferred']);
+    });
+});
+
+describe('presence is recorded at voice-event entry', () => {
+    test('R3: owner rejoins and leaves while the tick awaits the channel fetch: no early transfer', async () => {
+        const pod = makePod(['new']);
+        const fetched = deferred();
+        pod.guild.channels.fetch.mockImplementationOnce(() => fetched.promise);
+        voiceStateUpdate.scheduleOwnershipTransfer(pod.guild, 'pod', 0, 0,
+            { ownerId: 'old', ownerLeftAt: readPod().owner_left_at });
+        await advance(0);
+        await advance(1000);
+
+        const service = deferred();
+        pod.channel.members.set('old', member('old'));
+        const joining = join(pod, 'old', service);
+        pod.channel.members.delete('old');
+        const leaving = leave(pod, 'old', service);
+        const secondLeftAt = readPod().owner_left_at;
+
+        fetched.resolve(pod.channel);
+        await flush();
+        expect(readPod()).toMatchObject({ owner_id: 'old', owner_left_at: secondLeftAt });
+        expect(pod.managers()).toEqual(['old']);
+        expect(pod.sent()).not.toContain('Ownership Transferred');
+
+        service.resolve();
+        await Promise.all([joining, leaving]);
+        await advance(5 * 60 * 1000 - 1);
+        expect(readPod().owner_id).toBe('old');
+        await advance(1);
+        expect(readPod().owner_id).toBe('new');
+        expect(pod.managers()).toEqual(['new']);
+    });
+
+    test('R4: reclaim recipient who left during the accept gets a grace period', async () => {
+        database.sqlite.exec('UPDATE bytepods SET owner_left_at = NULL');
+        const gated = gatedPod(['old', 'creator']);
+        const accept = acceptInteraction(gated.pod);
+        const accepting = accept.run();
+        await flush();
+        expect(gated.isHeld()).toBe(true);
+
+        gated.pod.channel.members.delete('creator');
+        await leave(gated.pod, 'creator');
+        gated.gate.resolve();
+        await accepting;
+        await flush();
+        expect(readPod()).toMatchObject({ owner_id: 'creator', owner_left_at: expect.any(Number) });
+
+        await advance(5 * 60 * 1000);
+        expect(readPod().owner_id).toBe('old');
+        expect(gated.pod.managers()).toEqual(['old']);
+    });
+
+    test('R6: a tick that finds the owner back announces the return exactly once', async () => {
+        const pod = makePod(['new', 'old']);
+        voiceStateUpdate.scheduleOwnershipTransfer(pod.guild, 'pod', 0);
+        await advance(0);
+        expect(readPod()).toMatchObject({ owner_id: 'old', owner_left_at: null });
+        expect(pod.sent()).toEqual(['Owner Returned']);
+
+        await join(pod, 'old');
+        await flush();
+        expect(pod.sent()).toEqual(['Owner Returned']);
+    });
+});
+
+describe('R5: a lost revoke response is re-granted', () => {
+    test('revoke applied but both responses lost: the unchanged DB owner is granted again', async () => {
+        database.sqlite.exec('UPDATE bytepods SET owner_left_at = NULL');
+        let revokeFailures = 2;
+        let grantFailures = 1;
+        const pod = makePod(['old', 'creator'], {
+            edit: (id, perms) => {
+                if (id === 'old' && isRevoke(perms) && revokeFailures-- > 0) {
+                    pod.channel.permissionOverwrites.cache.get('old').allow.remove([ManageChannels, MoveMembers]);
+                    throw new Error('socket hang up');
+                }
+                if (id === 'old' && isGrant(perms) && grantFailures-- > 0) throw new Error('socket hang up');
+            }
+        });
+        const accept = acceptInteraction(pod);
+        await accept.run();
+        expect(accept.interaction.followUp).toHaveBeenCalledWith(expect.objectContaining({
+            content: 'Failed to transfer ownership.'
+        }));
+        expect(readPod().owner_id).toBe('old');
+        expect(pod.managers()).toEqual([]);
+        expect(jest.getTimerCount()).toBe(1);
+
+        await advance(30 * 1000);
+        expect(pod.managers()).toEqual(['old']);
     });
 });
 

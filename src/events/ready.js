@@ -4,9 +4,9 @@ const { db, sqlite } = require('../database');
 const { bytepodActiveSessions, bytepodVoiceStats, bytepods } = require('../database/schema');
 const { eq, and, isNull } = require('drizzle-orm');
 const { dbLog } = require('../utils/dbLogger');
-const { scheduleOwnershipTransfer } = require('./voiceStateUpdate');
+const { resumeOwnershipTransfer } = require('./voiceStateUpdate');
 const {
-    reclaimReservationsSinceBoot, endReclaimRecovery, scheduleOwnerReconcile
+    reclaimReservationsSinceBoot, endReclaimRecovery, scheduleOwnerReconcile, withPodLock
 } = require('../utils/voice/bytepodOwnershipState');
 const { OWNER_PERMISSIONS, ensureOwnerPermissions } = require('../utils/voice/bytepodPermissions');
 const { reconcileForcedNicknamesWithRetry } = require('../services/roleModerationService');
@@ -388,17 +388,19 @@ module.exports = {
                                 logger.warn(`Could not verify reclaim prompt for pod ${pod.channelId}: ${e.message}`);
                             }
                         }
-                        if (pod.ownerLeftAt) {
-                            const remainingDelay = pod.ownerLeftAt + (5 * 60 * 1000) - Date.now();
-                            scheduleOwnershipTransfer(guild, pod.channelId, remainingDelay, 0,
-                                { ownerId: pod.ownerId, ownerLeftAt: pod.ownerLeftAt });
-                        }
-                        // The DB owner must hold the owner grant; a crash or given-up reconcile may have left it missing.
+                        // Under the pod lock and from a fresh row: a reclaim or voice event may have changed
+                        // ownership or the departure while this loop awaited Discord.
                         try {
-                            const grant = channel.permissionOverwrites.cache.get(pod.ownerId);
-                            if (!Object.keys(OWNER_PERMISSIONS).every(key => grant?.allow.has(PermissionFlagsBits[key]))) {
-                                await ensureOwnerPermissions(channel, pod.ownerId);
-                            }
+                            await withPodLock(pod.channelId, async () => {
+                                await resumeOwnershipTransfer(guild, channel);
+                                const current = db.select().from(bytepods).where(eq(bytepods.channelId, pod.channelId)).get();
+                                if (!current) return;
+                                // The DB owner must hold the owner grant; a crash or given-up reconcile may have left it missing.
+                                const grant = channel.permissionOverwrites.cache.get(current.ownerId);
+                                if (!Object.keys(OWNER_PERMISSIONS).every(key => grant?.allow.has(PermissionFlagsBits[key]))) {
+                                    await ensureOwnerPermissions(channel, current.ownerId);
+                                }
+                            });
                         } catch (e) {
                             logger.warn(`Could not reconcile BytePod owner permissions for ${pod.channelId}: ${e.message}`);
                             scheduleOwnerReconcile(channel);

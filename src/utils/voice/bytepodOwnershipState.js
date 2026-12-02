@@ -27,10 +27,6 @@ async function withPodLock(channelId, fn) {
     }
 }
 
-// Channels in an ongoing ownership transfer: channelId -> { ownerId, returned }. The voice handler
-// sets `returned` synchronously when the owner rejoins, so the commit can see it without a DB write.
-const transfersInFlight = new Map();
-
 // channelId -> timeoutId of the one pending owner-permission reconcile chain per pod.
 const pendingOwnerReconciles = new Map();
 
@@ -75,7 +71,6 @@ function endReclaimRecovery() {
 module.exports = {
     OWNERSHIP_TRANSFER_RETRY_DELAYS_MS,
     withPodLock,
-    transfersInFlight,
     scheduleOwnerReconcile,
     reclaimReservationsSinceBoot,
     endReclaimRecovery

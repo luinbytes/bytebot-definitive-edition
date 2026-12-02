@@ -12,6 +12,7 @@ const { sendPaginatedMessage } = require('../../utils/paginationUtil');
 const { formatDurationSeconds } = require('../../utils/timeParser');
 const { getPodState, OWNER_PERMISSIONS, transferPodPermissions } = require('../../utils/voice/bytepodPermissions');
 const { withPodLock, scheduleOwnerReconcile } = require('../../utils/voice/bytepodOwnershipState');
+const { syncOwnerPresence } = require('../../events/voiceStateUpdate');
 
 const MEMBER_MENUS = new Map([
     ['bytepod_whitelist_menu_open', {
@@ -571,10 +572,15 @@ module.exports = {
                         if (current?.ownerId !== oldOwnerId) return false;
                         // Clearing ownerLeftAt keeps a queued automatic transfer from moving it again.
                         return transferPodPermissions(channel, oldOwnerId, requesterId,
-                            () => db.update(bytepods)
-                                .set({ ownerId: requesterId, reclaimRequestPending: false, ownerLeftAt: null })
-                                .where(and(eq(bytepods.channelId, channel.id), eq(bytepods.ownerId, oldOwnerId)))
-                                .run().changes > 0,
+                            () => {
+                                const changed = db.update(bytepods)
+                                    .set({ ownerId: requesterId, reclaimRequestPending: false, ownerLeftAt: null })
+                                    .where(and(eq(bytepods.channelId, channel.id), eq(bytepods.ownerId, oldOwnerId)))
+                                    .run().changes > 0;
+                                // Same tick as the commit: a requester who already left starts a grace period.
+                                if (changed) syncOwnerPresence(interaction.guild, channel);
+                                return changed;
+                            },
                             () => scheduleOwnerReconcile(channel)
                         );
                     });
