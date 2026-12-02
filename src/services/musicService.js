@@ -84,6 +84,9 @@ function boundedString(value, label, max = 200) {
 }
 
 class MusicLibrary {
+    #foldedIds = new Map();
+    #searchableTracks = [];
+
     constructor(root) {
         if (!root) throw new Error('MUSIC_LIBRARY_PATH is not configured.');
         this.root = fs.realpathSync(root);
@@ -137,6 +140,9 @@ class MusicLibrary {
                 this.urls.set(track.url, track);
             }
             this.tracks.set(id, track);
+            const foldedId = id.toLowerCase();
+            if (!this.#foldedIds.has(foldedId)) this.#foldedIds.set(foldedId, track);
+            this.#searchableTracks.push({ track, title: track.title.toLowerCase(), author: track.author.toLowerCase() });
         }
 
         for (const track of this.tracks.values()) {
@@ -173,9 +179,8 @@ class MusicLibrary {
         const normalized = query.toLowerCase();
         const playlist = this.playlists.get(normalized);
         if (playlist) return { tracks: [...playlist], kind: 'playlist' };
-        const exact = this.tracks.get(query) || [...this.tracks.values()].find(track => track.id.toLowerCase() === normalized);
-        const track = exact || [...this.tracks.values()].find(candidate =>
-            candidate.title.toLowerCase().includes(normalized) || candidate.author.toLowerCase().includes(normalized));
+        const track = this.tracks.get(query) ?? this.#foldedIds.get(normalized)
+            ?? this.#searchableTracks.find(({ title, author }) => title.includes(normalized) || author.includes(normalized))?.track;
         return { tracks: track ? [track] : [], kind: 'track' };
     }
 
@@ -340,7 +345,7 @@ class MusicService {
         }
         if (!state.player.pause()) return this.reply(interaction, embeds.error('Pause Failed', 'The player could not be paused.'));
         this.scheduleIdle(state);
-        return this.reply(interaction, embeds.success('Paused', 'Paused the player.'), false);
+        return this.reply(interaction, embeds.success('Paused', 'Paused the player.'));
     }
 
     async resume(interaction) {
@@ -353,20 +358,20 @@ class MusicService {
         if (!state.player.unpause()) return this.reply(interaction, embeds.error('Resume Failed', 'The player could not be resumed.'));
         if (state.idleTimer) clearTimeout(state.idleTimer);
         state.idleTimer = null;
-        return this.reply(interaction, embeds.success('Resumed', 'Resumed the player.'), false);
+        return this.reply(interaction, embeds.success('Resumed', 'Resumed the player.'));
     }
 
     async volume(interaction) {
         const state = await this.controlledState(interaction);
         if (!state) return;
         const volume = interaction.options.getInteger('volume');
-        if (volume == null) return this.reply(interaction, embeds.brand('Music Volume', `Current volume: **${state.volume}%**.`), false);
+        if (volume == null) return this.reply(interaction, embeds.brand('Music Volume', `Current volume: **${state.volume}%**.`));
         if (!Number.isInteger(volume) || volume < 0 || volume > 200) {
             return this.reply(interaction, embeds.error('Invalid Volume', 'Volume must be between 0 and 200.'));
         }
         state.volume = volume;
         state.player.state.resource?.volume?.setVolume(volume / 100);
-        return this.reply(interaction, embeds.success('Volume Set', `Set the volume to **${volume}%**.`), false);
+        return this.reply(interaction, embeds.success('Volume Set', `Set the volume to **${volume}%**.`));
     }
 
     async preset(interaction) {
@@ -394,14 +399,14 @@ class MusicService {
         }
         return this.reply(interaction, embeds.success(
             enabled ? 'Preset Enabled' : 'Preset Disabled', `${enabled ? 'Enabled' : 'Disabled'} **${name}** preset. The current track restarted.`
-        ), false);
+        ));
     }
 
     async stop(interaction) {
         const state = await this.controlledState(interaction);
         if (!state) return;
         this.destroy(interaction.guild.id);
-        return this.reply(interaction, embeds.success('Stopped', 'Stopped the player and disconnected.'), false);
+        return this.reply(interaction, embeds.success('Stopped', 'Stopped the player and disconnected.'));
     }
 
     async skip(interaction) {
@@ -419,7 +424,7 @@ class MusicService {
         const description = state.current
             ? `Skipped the current track. Now playing **${state.current.title}** by **${state.current.author}** (${this.duration(state.current.durationSeconds)}).`
             : 'Skipped the current track.';
-        return this.reply(interaction, embeds.success('Skipped', description), false);
+        return this.reply(interaction, embeds.success('Skipped', description));
     }
 
     async queue(interaction) {
@@ -440,7 +445,7 @@ class MusicService {
             }
             lines.push(line);
         }
-        return this.reply(interaction, embeds.brand('Music Queue', lines.join('\n')), false);
+        return this.reply(interaction, embeds.brand('Music Queue', lines.join('\n')));
     }
 
     voiceAdapter() {
@@ -493,7 +498,7 @@ class MusicService {
             const description = result.tracks.length === 1
                 ? `Added **${result.tracks[0].title}** by **${result.tracks[0].author}** to the queue at position ${firstPosition}.`
                 : `Added **${result.tracks.length} tracks** to the queue starting at position ${firstPosition}.`;
-            return this.reply(interaction, embeds.success('Queued', description), false);
+            return this.reply(interaction, embeds.success('Queued', description));
         }
 
         const [track, ...queued] = result.tracks;
@@ -506,7 +511,7 @@ class MusicService {
         }
         return this.reply(interaction, embeds.success(
             'Now Playing', `**${track.title}** by **${track.author}** [${this.duration(track.durationSeconds)}]`
-        ), false);
+        ));
     }
 
     async createPlayer(guild, channel, generation) {

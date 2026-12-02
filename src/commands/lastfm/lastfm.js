@@ -61,18 +61,9 @@ const data = new SlashCommandBuilder()
         .addSubcommand(subcommand => subcommand.setName('alias').setDescription('Set or reset your compatibility alias')
             .addStringOption(option => option.setName('name').setDescription('Display alias; Discord slash names stay fixed').setMaxLength(32))));
 
-function accountFor(service, user) {
-    return service.requireAccount(user.id);
-}
-
 function target(interaction, service) {
     const user = interaction.options.getUser('member') || interaction.user;
-    return { user, account: accountFor(service, user) };
-}
-
-function linkedIds(interaction, service, global = false) {
-    if (global) return service.sqlite.prepare('SELECT user_id FROM lastfm_accounts ORDER BY user_id LIMIT 1000').all().map(row => row.user_id);
-    return [...interaction.guild.members.cache.keys()].filter(id => service.account(id)).slice(0, 1000);
+    return { user, account: service.requireAccount(user.id) };
 }
 
 function embed(title, description) {
@@ -189,10 +180,9 @@ module.exports = {
                 const tracks = await service.recentTracks(selected.account.username, 10);
                 return interaction.editReply({ embeds: [embed(`${selected.account.username}'s recent tracks`, rows(tracks))], allowedMentions: { parse: [] } });
             }
-            const members = linkedIds(interaction, service).slice(0, 25);
-            const results = (await Promise.all(members.map(async userId => {
-                const account = service.account(userId);
-                try { return { userId, account, track: (await service.recentTracks(account.username, 1))[0] }; } catch { return null; }
+            const members = service.linkedUsers([...interaction.guild.members.cache.keys()], 25);
+            const results = (await Promise.all(members.map(async ({ user_id: userId, username }) => {
+                try { return { userId, track: (await service.recentTracks(username, 1))[0] }; } catch { return null; }
             }))).filter(result => result?.track).sort((a, b) => b.track.timestamp - a.track.timestamp);
             const description = results.map(result => `<@${result.userId}> — **${result.track.name}** by ${result.track.artist}`).join('\n').slice(0, 4000);
             return interaction.editReply({ embeds: [embed('Server recent tracks', description)], allowedMentions: { parse: [] } });
@@ -232,17 +222,18 @@ module.exports = {
         }
 
         if (group === 'community') {
-            const ids = linkedIds(interaction, service, action === 'whoknows' && interaction.options.getString('scope') === 'global');
-            if (action === 'crowns') {
-                const result = service.crowns(ids);
-                const description = result.map((item, index) => `**${index + 1}.** <@${item.userId}> — ${item.crowns}`).join('\n') + coverage(service, ids);
-                return interaction.editReply({ embeds: [embed('Most Last.fm crowns', description)], allowedMentions: { parse: [] } });
-            }
             if (action === 'taste') {
                 const other = interaction.options.getUser('member');
                 const result = await service.taste(interaction.user.id, other.id, interaction.options.getString('period') || 'overall');
                 const common = (result.common.join(', ') || 'No common top artists.').slice(0, 3800);
                 return interaction.editReply({ embeds: [embed(`${result.first} v ${result.second}`, `**${result.score}% overlap**\n${common}`)], allowedMentions: { parse: [] } });
+            }
+            const global = action === 'whoknows' && interaction.options.getString('scope') === 'global';
+            const ids = service.linkedUsers(global ? null : [...interaction.guild.members.cache.keys()]).map(row => row.user_id);
+            if (action === 'crowns') {
+                const result = service.crowns(ids);
+                const description = result.map((item, index) => `**${index + 1}.** <@${item.userId}> — ${item.crowns}`).join('\n') + coverage(service, ids);
+                return interaction.editReply({ embeds: [embed('Most Last.fm crowns', description)], allowedMentions: { parse: [] } });
             }
             const artist = interaction.options.getString('artist') || await latestArtist(service, interaction.user.id);
             const result = service.rankings(artist, ids);

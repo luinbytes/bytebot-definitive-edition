@@ -48,8 +48,15 @@ function rowToRound(row) {
     };
 }
 
-function roleIds(member) {
-    return member?.roles?.cache ? [...member.roles.cache.keys()] : [];
+function eligibleMember(giveaway, member, isBlacklisted, levelOf) {
+    if (!member || member.user?.bot) throw new Error('Bots cannot enter giveaways.');
+    const roles = member.roles?.cache ? [...member.roles.cache.keys()] : [];
+    if (isBlacklisted(roles)) throw new Error('One of your roles is blacklisted from giveaways.');
+    if (giveaway.requiredRoleId && !roles.includes(giveaway.requiredRoleId)) throw new Error('You need the required role to enter this giveaway.');
+    const level = levelOf();
+    if (giveaway.minLevel !== null && level < giveaway.minLevel) throw new Error(`You need to be at least level ${giveaway.minLevel} to enter.`);
+    if (giveaway.maxLevel !== null && level > giveaway.maxLevel) throw new Error(`You must be at or below level ${giveaway.maxLevel} to enter.`);
+    return { roles, level };
 }
 
 class GiveawayService {
@@ -182,14 +189,9 @@ class GiveawayService {
     }
 
     eligibility(giveaway, member) {
-        if (!member || member.user?.bot) throw new Error('Bots cannot enter giveaways.');
-        const roles = roleIds(member);
-        if (this.sqlite.prepare(`SELECT 1 FROM giveaway_blacklist WHERE guild_id = ? AND role_id IN (${roles.map(() => '?').join(',') || "''"}) LIMIT 1`)
-            .get(giveaway.guildId, ...roles)) throw new Error('One of your roles is blacklisted from giveaways.');
-        if (giveaway.requiredRoleId && !roles.includes(giveaway.requiredRoleId)) throw new Error('You need the required role to enter this giveaway.');
-        const level = this.levelOf(giveaway.guildId, member.id);
-        if (giveaway.minLevel !== null && level < giveaway.minLevel) throw new Error(`You need to be at least level ${giveaway.minLevel} to enter.`);
-        if (giveaway.maxLevel !== null && level > giveaway.maxLevel) throw new Error(`You must be at or below level ${giveaway.maxLevel} to enter.`);
+        const { roles, level } = eligibleMember(giveaway, member, roles => this.sqlite.prepare(`
+            SELECT 1 FROM giveaway_blacklist WHERE guild_id = ? AND role_id IN (${roles.map(() => '?').join(',') || "''"}) LIMIT 1`)
+            .get(giveaway.guildId, ...roles), () => this.levelOf(giveaway.guildId, member.id));
         const limits = roles.length ? this.sqlite.prepare(`SELECT max_entries FROM giveaway_role_limits
             WHERE guild_id = ? AND role_id IN (${roles.map(() => '?').join(',')})`).all(giveaway.guildId, ...roles) : [];
         return { level, maximum: Math.max(1, ...limits.map(row => row.max_entries)) };
@@ -200,13 +202,13 @@ class GiveawayService {
             const giveaway = this.getGiveaway(id);
             if (!giveaway || giveaway.status !== 'active' || giveaway.endsAt <= this.now()) throw new Error('This giveaway has ended.');
             const { maximum } = this.eligibility(giveaway, member);
-            const current = this.sqlite.prepare('SELECT * FROM giveaway_entries WHERE giveaway_id = ? AND user_id = ?').get(id, member.id);
-            if ((current?.entries || 0) >= maximum) throw new Error('You have reached your maximum number of entries.');
             const now = this.now();
-            this.sqlite.prepare(`INSERT INTO giveaway_entries (giveaway_id, user_id, entries, created_at, updated_at)
-                VALUES (?, ?, 1, ?, ?) ON CONFLICT (giveaway_id, user_id) DO UPDATE SET entries = entries + 1, updated_at = excluded.updated_at`)
-                .run(id, member.id, now, now);
-            const entries = (current?.entries || 0) + 1;
+            const entry = this.sqlite.prepare(`INSERT INTO giveaway_entries (giveaway_id, user_id, entries, created_at, updated_at)
+                VALUES (?, ?, 1, ?, ?) ON CONFLICT (giveaway_id, user_id) DO UPDATE SET
+                entries = entries + 1, updated_at = excluded.updated_at WHERE entries < ? RETURNING entries`)
+                .get(id, member.id, now, now, maximum);
+            if (!entry) throw new Error('You have reached your maximum number of entries.');
+            const { entries } = entry;
             this.recordAction(id, member.id, 'entered', String(entries));
             return { entries, maximum };
         }).immediate();
@@ -217,14 +219,21 @@ class GiveawayService {
         const prior = new Set(priorWinnerIds);
         const candidates = [];
         const exclusions = [];
-        for (const entry of this.sqlite.prepare('SELECT * FROM giveaway_entries WHERE giveaway_id = ? ORDER BY user_id').all(giveaway.id)) {
+        const entries = this.sqlite.prepare(`SELECT entry.user_id, entry.entries, COALESCE(level.level, 0) AS level
+            FROM giveaway_entries AS entry LEFT JOIN member_levels AS level
+                ON level.guild_id = ? AND level.user_id = entry.user_id
+            WHERE entry.giveaway_id = ? ORDER BY entry.user_id`).all(giveaway.guildId, giveaway.id);
+        const blocked = new Set(this.sqlite.prepare('SELECT role_id FROM giveaway_blacklist WHERE guild_id = ?')
+            .pluck().all(giveaway.guildId));
+        const isBlacklisted = roles => roles.length ? roles.some(role => blocked.has(role)) : blocked.has('');
+        for (const entry of entries) {
             const member = byId.get(entry.user_id);
             if (prior.has(entry.user_id)) {
                 exclusions.push({ userId: entry.user_id, reason: 'previous_winner' });
                 continue;
             }
             try {
-                this.eligibility(giveaway, member);
+                eligibleMember(giveaway, member, isBlacklisted, () => entry.level);
                 candidates.push({ userId: entry.user_id, entries: entry.entries });
             } catch (error) {
                 exclusions.push({ userId: entry.user_id, reason: error.message });
@@ -234,13 +243,15 @@ class GiveawayService {
     }
 
     draw(candidates, count) {
-        const pool = candidates.map(candidate => ({ ...candidate }));
+        const pool = [...candidates];
         const winners = [];
+        let total = pool.reduce((sum, candidate) => sum + candidate.entries, 0);
         while (pool.length && winners.length < count) {
-            const total = pool.reduce((sum, candidate) => sum + candidate.entries, 0);
             let draw = this.randomInt(total);
             const index = pool.findIndex(candidate => (draw -= candidate.entries) < 0);
-            winners.push(pool.splice(index, 1)[0].userId);
+            const [winner] = pool.splice(index, 1);
+            winners.push(winner.userId);
+            total -= winner.entries;
         }
         return winners;
     }
@@ -747,11 +758,8 @@ class GiveawayService {
 
     purgeGuild(guildId) {
         this.sqlite.transaction(() => {
-            const ids = this.sqlite.prepare('SELECT id FROM giveaways WHERE guild_id = ?').all(guildId).map(row => row.id);
-            for (const id of ids) {
-                this.sqlite.prepare('DELETE FROM giveaway_actions WHERE giveaway_id = ?').run(id);
-                this.sqlite.prepare('DELETE FROM giveaway_rounds WHERE giveaway_id = ?').run(id);
-                this.sqlite.prepare('DELETE FROM giveaway_entries WHERE giveaway_id = ?').run(id);
+            for (const table of ['giveaway_actions', 'giveaway_rounds', 'giveaway_entries']) {
+                this.sqlite.prepare(`DELETE FROM ${table} WHERE giveaway_id IN (SELECT id FROM giveaways WHERE guild_id = ?)`).run(guildId);
             }
             this.sqlite.prepare('DELETE FROM giveaways WHERE guild_id = ?').run(guildId);
             for (const table of ['giveaway_presets', 'giveaway_blacklist', 'giveaway_role_limits', 'giveaway_configs', 'member_levels']) {
