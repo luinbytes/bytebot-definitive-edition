@@ -1395,12 +1395,15 @@ class TicketService {
     }
 
     async handleMessage(message) {
-        const ticket = this.getByChannel(message.guild.id, message.channel.id);
-        if (!ticket || !['open', 'claimed'].includes(ticket.status)) return;
-        const hours = this.getConfig(message.guild.id)?.inactivity_hours;
-        if (!hours) return;
-        this.sqlite.prepare('UPDATE tickets SET inactivity_deadline = ?, warned_at = NULL, updated_at = ? WHERE id = ?')
-            .run(this.now() + hours * 3600000, this.now(), ticket.id);
+        this.findActiveTicket ??= this.sqlite.prepare(`
+            SELECT tickets.id, ticket_configs.inactivity_hours
+            FROM tickets JOIN ticket_configs USING (guild_id)
+            WHERE tickets.guild_id = ? AND tickets.channel_id = ? AND tickets.status IN ('open', 'claimed')
+        `);
+        const ticket = this.findActiveTicket.get(message.guild.id, message.channel.id);
+        if (!ticket?.inactivity_hours) return;
+        this.refreshTicketDeadline ??= this.sqlite.prepare('UPDATE tickets SET inactivity_deadline = ?, warned_at = NULL, updated_at = ? WHERE id = ?');
+        this.refreshTicketDeadline.run(this.now() + ticket.inactivity_hours * 3600000, this.now(), ticket.id);
     }
 
     async handleMemberRemove(member) {

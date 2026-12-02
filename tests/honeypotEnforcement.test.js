@@ -23,9 +23,7 @@ jest.mock('../src/utils/embeds', () => ({
 
 jest.mock('../src/services/moderationService', () => ({ recordCompletedCase: jest.fn() }));
 
-const { db } = require('../src/database');
-const { recordCompletedCase } = require('../src/services/moderationService');
-const { handleHoneypotMessage, DELETE_MESSAGE_SECONDS } = require('../src/utils/honeypotUtil');
+let db, recordCompletedCase, handleHoneypotMessage, DELETE_MESSAGE_SECONDS;
 
 function chain(result) {
     return {
@@ -33,6 +31,7 @@ function chain(result) {
         where: jest.fn().mockReturnThis(),
         orderBy: jest.fn().mockReturnThis(),
         limit: jest.fn().mockReturnThis(),
+        prepare: jest.fn().mockReturnThis(),
         get: jest.fn(() => result),
         all: jest.fn(() => Array.isArray(result) ? result : [])
     };
@@ -82,7 +81,10 @@ function message(overrides = {}) {
 
 describe('Honeypot enforcement behavior', () => {
     beforeEach(() => {
-        jest.clearAllMocks();
+        jest.resetModules();
+        ({ db } = require('../src/database'));
+        ({ recordCompletedCase } = require('../src/services/moderationService'));
+        ({ handleHoneypotMessage, DELETE_MESSAGE_SECONDS } = require('../src/utils/honeypotUtil'));
     });
 
     test('deletes exempt messages without banning', async () => {

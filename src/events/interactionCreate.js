@@ -3,7 +3,7 @@ const logger = require('../utils/logger');
 const embeds = require('../utils/embeds');
 const config = require('../utils/config');
 const { db } = require('../database/index');
-const { users, commandPermissions, customAchievements } = require('../database/schema');
+const { users, customAchievements } = require('../database/schema');
 const { sql, eq, and } = require('drizzle-orm');
 const { dbLog } = require('../utils/dbLogger');
 const { publicErrorMessage } = require('../utils/errorHandlerUtil');
@@ -16,6 +16,47 @@ const cleanupInterval = setInterval(() => {
 // Allow Jest to exit cleanly
 if (cleanupInterval.unref) cleanupInterval.unref();
 
+const BOT_PERMISSION_NAMES = new Map([
+    [PermissionFlagsBits.SendMessages, 'Send Messages'],
+    [PermissionFlagsBits.EmbedLinks, 'Embed Links'],
+    [PermissionFlagsBits.AttachFiles, 'Attach Files']
+]);
+
+const COMMAND_COMPONENTS = [
+    { prefix: 'bytepod_', accepts: 'any', command: 'bytepod', label: 'BytePod Interaction Error', description: 'An error occurred while processing this action. The channel may have been deleted or the bot lacks permissions.' },
+    { prefix: 'bookmark_', accepts: 'button', command: 'bookmark', label: 'Bookmark Interaction Error', description: 'An error occurred while processing this action.' },
+    { prefix: 'help_page_', accepts: 'button', command: 'help', label: 'Help Interaction Error', description: 'An error occurred while loading this page.' },
+    { prefix: 'mod_', accepts: 'button', menu: 'Moderate User', method: 'handleButton', label: 'Moderation Button Error', description: 'An error occurred while processing this moderation action.' },
+    { prefix: 'modal_', accepts: 'modal', menu: 'Moderate User', method: 'handleModal', label: 'Moderation Modal Error', title: 'Action Failed', description: 'An error occurred while processing this moderation action.' }
+];
+
+function acceptsComponent(interaction, accepts) {
+    if (accepts === 'button') return interaction.isButton();
+    if (accepts === 'modal') return interaction.isModalSubmit();
+    return interaction.isButton() || interaction.isAnySelectMenu() || interaction.isModalSubmit();
+}
+
+async function runCommandComponent(route, interaction, client) {
+    const handler = route.menu ? client.contextMenus.get(route.menu) : client.commands.get(route.command);
+    const method = route.method || 'handleInteraction';
+    if (!handler?.[method]) return;
+    try {
+        await handler[method](interaction, client);
+    } catch (error) {
+        const context = { customId: interaction.customId, userId: interaction.user?.id, guildId: interaction.guildId };
+        if (route.command === 'bytepod') context.channelId = interaction.channelId;
+        logger.errorContext(route.label, error, context);
+        // Attempt to notify user if possible
+        try {
+            const errorEmbed = embeds.error(route.title || 'Interaction Failed', route.description);
+            const reply = interaction.replied || interaction.deferred ? 'followUp' : 'reply';
+            await interaction[reply]({ embeds: [errorEmbed], flags: [MessageFlags.Ephemeral] });
+        } catch (deliveryError) {
+            logger.error('Failed to send error response to user:', deliveryError);
+        }
+    }
+}
+
 module.exports = {
     name: Events.InteractionCreate,
     async execute(interaction, client) {
@@ -25,7 +66,7 @@ module.exports = {
             return;
         }
         processedInteractions.add(interaction.id);
-        if (interaction.isButton() && interaction.customId.startsWith('join_dm:info:')) {
+        if (interaction.customId?.startsWith('join_dm:info:') && interaction.isButton()) {
             const [, , guildId, recipientId] = interaction.customId.split(':');
             if (interaction.user.id !== recipientId) {
                 return interaction.reply({ content: 'That Server Info button belongs to another member.', flags: [MessageFlags.Ephemeral] });
@@ -38,14 +79,14 @@ module.exports = {
                 flags: [MessageFlags.Ephemeral], allowedMentions: { parse: [] }
             });
         }
-        if ((interaction.isButton() || interaction.isAnySelectMenu())
-            && interaction.customId.startsWith('eventlogs:')) {
+        if (interaction.customId?.startsWith('eventlogs:')
+            && (interaction.isButton() || interaction.isAnySelectMenu())) {
             if (!client.eventLoggingService) return interaction.reply({ content: 'Event logging is temporarily unavailable.', flags: [MessageFlags.Ephemeral] });
             await client.eventLoggingService.handleInteraction(interaction);
             return;
         }
-        if ((interaction.isButton() || interaction.isAnySelectMenu() || interaction.isModalSubmit())
-            && interaction.customId.startsWith('levels:')) {
+        if (interaction.customId?.startsWith('levels:')
+            && (interaction.isButton() || interaction.isAnySelectMenu() || interaction.isModalSubmit())) {
             const command = client.commands.get('levels');
             if (!command?.handleInteraction) return interaction.reply({ content: 'Level service is temporarily unavailable.', flags: [MessageFlags.Ephemeral] });
             await command.handleInteraction(interaction, client);
@@ -59,7 +100,7 @@ module.exports = {
             await client.communityUtilityService.handleInteraction(interaction);
             return;
         }
-        if (interaction.isButton() && interaction.customId?.startsWith('fun:')) {
+        if (interaction.customId?.startsWith('fun:') && interaction.isButton()) {
             if (!client.funService) {
                 return interaction.reply({
                     embeds: [embeds.error('Game Unavailable', 'Fun games are temporarily unavailable.')],
@@ -80,22 +121,22 @@ module.exports = {
             await client.economyService.handleInteraction(interaction);
             return;
         }
-        if (interaction.isButton() && interaction.customId.startsWith('giveaway:')) {
+        if (interaction.customId?.startsWith('giveaway:') && interaction.isButton()) {
             if (!client.giveawayService) {
                 return interaction.reply({ content: 'Giveaway service is temporarily unavailable.', flags: [MessageFlags.Ephemeral] }).catch(() => null);
             }
             await client.giveawayService.handleInteraction(interaction);
             return;
         }
-        if ((interaction.isButton() || interaction.isAnySelectMenu() || interaction.isModalSubmit())
-            && interaction.customId.startsWith('ticket:')) {
+        if (interaction.customId?.startsWith('ticket:')
+            && (interaction.isButton() || interaction.isAnySelectMenu() || interaction.isModalSubmit())) {
             if (!client.ticketService) {
                 return interaction.reply({ content: 'Ticket service is temporarily unavailable.', flags: [MessageFlags.Ephemeral] }).catch(() => null);
             }
             await client.ticketService.handleInteraction(interaction);
             return;
         }
-        if (interaction.isButton() && interaction.customId.startsWith('rich:custom:')) {
+        if (interaction.customId?.startsWith('rich:custom:') && interaction.isButton()) {
             if (!client.richContentService) return interaction.reply({ content: 'Custom responses are temporarily unavailable.', flags: [MessageFlags.Ephemeral] });
             try {
                 await client.richContentService.handleCustomButton(interaction);
@@ -105,7 +146,7 @@ module.exports = {
             }
             return;
         }
-        if (interaction.isButton() && interaction.customId.startsWith('rolebtn:')) {
+        if (interaction.customId?.startsWith('rolebtn:') && interaction.isButton()) {
             if (!client.roleAutomationService) return interaction.reply({ content: 'Role buttons are temporarily unavailable.', flags: [MessageFlags.Ephemeral] });
             try {
                 await client.roleAutomationService.handleButton(interaction);
@@ -128,8 +169,8 @@ module.exports = {
             return;
         }
 
-        if ((interaction.isButton() || interaction.isModalSubmit())
-            && interaction.customId.startsWith('voicemaster:')) {
+        if (interaction.customId?.startsWith('voicemaster:')
+            && (interaction.isButton() || interaction.isModalSubmit())) {
             if (!client.voiceMasterService) {
                 return interaction.reply({
                     content: 'VoiceMaster is temporarily unavailable.',
@@ -166,93 +207,16 @@ module.exports = {
             return;
         }
 
-        // Handle BytePod Interactions
-        if ((interaction.isButton() || interaction.isAnySelectMenu() || interaction.isModalSubmit()) && interaction.customId.startsWith('bytepod_')) {
-            const command = client.commands.get('bytepod');
-            if (command && command.handleInteraction) {
-                try {
-                    await command.handleInteraction(interaction, client);
-                } catch (error) {
-                    logger.errorContext('BytePod Interaction Error', error, {
-                        customId: interaction.customId,
-                        channelId: interaction.channelId,
-                        userId: interaction.user?.id,
-                        guildId: interaction.guildId
-                    });
-                    // Attempt to notify user if possible
-                    try {
-                        const errorEmbed = embeds.error('Interaction Failed', 'An error occurred while processing this action. The channel may have been deleted or the bot lacks permissions.');
-                        if (interaction.replied || interaction.deferred) {
-                            await interaction.followUp({ embeds: [errorEmbed], flags: [MessageFlags.Ephemeral] });
-                        } else {
-                            await interaction.reply({ embeds: [errorEmbed], flags: [MessageFlags.Ephemeral] });
-                        }
-                    } catch (e) {
-                        logger.error('Failed to send error response to user:', e);
-                    }
-                }
+        if (interaction.customId) {
+            const route = COMMAND_COMPONENTS.find(route => interaction.customId.startsWith(route.prefix));
+            if (route && acceptsComponent(interaction, route.accepts)) {
+                await runCommandComponent(route, interaction, client);
+                return;
             }
-            return;
-        }
-
-        // Handle Bookmark Interactions
-        if ((interaction.isButton()) && interaction.customId.startsWith('bookmark_')) {
-            const command = client.commands.get('bookmark');
-            if (command && command.handleInteraction) {
-                try {
-                    await command.handleInteraction(interaction, client);
-                } catch (error) {
-                    logger.errorContext('Bookmark Interaction Error', error, {
-                        customId: interaction.customId,
-                        userId: interaction.user?.id,
-                        guildId: interaction.guildId
-                    });
-                    // Attempt to notify user if possible
-                    try {
-                        const errorEmbed = embeds.error('Interaction Failed', 'An error occurred while processing this action.');
-                        if (interaction.replied || interaction.deferred) {
-                            await interaction.followUp({ embeds: [errorEmbed], flags: [MessageFlags.Ephemeral] });
-                        } else {
-                            await interaction.reply({ embeds: [errorEmbed], flags: [MessageFlags.Ephemeral] });
-                        }
-                    } catch (e) {
-                        logger.error('Failed to send error response to user:', e);
-                    }
-                }
-            }
-            return;
-        }
-
-        // Handle Help Button Interactions
-        if ((interaction.isButton()) && interaction.customId.startsWith('help_page_')) {
-            const command = client.commands.get('help');
-            if (command && command.handleInteraction) {
-                try {
-                    await command.handleInteraction(interaction, client);
-                } catch (error) {
-                    logger.errorContext('Help Interaction Error', error, {
-                        customId: interaction.customId,
-                        userId: interaction.user?.id,
-                        guildId: interaction.guildId
-                    });
-                    // Attempt to notify user if possible
-                    try {
-                        const errorEmbed = embeds.error('Interaction Failed', 'An error occurred while loading this page.');
-                        if (interaction.replied || interaction.deferred) {
-                            await interaction.followUp({ embeds: [errorEmbed], flags: [MessageFlags.Ephemeral] });
-                        } else {
-                            await interaction.reply({ embeds: [errorEmbed], flags: [MessageFlags.Ephemeral] });
-                        }
-                    } catch (e) {
-                        logger.error('Failed to send error response to user:', e);
-                    }
-                }
-            }
-            return;
         }
 
         // Handle Community Hub Button Interactions
-        if (interaction.isButton() && interaction.customId.startsWith('community_page_')) {
+        if (interaction.customId?.startsWith('community_page_') && interaction.isButton()) {
             const command = client.commands.get('community');
             const respondUnavailable = async () => {
                 try {
@@ -285,41 +249,9 @@ module.exports = {
             return;
         }
 
-        // Handle Moderation Button Interactions
-        if (interaction.isButton() && interaction.customId.startsWith('mod_')) {
-            const modActionsMenu = client.contextMenus.get('Moderate User');
-            if (modActionsMenu && modActionsMenu.handleButton) {
-                try {
-                    await modActionsMenu.handleButton(interaction, client);
-                } catch (error) {
-                    logger.errorContext('Moderation Button Error', error, {
-                        customId: interaction.customId,
-                        userId: interaction.user?.id,
-                        guildId: interaction.guildId
-                    });
-                    // Attempt to notify user if possible
-                    try {
-                        const errorEmbed = embeds.error('Interaction Failed', 'An error occurred while processing this moderation action.');
-                        if (interaction.replied || interaction.deferred) {
-                            await interaction.followUp({ embeds: [errorEmbed], flags: [MessageFlags.Ephemeral] });
-                        } else {
-                            await interaction.reply({ embeds: [errorEmbed], flags: [MessageFlags.Ephemeral] });
-                        }
-                    } catch (e) {
-                        logger.error('Failed to send error response to user:', e);
-                    }
-                }
-            }
-            return;
-        }
-
         // Handle Achievement Creation Modal Submission
-        if (interaction.isModalSubmit() && interaction.customId === 'achievement_create_modal') {
+        if (interaction.customId === 'achievement_create_modal' && interaction.isModalSubmit()) {
             try {
-                const { db } = require('../database');
-                const { customAchievements } = require('../database/schema');
-                const { and, eq } = require('drizzle-orm');
-
                 await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
 
                 // Extract field values
@@ -423,34 +355,6 @@ module.exports = {
                     await interaction.editReply({ embeds: [errorEmbed] });
                 } else {
                     await interaction.reply({ embeds: [errorEmbed], flags: [MessageFlags.Ephemeral] });
-                }
-            }
-            return;
-        }
-
-        // Handle Moderation Modal Submissions
-        if (interaction.isModalSubmit() && interaction.customId.startsWith('modal_')) {
-            const modActionsMenu = client.contextMenus.get('Moderate User');
-            if (modActionsMenu && modActionsMenu.handleModal) {
-                try {
-                    await modActionsMenu.handleModal(interaction, client);
-                } catch (error) {
-                    logger.errorContext('Moderation Modal Error', error, {
-                        customId: interaction.customId,
-                        userId: interaction.user?.id,
-                        guildId: interaction.guildId
-                    });
-                    // Attempt to notify user if possible
-                    try {
-                        const errorEmbed = embeds.error('Action Failed', 'An error occurred while processing this moderation action.');
-                        if (interaction.replied || interaction.deferred) {
-                            await interaction.followUp({ embeds: [errorEmbed], flags: [MessageFlags.Ephemeral] });
-                        } else {
-                            await interaction.reply({ embeds: [errorEmbed], flags: [MessageFlags.Ephemeral] });
-                        }
-                    } catch (e) {
-                        logger.error('Failed to send error response to user:', e);
-                    }
                 }
             }
             return;
@@ -597,11 +501,6 @@ module.exports = {
         // 2. Bot Permission Verification (Only if in a guild)
         if (interaction.guild) {
             const botMember = interaction.guild.members.me;
-            const permissionNames = new Map([
-                [PermissionFlagsBits.SendMessages, 'Send Messages'],
-                [PermissionFlagsBits.EmbedLinks, 'Embed Links'],
-                [PermissionFlagsBits.AttachFiles, 'Attach Files']
-            ]);
             const commandPermissions = typeof command.botPermissions === 'function'
                 ? command.botPermissions(interaction)
                 : (command.botPermissions || []);
@@ -611,7 +510,7 @@ module.exports = {
             if (missing.length) {
                 try {
                     return await interaction.reply({
-                        content: `❌ I need ${missing.map(permission => `"${permissionNames.get(permission) || permission}"`).join(', ')} in this channel.`,
+                        content: `❌ I need ${missing.map(permission => `"${BOT_PERMISSION_NAMES.get(permission) || permission}"`).join(', ')} in this channel.`,
                         flags: [MessageFlags.Ephemeral]
                     });
                 } catch (e) {
