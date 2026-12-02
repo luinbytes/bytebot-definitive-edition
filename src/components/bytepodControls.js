@@ -1,4 +1,5 @@
-const { ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, ModalBuilder, TextInputBuilder, TextInputStyle } = require('discord.js');
+const { ButtonStyle } = require('discord.js');
+const { buttonRow, textModal } = require('../utils/voice/controlBuilders');
 const embeds = require('../utils/embeds');
 
 function getControlPanel(channelId, isLocked = false, userLimit = 0, whitelist = [], coOwners = []) {
@@ -18,77 +19,35 @@ function getControlPanel(channelId, isLocked = false, userLimit = 0, whitelist =
             { name: 'Co-Owners', value: coOwners.length ? coOwners.map(id => `<@${id}>`).join(', ') : 'None', inline: false }
         );
 
-    const row1 = new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-            .setCustomId('bytepod_toggle_lock')
-            .setEmoji(isLocked ? '🔓' : '🔒')
-            .setLabel(isLocked ? 'Unlock' : 'Lock')
-            .setStyle(isLocked ? ButtonStyle.Success : ButtonStyle.Secondary),
-        new ButtonBuilder()
-            .setCustomId('bytepod_whitelist_menu_open')
-            .setEmoji('👋')
-            .setLabel('Whitelist')
-            .setStyle(ButtonStyle.Primary),
-        new ButtonBuilder()
-            .setCustomId('bytepod_coowner_menu_open')
-            .setEmoji('👥')
-            .setLabel('Co-Owner')
-            .setStyle(ButtonStyle.Secondary)
-    );
-
-    const row2 = new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-            .setCustomId('bytepod_rename')
-            .setEmoji('✏️')
-            .setLabel('Rename')
-            .setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder()
-            .setCustomId('bytepod_limit')
-            .setEmoji('🔢')
-            .setLabel('Limit')
-            .setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder()
-            .setCustomId('bytepod_kick_menu_open')
-            .setEmoji('🚫')
-            .setLabel('Kick')
-            .setStyle(ButtonStyle.Danger)
-    );
+    const row1 = buttonRow('bytepod_', [
+        ['toggle_lock', isLocked ? 'Unlock' : 'Lock', isLocked ? '🔓' : '🔒',
+            isLocked ? ButtonStyle.Success : ButtonStyle.Secondary],
+        ['whitelist_menu_open', 'Whitelist', '👋', ButtonStyle.Primary],
+        ['coowner_menu_open', 'Co-Owner', '👥', ButtonStyle.Secondary]
+    ]);
+    const row2 = buttonRow('bytepod_', [
+        ['rename', 'Rename', '✏️', ButtonStyle.Secondary],
+        ['limit', 'Limit', '🔢', ButtonStyle.Secondary],
+        ['kick_menu_open', 'Kick', '🚫', ButtonStyle.Danger]
+    ]);
 
     return { embeds: [embed], components: [row1, row2] };
 }
 
 function getRenameModal() {
-    const modal = new ModalBuilder()
-        .setCustomId('bytepod_rename_modal')
-        .setTitle('Rename BytePod');
-
-    const nameInput = new TextInputBuilder()
-        .setCustomId('bytepod_rename_input')
-        .setLabel("New Channel Name")
-        .setStyle(TextInputStyle.Short)
-        .setMaxLength(100)
-        .setRequired(true);
-
-    const row = new ActionRowBuilder().addComponents(nameInput);
-    modal.addComponents(row);
-    return modal;
+    return textModal('bytepod_rename_modal', 'Rename BytePod', 'bytepod_rename_input', 'New Channel Name', 100);
 }
 
 function getLimitModal() {
-    const modal = new ModalBuilder()
-        .setCustomId('bytepod_limit_modal')
-        .setTitle('Set User Limit');
-
-    const limitInput = new TextInputBuilder()
-        .setCustomId('bytepod_limit_input')
-        .setLabel("User Limit (0 = Unlimited)")
-        .setStyle(TextInputStyle.Short)
-        .setMaxLength(2)
-        .setRequired(true);
-
-    const row = new ActionRowBuilder().addComponents(limitInput);
-    modal.addComponents(row);
-    return modal;
+    return textModal('bytepod_limit_modal', 'Set User Limit', 'bytepod_limit_input', 'User Limit (0 = Unlimited)', 2);
 }
 
-module.exports = { getControlPanel, getRenameModal, getLimitModal };
+function getReclaimRow(channelId, requesterId, decision = false) {
+    const suffix = `_${channelId}_${requesterId}`;
+    return buttonRow('bytepod_reclaim_', decision ? [
+        [`accept${suffix}`, 'Accept', '✅', ButtonStyle.Success],
+        [`deny${suffix}`, 'Deny', '❌', ButtonStyle.Danger]
+    ] : [[`request${suffix}`, 'Request Ownership Back', '👑', ButtonStyle.Primary]]);
+}
+
+module.exports = { getControlPanel, getRenameModal, getLimitModal, getReclaimRow };

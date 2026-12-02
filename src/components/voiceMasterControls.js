@@ -1,7 +1,5 @@
-const {
-    ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder,
-    TextInputBuilder, TextInputStyle
-} = require('discord.js');
+const { ButtonStyle } = require('discord.js');
+const { buttonRow, textModal } = require('../utils/voice/controlBuilders');
 const embeds = require('../utils/embeds');
 
 const ACTIONS = [
@@ -18,13 +16,8 @@ const ACTIONS = [
 ];
 
 function voiceMasterInterface(channelId) {
-    const rows = [ACTIONS.slice(0, 5), ACTIONS.slice(5)].map(actions => new ActionRowBuilder().addComponents(
-        actions.map(([action, label, emoji, style]) => new ButtonBuilder()
-            .setCustomId(`voicemaster:${channelId}:${action}`)
-            .setLabel(label)
-            .setEmoji(emoji)
-            .setStyle(style))
-    ));
+    const rows = [ACTIONS.slice(0, 5), ACTIONS.slice(5)]
+        .map(actions => buttonRow(`voicemaster:${channelId}:`, actions));
     return {
         embeds: [embeds.brand('VoiceMaster Interface', 'Manage your voice channel by using the buttons below.')],
         components: rows,
@@ -33,18 +26,7 @@ function voiceMasterInterface(channelId) {
 }
 
 function voiceMasterRenameModal(scopeId) {
-    return new ModalBuilder()
-        .setCustomId(`voicemaster:${scopeId}:rename-submit`)
-        .setTitle('Rename Voice Channel')
-        .addComponents(new ActionRowBuilder().addComponents(
-            new TextInputBuilder()
-                .setCustomId('name')
-                .setLabel('New channel name')
-                .setStyle(TextInputStyle.Short)
-                .setMinLength(1)
-                .setMaxLength(100)
-                .setRequired(true)
-        ));
+    return textModal(`voicemaster:${scopeId}:rename-submit`, 'Rename Voice Channel', 'name', 'New channel name', 100, 1);
 }
 
 module.exports = { voiceMasterInterface, voiceMasterRenameModal };

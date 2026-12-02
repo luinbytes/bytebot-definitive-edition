@@ -5,10 +5,23 @@ const { eq, and, desc } = require('drizzle-orm');
 const embeds = require('../../utils/embeds');
 const logger = require('../../utils/logger');
 const { handleCommandError } = require('../../utils/errorHandlerUtil');
-const { getControlPanel, getRenameModal, getLimitModal } = require('../../components/bytepodControls');
+const { getControlPanel, getRenameModal, getLimitModal, getReclaimRow } = require('../../components/bytepodControls');
 const { upsert } = require('../../utils/dbUtil');
 const { countPresets, listPresets, addPreset } = require('../../utils/bytepodPresets');
 const { sendPaginatedMessage } = require('../../utils/paginationUtil');
+const { getPodState, OWNER_PERMISSIONS, transferPodPermissions } = require('../../utils/voice/bytepodPermissions');
+
+const MEMBER_MENUS = new Map([
+    ['bytepod_whitelist_menu_open', {
+        action: 'whitelist', placeholder: 'Select users to whitelist/remove', prompt: 'Select users:', maxUsers: 10
+    }],
+    ['bytepod_coowner_menu_open', {
+        action: 'coowner', placeholder: 'Select a user to make Co-Owner', prompt: 'Select Co-Owner:', maxUsers: 1
+    }],
+    ['bytepod_kick_menu_open', {
+        action: 'kick', placeholder: 'Select user to kick', prompt: 'Select user to kick:', maxUsers: 1
+    }]
+]);
 
 // Helper to format seconds into human-readable time
 function formatDuration(totalSeconds) {
@@ -22,34 +35,6 @@ function formatDuration(totalSeconds) {
     if (seconds > 0 || parts.length === 0) parts.push(`${seconds}s`);
 
     return parts.join(' ');
-}
-
-// Helper to get state
-function getPodState(channel) {
-    const isLocked = channel.permissionOverwrites.cache.get(channel.guild.id)?.deny.has(PermissionFlagsBits.Connect);
-    const limit = channel.userLimit;
-
-    const whitelist = [];
-    const coOwners = [];
-
-    channel.permissionOverwrites.cache.forEach((overwrite) => {
-        if (overwrite.type !== 1) return; // Member only (0 = Role, 1 = Member)
-
-        // Co-Owner: ManageChannels
-        if (overwrite.allow.has(PermissionFlagsBits.ManageChannels)) {
-            coOwners.push(overwrite.id);
-        }
-
-        // Whitelist: Connect = true
-        if (overwrite.allow.has(PermissionFlagsBits.Connect)) {
-            // Filter out CoOwners from Whitelist display to avoid duplicates
-            if (!coOwners.includes(overwrite.id)) {
-                whitelist.push(overwrite.id);
-            }
-        }
-    });
-
-    return { isLocked, limit, whitelist, coOwners };
 }
 
 module.exports = {
@@ -342,68 +327,41 @@ module.exports = {
             return interaction.editReply({ embeds: [embed] });
         }
 
-        // --- AUTOLOCK SUBCOMMAND ---
-        if (subdomain === 'autolock') {
+        if (subdomain === 'autolock' || subdomain === 'namestyle') {
             await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
-            const autolock = interaction.options.getBoolean('enabled');
-
-            try {
-                await db.insert(bytepodUserSettings).values({
-                    userId: interaction.user.id,
-                    guildId: interaction.guildId,
-                    autoLock: autolock
-                }).onConflictDoUpdate({
-                    target: [bytepodUserSettings.userId, bytepodUserSettings.guildId],
-                    set: { autoLock: autolock }
-                });
-
-                const description = autolock
+            let settings;
+            let description;
+            if (subdomain === 'autolock') {
+                const autoLock = interaction.options.getBoolean('enabled');
+                settings = { autoLock };
+                description = autoLock
                     ? '🔒 Your BytePods will now **auto-lock** when created (in this server).'
                     : '🔓 Your BytePods will now be **unlocked** when created (in this server).';
-
-                return interaction.editReply({
-                    embeds: [embeds.success('BytePod Settings Updated', description)]
-                });
-
-            } catch (error) {
-                logger.error(`Error updating BytePod autolock for ${interaction.user.id}:`, error);
-                return interaction.editReply({
-                    embeds: [embeds.error('Settings Update Failed', 'There was an error saving your preferences. Please try again.')]
-                });
-            }
-        }
-
-        if (subdomain === 'namestyle') {
-            await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
-            const style = interaction.options.getString('style');
-
-            const VALID_STYLES = ['username', 'random'];
-            if (!VALID_STYLES.includes(style)) {
-                return interaction.editReply({
-                    embeds: [embeds.error('Invalid Style', 'Please select a valid name style.')]
-                });
+            } else {
+                const podNameStyle = interaction.options.getString('style');
+                if (podNameStyle !== 'username' && podNameStyle !== 'random') {
+                    return interaction.editReply({
+                        embeds: [embeds.error('Invalid Style', 'Please select a valid name style.')]
+                    });
+                }
+                settings = { podNameStyle };
+                description = podNameStyle === 'random'
+                    ? '🎲 Your BytePods will now spawn with a **random funny name** when created (in this server).'
+                    : `👤 Your BytePods will now spawn as **"[Username]'s Pod"** when created (in this server).`;
             }
 
             try {
                 await db.insert(bytepodUserSettings).values({
                     userId: interaction.user.id,
                     guildId: interaction.guildId,
-                    podNameStyle: style
+                    ...settings
                 }).onConflictDoUpdate({
                     target: [bytepodUserSettings.userId, bytepodUserSettings.guildId],
-                    set: { podNameStyle: style }
+                    set: settings
                 });
-
-                const description = style === 'random'
-                    ? '🎲 Your BytePods will now spawn with a **random funny name** when created (in this server).'
-                    : `👤 Your BytePods will now spawn as **"[Username]'s Pod"** when created (in this server).`;
-
-                return interaction.editReply({
-                    embeds: [embeds.success('BytePod Settings Updated', description)]
-                });
-
+                return interaction.editReply({ embeds: [embeds.success('BytePod Settings Updated', description)] });
             } catch (error) {
-                logger.error(`Error updating BytePod namestyle for ${interaction.user.id}:`, error);
+                logger.error(`Error updating BytePod ${subdomain} for ${interaction.user.id}:`, error);
                 return interaction.editReply({
                     embeds: [embeds.error('Settings Update Failed', 'There was an error saving your preferences. Please try again.')]
                 });
@@ -582,27 +540,11 @@ module.exports = {
                     flags: [MessageFlags.Ephemeral]
                 });
 
-                // Send request to current owner with Accept/Deny buttons
-                const { ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
-
-                const decisionRow = new ActionRowBuilder().addComponents(
-                    new ButtonBuilder()
-                        .setCustomId(`bytepod_reclaim_accept_${channel.id}_${requesterId}`)
-                        .setLabel('Accept')
-                        .setStyle(ButtonStyle.Success)
-                        .setEmoji('✅'),
-                    new ButtonBuilder()
-                        .setCustomId(`bytepod_reclaim_deny_${channel.id}_${requesterId}`)
-                        .setLabel('Deny')
-                        .setStyle(ButtonStyle.Danger)
-                        .setEmoji('❌')
-                );
-
                 try {
                     await channel.send({
                         content: `<@${podData.ownerId}>`,
                         embeds: [embeds.warn('Ownership Request', `<@${requesterId}> (the original creator) is requesting ownership of this BytePod back.`)],
-                        components: [decisionRow]
+                        components: [getReclaimRow(channel.id, requesterId, true)]
                     });
 
                     // Update the original message to disable the button (prevents duplicate requests)
@@ -634,83 +576,12 @@ module.exports = {
                     // Transfer ownership back
                     const oldOwnerId = podData.ownerId;
 
-                    // Capture current whitelist and co-owners BEFORE making any changes
-                    const currentState = getPodState(channel);
-                    const whitelistUsers = currentState.whitelist.filter(id => id !== oldOwnerId && id !== requesterId);
-                    const coOwnerUsers = currentState.coOwners.filter(id => id !== oldOwnerId && id !== requesterId);
-                    const isLocked = currentState.isLocked;
-                    const userLimit = currentState.limit;
-
-                    // Check if old owner had Connect permission
-                    const oldOwnerOverwrite = channel.permissionOverwrites.cache.get(oldOwnerId);
-                    const oldOwnerHadConnect = oldOwnerOverwrite?.allow.has(PermissionFlagsBits.Connect) ?? false;
-
-                    // Update database - clear pending flag and transfer ownership
-                    await db.update(bytepods)
-                        .set({
-                            ownerId: requesterId,
-                            reclaimRequestPending: false
-                        })
-                        .where(eq(bytepods.channelId, channel.id));
-
-                    // Update permissions - preserve old owner's Connect if they had it
-                    if (oldOwnerHadConnect) {
-                        await channel.permissionOverwrites.edit(oldOwnerId, {
-                            Connect: true,
-                            ManageChannels: null,
-                            MoveMembers: null
-                        }).catch(() => { });
-                    } else {
-                        await channel.permissionOverwrites.edit(oldOwnerId, {
-                            ManageChannels: null,
-                            MoveMembers: null
-                        }).catch(() => { });
-                    }
-
-                    // Grant full permissions to new owner (requester)
-                    await channel.permissionOverwrites.edit(requesterId, {
-                        Connect: true,
-                        ManageChannels: true,
-                        MoveMembers: true
-                    });
-
-                    // Preserve whitelist entries
-                    for (const userId of whitelistUsers) {
-                        try {
-                            await channel.permissionOverwrites.edit(userId, { Connect: true });
-                        } catch (e) {
-                            logger.warn(`Failed to preserve whitelist for ${userId} during reclaim: ${e.message}`);
-                        }
-                    }
-
-                    // Preserve co-owner entries
-                    for (const userId of coOwnerUsers) {
-                        try {
-                            await channel.permissionOverwrites.edit(userId, {
-                                Connect: true,
-                                ManageChannels: true,
-                                MoveMembers: true
-                            });
-                        } catch (e) {
-                            logger.warn(`Failed to preserve co-owner permissions for ${userId} during reclaim: ${e.message}`);
-                        }
-                    }
-
-                    // Preserve lock state (@everyone overwrite)
-                    try {
-                        await channel.permissionOverwrites.edit(interaction.guild.id, {
-                            Connect: isLocked ? false : null
-                        });
-                    } catch (e) {
-                        logger.warn(`Failed to preserve lock state during reclaim: ${e.message}`);
-                    }
-
-                    // Preserve user limit
-                    try {
-                        await channel.setUserLimit(userLimit);
-                    } catch (e) {
-                        logger.warn(`Failed to preserve user limit during reclaim: ${e.message}`);
-                    }
+                    // Transfer ownership and clear the pending flag.
+                    await transferPodPermissions(channel, oldOwnerId, requesterId,
+                        () => db.update(bytepods)
+                            .set({ ownerId: requesterId, reclaimRequestPending: false })
+                            .where(eq(bytepods.channelId, channel.id))
+                    );
 
                     // Notify and cleanup
                     await channel.send({
@@ -823,27 +694,17 @@ module.exports = {
                 }
             }
 
-            if (customId === 'bytepod_whitelist_menu_open') {
-                const row = new ActionRowBuilder().addComponents(
-                    new UserSelectMenuBuilder()
-                        .setCustomId(`bytepod_whitelist_select_${panelId}`) // Pass Panel ID
-                        .setPlaceholder('Select users to whitelist/remove')
-                        .setMinValues(1)
-                        .setMaxValues(10)
-                );
-                await interaction.reply({ content: 'Select users:', components: [row], flags: [MessageFlags.Ephemeral] });
-            }
-
-            if (customId === 'bytepod_coowner_menu_open') {
-                if (!isOwner) return interaction.reply({ content: 'Only the Owner can add Co-Owners.', flags: [MessageFlags.Ephemeral] });
-                const row = new ActionRowBuilder().addComponents(
-                    new UserSelectMenuBuilder()
-                        .setCustomId(`bytepod_coowner_select_${panelId}`) // Pass Panel ID
-                        .setPlaceholder('Select a user to make Co-Owner')
-                        .setMinValues(1)
-                        .setMaxValues(1)
-                );
-                await interaction.reply({ content: 'Select Co-Owner:', components: [row], flags: [MessageFlags.Ephemeral] });
+            const menu = MEMBER_MENUS.get(customId);
+            if (menu) {
+                if (menu.action === 'coowner' && !isOwner) {
+                    return interaction.reply({ content: 'Only the Owner can add Co-Owners.', flags: [MessageFlags.Ephemeral] });
+                }
+                const row = new ActionRowBuilder().addComponents(new UserSelectMenuBuilder()
+                    .setCustomId(`bytepod_${menu.action}_select_${panelId}`)
+                    .setPlaceholder(menu.placeholder)
+                    .setMinValues(1)
+                    .setMaxValues(menu.maxUsers));
+                await interaction.reply({ content: menu.prompt, components: [row], flags: [MessageFlags.Ephemeral] });
             }
 
             if (customId === 'bytepod_rename') {
@@ -863,17 +724,6 @@ module.exports = {
                 const modal = getLimitModal();
                 modal.setCustomId(`bytepod_limit_modal_${panelId}`);
                 await interaction.showModal(modal);
-            }
-
-            if (customId === 'bytepod_kick_menu_open') {
-                const row = new ActionRowBuilder().addComponents(
-                    new UserSelectMenuBuilder()
-                        .setCustomId(`bytepod_kick_select_${panelId}`)
-                        .setPlaceholder('Select user to kick')
-                        .setMinValues(1)
-                        .setMaxValues(1)
-                );
-                await interaction.reply({ content: 'Select user to kick:', components: [row], flags: [MessageFlags.Ephemeral] });
             }
 
             // DYNAMIC HANDLERS
@@ -941,7 +791,7 @@ module.exports = {
                 const targetPanelId = customId.split('_')[3];
                 const targetId = interaction.values[0];
                 try {
-                    await channel.permissionOverwrites.edit(targetId, { ManageChannels: true, MoveMembers: true, Connect: true });
+                    await channel.permissionOverwrites.edit(targetId, OWNER_PERMISSIONS);
                     await interaction.editReply({ content: `<@${targetId}> is now a Co-Owner.` });
                     // Small delay to allow permission cache to update
                     setTimeout(() => updatePanel(targetPanelId), 100);
