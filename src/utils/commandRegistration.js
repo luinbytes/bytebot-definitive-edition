@@ -77,13 +77,24 @@ async function writeCommandCache(hash, extra) {
     await writeFile(COMMAND_CACHE_FILE, JSON.stringify({ hash, timestamp: Date.now(), ...extra }));
 }
 
-async function registerCommands(rest, route, commands) {
+const REGISTER_TIMEOUT_MS = 30000;
+const REGISTER_ABORT_MS = 60000;
+
+// Reports TIMEOUT at 30s, then aborts the still-running request at 60s. An optional caller `signal`
+// also cancels it; callers wrapping `rest.put` must merge `options.signal` rather than replace it.
+async function registerCommands(rest, route, commands, { signal } = {}) {
+    const controller = new AbortController();
+    const putSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    const abortTimer = setTimeout(() => controller.abort(new Error('ABORTED')), REGISTER_ABORT_MS);
     let timer;
+    const request = rest.put(route, { body: commands, signal: putSignal });
+    // The abort timer must outlive the race: a timed-out request keeps running until it settles or is aborted.
+    Promise.resolve(request).then(() => clearTimeout(abortTimer), () => clearTimeout(abortTimer));
     try {
         return await Promise.race([
-            rest.put(route, { body: commands }),
+            request,
             new Promise((_, reject) => {
-                timer = setTimeout(() => reject(new Error('TIMEOUT')), 30000);
+                timer = setTimeout(() => reject(new Error('TIMEOUT')), REGISTER_TIMEOUT_MS);
             }),
         ]);
     } finally {
