@@ -80,4 +80,49 @@ describe('single-guild /deploy cancellation', () => {
         await jest.advanceTimersByTimeAsync(0);
         expect(jest.getTimerCount()).toBe(0);
     });
+
+    test('hanging GET: error reply at 30s, request aborted at 60s, no deploy, no pending timers', async () => {
+        const getSignals = [];
+        // A GET sent without a signal never settles, like a hung socket nothing can cancel.
+        mockGet.mockImplementation((route, opts) => {
+            getSignals.push(opts?.signal);
+            return opts?.signal ? hangUntilAborted(route, opts) : new Promise(() => {});
+        });
+        const interaction = {
+            guild: { id: 'g1', name: 'Guild1' },
+            options: { getString: () => 'guild' },
+            editReply: jest.fn(async () => {}),
+        };
+
+        const done = deploy.execute(interaction);
+        await jest.advanceTimersByTimeAsync(29999);
+        expect(interaction.editReply).not.toHaveBeenCalled();
+        await jest.advanceTimersByTimeAsync(1);
+        expect(interaction.editReply).toHaveBeenCalledTimes(1);
+        await done;
+
+        const last = interaction.editReply.mock.calls[0][0].embeds[0].toJSON();
+        expect(last.title).toContain('Deployment Failed');
+        expect(last.description).toContain('timed out after 30 seconds');
+        expect(mockGet).toHaveBeenCalledTimes(1); // guild GET not attempted after the global GET timed out
+        expect(mockPut).not.toHaveBeenCalled();
+        expect(getSignals[0]?.aborted).toBe(false);
+
+        await jest.advanceTimersByTimeAsync(30000);
+        expect(getSignals[0]?.aborted).toBe(true);
+        expect(jest.getTimerCount()).toBe(0);
+    });
+
+    test('non-timeout GET errors stay non-fatal', async () => {
+        mockGet.mockRejectedValue(new Error('boom'));
+        mockPut.mockResolvedValue([{}]);
+        const interaction = {
+            guild: { id: 'g1', name: 'Guild1' },
+            options: { getString: () => 'guild' },
+            editReply: jest.fn(async () => {}),
+        };
+        await deploy.execute(interaction);
+        expect(mockPut).toHaveBeenCalledTimes(1);
+        expect(interaction.editReply.mock.calls.at(-1)[0].embeds[0].toJSON().title).toContain('Deployment Complete');
+    });
 });

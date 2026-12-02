@@ -2,7 +2,7 @@ const { REST, Routes } = require('discord.js');
 const logger = require('./logger');
 const fs = require('fs');
 const {
-    COMMAND_CACHE_FILE, loadCommandDefinitions: loadCommands, registerCommands, writeCommandCache
+    COMMAND_CACHE_FILE, loadCommandDefinitions: loadCommands, registerCommands, withRequestTimeout, writeCommandCache
 } = require('./commandRegistration');
 
 /**
@@ -88,10 +88,16 @@ function getCachedHash() {
     return null;
 }
 
+// Other GET errors stay non-fatal (counted as 0); only a timeout stops /deploy.
+function timedOutResult() {
+    logger.error('Timed out after 30 seconds checking existing commands');
+    return { global: 0, guild: 0, hasDuplicates: false, timedOut: true };
+}
+
 /**
  * Check for existing command registrations and detect duplicates
  * @param {string} guildId - Guild ID to check (optional)
- * @returns {Promise<{global: number, guild: number, hasDuplicates: boolean}>}
+ * @returns {Promise<{global: number, guild: number, hasDuplicates: boolean, timedOut?: boolean}>}
  */
 async function checkExistingRegistrations(guildId = null) {
     try {
@@ -100,11 +106,12 @@ async function checkExistingRegistrations(guildId = null) {
         // Check global commands
         let globalCount = 0;
         try {
-            const globalCommands = await rest.get(
-                Routes.applicationCommands(process.env.CLIENT_ID)
-            );
+            const globalCommands = await withRequestTimeout(signal => rest.get(
+                Routes.applicationCommands(process.env.CLIENT_ID), { signal }
+            ));
             globalCount = globalCommands.length;
         } catch (err) {
+            if (err.message === 'TIMEOUT') return timedOutResult();
             logger.debug(`Could not fetch global commands: ${err.message}`);
         }
 
@@ -112,11 +119,12 @@ async function checkExistingRegistrations(guildId = null) {
         let guildCount = 0;
         if (guildId) {
             try {
-                const guildCommands = await rest.get(
-                    Routes.applicationGuildCommands(process.env.CLIENT_ID, guildId)
-                );
+                const guildCommands = await withRequestTimeout(signal => rest.get(
+                    Routes.applicationGuildCommands(process.env.CLIENT_ID, guildId), { signal }
+                ));
                 guildCount = guildCommands.length;
             } catch (err) {
+                if (err.message === 'TIMEOUT') return timedOutResult();
                 logger.debug(`Could not fetch guild commands: ${err.message}`);
             }
         }
