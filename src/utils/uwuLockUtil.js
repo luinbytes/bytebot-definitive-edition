@@ -158,22 +158,37 @@ async function handleUwuLockMessage(message) {
     if (!sourcePermissions?.has(PermissionFlagsBits.ManageMessages)) return false;
     if (!webhookPermissions?.has(PermissionFlagsBits.ManageWebhooks)) return false;
     // Another process may have changed the row since the cache loaded; confirm right before replaying.
+    // Ordinary members pass roulette up front so the cache fast path needs no DB read.
+    const cachedTarget = state === 'target';
+    if (!cachedTarget && (!percentage || !rouletteSelected(message, percentage))) return false;
+    let rouletteSettled = !cachedTarget;
     const stillEligible = () => {
         const fresh = getUwuLockState(message.guild.id, message.author.id)?.state;
         if (fresh) members.set(message.author.id, fresh);
         else members.delete(message.author.id);
         if (fresh === 'protected') return false;
-        if (fresh === 'target' || !cachedTarget) return true;
-        // A cached target whose row is gone is an ordinary member again: roulette decides, as before.
+        if (fresh === 'target' || rouletteSettled) return true;
+        // A cached target whose row is gone is an ordinary member again: roulette decides once, as before.
+        rouletteSettled = true;
         return Boolean(percentage) && rouletteSelected(message, percentage);
     };
-    // Ordinary members pass roulette up front so the cache fast path needs no DB read.
-    const cachedTarget = state === 'target';
-    if (!cachedTarget && (!percentage || !rouletteSelected(message, percentage))) return false;
+
+    let webhook;
+    try {
+        webhook = await getReplayWebhook(webhookChannel, message.client.user.id);
+    } catch (error) {
+        logger.warn(`UwU Lock replay failed for message ${message.id}: ${error.message}`);
+        // An ineligible member's message must still reach the rest of the pipeline.
+        try {
+            return stillEligible();
+        } catch (recheckError) {
+            logger.warn(`UwU Lock recheck failed for message ${message.id}: ${recheckError.message}`);
+            return true;
+        }
+    }
 
     let replay;
     try {
-        const webhook = await getReplayWebhook(webhookChannel, message.client.user.id);
         // No await between this read and webhook.send, so the webhook lookup cannot race a protect.
         if (!stillEligible()) return false;
         const payload = {
@@ -195,6 +210,23 @@ async function handleUwuLockMessage(message) {
     } catch (error) {
         logger.warn(`UwU Lock replay failed for message ${message.id}: ${error.message}`);
         return true;
+    }
+
+    // The send was in flight: recheck with no await before the delete so a protect cannot slip in.
+    let eligibleAfterSend;
+    try {
+        eligibleAfterSend = stillEligible();
+    } catch (error) {
+        logger.warn(`UwU Lock recheck failed for message ${message.id}: ${error.message}`);
+        eligibleAfterSend = false;
+    }
+    if (!eligibleAfterSend) {
+        try {
+            await webhook.deleteMessage(replay, sourceChannel.isThread?.() ? sourceChannel.id : undefined);
+        } catch (cleanupError) {
+            logger.warn(`UwU Lock replay cleanup failed for message ${message.id}: ${cleanupError.message}`);
+        }
+        return false;
     }
 
     try {
