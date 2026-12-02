@@ -58,7 +58,7 @@ class FunService {
     constructor({
         sqlite,
         now = Date.now,
-        http = require('axios'), // Lazy: keeps axios off the startup path.
+        http,
         randomInt: draw = randomInt,
         randomUUID: uuid = randomUUID,
         setTimeout: schedule = setTimeout,
@@ -212,6 +212,7 @@ class FunService {
 
     async fetchRoleplay(action) {
         this._assertRoleplayAction(action);
+        this.http ??= require('axios'); // Lazy: keeps axios off the startup path.
         const response = await this.http.get(`https://nekos.best/api/v2/${action}?amount=1`, {
             timeout: 5000,
             maxContentLength: 65536,
