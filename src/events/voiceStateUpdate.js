@@ -374,7 +374,7 @@ module.exports = {
                     }
 
                     logger.info(`Cleaning up stale BytePod row ${existingOwnedPod.channelId} for ${member.user.tag} before creating a new pod`);
-                    pendingOwnershipTransfers.delete(existingOwnedPod.channelId);
+                    cancelOwnershipTransfer(existingOwnedPod.channelId);
                     podStatsTracker.delete(existingOwnedPod.channelId);
                     await dbLog.delete('bytepodActiveSessions',
                         () => db.delete(bytepodActiveSessions).where(eq(bytepodActiveSessions.podId, existingOwnedPod.channelId)),
