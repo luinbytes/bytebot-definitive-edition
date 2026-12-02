@@ -1,8 +1,7 @@
 const { REST, Routes } = require('discord.js');
 const logger = require('./logger');
-const fs = require('fs');
 const {
-    COMMAND_CACHE_FILE, loadCommandDefinitions: loadCommands, registerCommands, withRequestTimeout, writeCommandCache
+    loadCommandDefinitions: loadCommands, registerCommands, withRequestTimeout, writeCommandCache
 } = require('./commandRegistration');
 
 /**
@@ -72,22 +71,6 @@ async function deployCommands(scope = 'guild', guildId = null) {
     }
 }
 
-/**
- * Get cached command hash
- * @returns {string|null}
- */
-function getCachedHash() {
-    try {
-        if (fs.existsSync(COMMAND_CACHE_FILE)) {
-            const cache = JSON.parse(fs.readFileSync(COMMAND_CACHE_FILE, 'utf8'));
-            return cache.hash;
-        }
-    } catch (err) {
-        logger.debug(`Could not load command cache: ${err.message}`);
-    }
-    return null;
-}
-
 // Other GET errors stay non-fatal (counted as 0); only a timeout stops /deploy.
 function timedOutResult() {
     logger.error('Timed out after 30 seconds checking existing commands');
@@ -141,6 +124,5 @@ async function checkExistingRegistrations(guildId = null) {
 module.exports = {
     loadCommands,
     deployCommands,
-    getCachedHash,
     checkExistingRegistrations
 };
