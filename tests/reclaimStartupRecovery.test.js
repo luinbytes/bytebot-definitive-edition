@@ -65,11 +65,15 @@ describe('stale BytePod reclaim reservations on startup', () => {
     let client;
     let channel;
 
-    function startupClient(messages) {
+    function startupClient(messages, canReadHistory = true) {
+        const { PermissionFlagsBits, PermissionsBitField } = require('discord.js');
         channel = {
             members: new Map([['member', { id: 'member' }]]),
             delete: jest.fn(),
-            messages: { fetch: jest.fn().mockImplementation(async () => messages) }
+            messages: { fetch: jest.fn().mockImplementation(async () => messages) },
+            permissionsFor: jest.fn(() => new PermissionsBitField(canReadHistory
+                ? [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory]
+                : [PermissionFlagsBits.ViewChannel]))
         };
         const guild = { id: 'guild', channels: { fetch: jest.fn().mockResolvedValue(channel) } };
         client = {
@@ -84,7 +88,7 @@ describe('stale BytePod reclaim reservations on startup', () => {
         author: { id: authorId },
         components: [{ components: [{ customId }] }]
     });
-    const collection = items => ({ some: fn => items.some(fn) });
+    const collection = items => ({ size: items.length, some: fn => items.some(fn) });
 
     beforeEach(async () => {
         jest.resetModules();
@@ -147,5 +151,54 @@ describe('stale BytePod reclaim reservations on startup', () => {
         await require('../src/events/ready').execute(client);
         expect(pending()).toBe(1);
         expect(mockScheduleOwnershipTransfer).toHaveBeenCalledWith(expect.anything(), 'pod', expect.any(Number));
+    });
+
+    test('keeps the reservation when a full page of messages has no prompt', async () => {
+        startupClient(collection(Array.from({ length: 100 }, () => message('someone', 'other'))));
+        await require('../src/events/ready').execute(client);
+        expect(pending()).toBe(1);
+    });
+
+    test('keeps the reservation when the bot cannot read message history', async () => {
+        startupClient(collection([]), false);
+        await require('../src/events/ready').execute(client);
+        expect(pending()).toBe(1);
+        expect(channel.permissionsFor).toHaveBeenCalledWith(client.user);
+    });
+
+    test('keeps a reservation this process made while recovery was checking for its prompt', async () => {
+        startupClient(collection([]));
+        const { execute: voiceJoin } = jest.requireActual('../src/events/voiceStateUpdate');
+        const send = jest.fn().mockResolvedValue(undefined);
+        channel.messages.fetch.mockImplementation(async () => {
+            const recent = collection([]);
+            // While recovery reads history: the old request is denied and the creator rejoins,
+            // so this process reserves again and sends a prompt the page above does not contain.
+            database.sqlite.exec(`UPDATE bytepods SET reclaim_request_pending = 0;
+                INSERT INTO guilds (id, voice_hub_channel_id) VALUES ('guild', 'hub');`);
+            const creator = { id: 'creator', user: { bot: false } };
+            const selectFallback = mockDbLog.select.getMockImplementation();
+            mockDbLog.select.mockImplementation(async (_table, fn) => fn());
+            await voiceJoin({ channelId: null }, {
+                member: creator, channelId: 'pod', client: {},
+                guild: { id: 'guild', channels: { cache: new Map([['hub', {}]]) } },
+                channel: { members: new Map([['creator', creator]]), send }
+            });
+            mockDbLog.select.mockImplementation(selectFallback);
+            return recent;
+        });
+        await require('../src/events/ready').execute(client);
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(pending()).toBe(1);
+    });
+
+    test('keeps the reservation when the pod owner changed while recovery was checking', async () => {
+        startupClient(collection([]));
+        channel.messages.fetch.mockImplementation(async () => {
+            database.sqlite.exec("UPDATE bytepods SET owner_id = 'someone-else'");
+            return collection([]);
+        });
+        await require('../src/events/ready').execute(client);
+        expect(pending()).toBe(1);
     });
 });

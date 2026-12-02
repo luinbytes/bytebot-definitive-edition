@@ -10,6 +10,7 @@ const { upsert } = require('../../utils/dbUtil');
 const { countPresets, listPresets, addPreset } = require('../../utils/bytepodPresets');
 const { sendPaginatedMessage } = require('../../utils/paginationUtil');
 const { getPodState, OWNER_PERMISSIONS, transferPodPermissions } = require('../../utils/voice/bytepodPermissions');
+const { withPodLock } = require('../../utils/voice/bytepodOwnershipState');
 
 const MEMBER_MENUS = new Map([
     ['bytepod_whitelist_menu_open', {
@@ -576,12 +577,22 @@ module.exports = {
                     // Transfer ownership back
                     const oldOwnerId = podData.ownerId;
 
-                    // Transfer ownership and clear the pending flag.
-                    await transferPodPermissions(channel, oldOwnerId, requesterId,
-                        () => db.update(bytepods)
-                            .set({ ownerId: requesterId, reclaimRequestPending: false })
-                            .where(eq(bytepods.channelId, channel.id))
-                    );
+                    // Transfer ownership and clear the pending flag, one transfer per pod at a time.
+                    const committed = await withPodLock(channel.id, async () => {
+                        // An automatic transfer may have finished while this click waited for the lock.
+                        const current = await db.select().from(bytepods).where(eq(bytepods.channelId, channel.id)).get();
+                        if (current?.ownerId !== oldOwnerId) return false;
+                        return transferPodPermissions(channel, oldOwnerId, requesterId,
+                            () => db.update(bytepods)
+                                .set({ ownerId: requesterId, reclaimRequestPending: false })
+                                .where(and(eq(bytepods.channelId, channel.id), eq(bytepods.ownerId, oldOwnerId)))
+                                .run().changes > 0
+                        );
+                    });
+                    if (!committed) {
+                        await interaction.followUp({ content: 'Ownership changed before this request could be accepted.', flags: [MessageFlags.Ephemeral] });
+                        return;
+                    }
 
                     // Notify and cleanup
                     await channel.send({

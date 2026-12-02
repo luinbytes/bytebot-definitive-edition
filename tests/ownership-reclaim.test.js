@@ -52,7 +52,7 @@ describe('Ownership Reclaim - VoiceStateUpdate Logic', () => {
 
         const updateRegex = /db\.update\(bytepods\)\.set\(\{\s*reclaimRequestPending:\s*true\s*\}\)\s*\.where\(and\(eligible,[\s\S]*?eq\(bytepods\.reclaimRequestPending, false\)[\s\S]*?\.run\(\)/;
         expect(voiceStateContent).toMatch(updateRegex);
-        expect(voiceStateContent).toMatch(/if \(claimed\.changes\) \{\s*try \{\s*await channel\.send\(/);
+        expect(voiceStateContent).toMatch(/if \(claimed\.changes\) \{\s*reclaimReservationsSinceBoot\.add\(joinedChannelId\);\s*try \{\s*await channel\.send\(/);
     });
 
     test('should backfill originalOwnerId for old pods', () => {
