@@ -78,6 +78,8 @@ async function finalizeVoiceSession(session, client) {
 // In-memory map to track pending ownership transfers: channelId -> timeoutId
 const pendingOwnershipTransfers = new Map();
 const OWNERSHIP_TRANSFER_DELAY_MS = 5 * 60 * 1000; // 5 minutes
+// Backoff before each retry of a failed automatic transfer; its length is the max retry count.
+const OWNERSHIP_TRANSFER_RETRY_DELAYS_MS = [30 * 1000, 2 * 60 * 1000, 10 * 60 * 1000];
 
 // In-memory guard to coalesce duplicate join-hub events while one pod is being created.
 const pendingPodCreations = new Set();
@@ -95,7 +97,8 @@ function selectPodSessions(podId, operation) {
 }
 
 /**
- * Transfer ownership of a BytePod to a new member
+ * Transfer ownership of a BytePod to a new member.
+ * Resolves true when done or nothing is left to do, false when the transfer failed and may be retried.
  */
 async function transferOwnership(channel, podData, newOwnerId) {
     const oldOwnerId = podData.ownerId;
@@ -118,12 +121,12 @@ async function transferOwnership(channel, podData, newOwnerId) {
             content: `<@${newOwnerId}>, you are now the owner! Run \`/pod panel\` to access controls.`
         });
         logger.info(`BytePod ownership transferred: ${channel.id} from ${oldOwnerId} to ${newOwnerId}`);
-
+        return true;
     } catch (error) {
         // Handle channel deletion race condition
         if (error.code === 10003) {
             logger.info(`Channel ${channel.id} was deleted during ownership transfer, skipping`);
-            return;
+            return true;
         }
 
         logger.errorContext('Failed to transfer BytePod ownership', error, {
@@ -131,10 +134,12 @@ async function transferOwnership(channel, podData, newOwnerId) {
             oldOwnerId,
             newOwnerId
         });
+        return false;
     }
 }
 
-function scheduleOwnershipTransfer(guild, channelId, delayMs = OWNERSHIP_TRANSFER_DELAY_MS) {
+// `attempt` counts retries already made; `expectedOwnerId` pins a retry to the owner that left.
+function scheduleOwnershipTransfer(guild, channelId, delayMs = OWNERSHIP_TRANSFER_DELAY_MS, attempt = 0, expectedOwnerId = null) {
     const existingTimeout = pendingOwnershipTransfers.get(channelId);
     if (existingTimeout) clearTimeout(existingTimeout);
 
@@ -148,6 +153,7 @@ function scheduleOwnershipTransfer(guild, channelId, delayMs = OWNERSHIP_TRANSFE
                 { podId: channelId, operation: 'transferTimeoutCheck' }
             );
             if (!currentPodData?.ownerLeftAt) return;
+            if (expectedOwnerId && currentPodData.ownerId !== expectedOwnerId) return;
 
             const currentChannel = await guild.channels.fetch(channelId).catch(() => null);
             if (!currentChannel || currentChannel.members.size === 0) return;
@@ -164,7 +170,16 @@ function scheduleOwnershipTransfer(guild, channelId, delayMs = OWNERSHIP_TRANSFE
 
             const newOwner = currentChannel.members.find(member => !member.user.bot);
             if (newOwner) {
-                await transferOwnership(currentChannel, currentPodData, newOwner.id);
+                const done = await transferOwnership(currentChannel, currentPodData, newOwner.id);
+                if (done) return;
+
+                const retryDelay = OWNERSHIP_TRANSFER_RETRY_DELAYS_MS[attempt];
+                if (retryDelay === undefined) {
+                    logger.warn(`BytePod ${channelId} ownership transfer failed after ${attempt + 1} attempts, giving up`);
+                } else if (!pendingOwnershipTransfers.has(channelId)) {
+                    logger.info(`BytePod ${channelId} ownership transfer failed, retrying in ${retryDelay}ms (retry ${attempt + 1}/${OWNERSHIP_TRANSFER_RETRY_DELAYS_MS.length})`);
+                    scheduleOwnershipTransfer(guild, channelId, retryDelay, attempt + 1, currentPodData.ownerId);
+                }
             } else {
                 await dbLog.update('bytepods',
                     () => db.update(bytepods)
