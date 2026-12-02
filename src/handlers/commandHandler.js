@@ -4,6 +4,12 @@ const logger = require('../utils/logger');
 const {
     COMMAND_CACHE_FILE, loadCommandDefinitions, readCommandCache, writeCommandCache, registerCommands
 } = require('../utils/commandRegistration');
+// Per-guild PUT is aborted this long after it starts (the 30s TIMEOUT is only logged, not cancelled).
+const GUILD_ABORT_MS = 60000;
+// After abort, a PUT that still has not settled is abandoned and its slot freed (warned).
+const ABORT_GRACE_MS = 5000;
+// Minimum overall --deploy-all deadline; the actual deadline is max(this, guilds * GUILD_ABORT_MS / concurrency).
+const MIN_DEPLOY_DEADLINE_MS = 300000;
 // Don't load .env here - index.js already loaded the correct environment file
 
 module.exports = async (client) => {
@@ -151,7 +157,9 @@ async function deployToAllGuilds(client, commands, commandHash) {
     // Bound concurrency while Discord's REST client handles per-route rate limits.
     // Each guild's 30s timeout starts only once it holds a slot, not while it waits in the queue.
     // A worker holds its slot until its PUT settles, so a timed-out guild is reported at 30s
-    // while the late request still counts against the concurrency bound.
+    // while the late request still counts against the concurrency bound. A hung PUT is aborted
+    // at GUILD_ABORT_MS; if it still ignores the abort after ABORT_GRACE_MS the slot is freed anyway
+    // (the only case outstanding requests may exceed the bound), and a deploy deadline skips unstarted guilds.
     const concurrency = 4;
     let next = 0;
     const reports = guilds.map(() => Promise.withResolvers());
@@ -160,23 +168,51 @@ async function deployToAllGuilds(client, commands, commandHash) {
             const index = next++;
             const guild = guilds[index];
             let request;
-            const tracked = { put: (...args) => (request = rest.put(...args)) };
-            await registerCommands(
-                tracked, Routes.applicationGuildCommands(process.env.CLIENT_ID, guild.id), commands
-            ).then(() => {
-                successCount++;
-                logger.success(`✓ ${guild.name} (${guild.id})`);
-            }, reason => {
-                failCount++;
-                logger.error(`✗ ${guild.name} (${guild.id}): ${reason.message}`);
-            });
-            reports[index].resolve();
-            await Promise.resolve(request).catch(() => {});
+            const controller = new AbortController();
+            const tracked = { put: (route, options) => (request = rest.put(route, { ...options, signal: controller.signal })) };
+            let abandon;
+            const abandoned = new Promise(resolve => { abandon = resolve; });
+            let graceTimer;
+            const abortTimer = setTimeout(() => {
+                controller.abort();
+                graceTimer = setTimeout(() => {
+                    logger.warn(`Abandoned hung request for ${guild.name} (${guild.id}) after abort; freeing its slot`);
+                    abandon();
+                }, ABORT_GRACE_MS);
+            }, GUILD_ABORT_MS);
+            try {
+                await registerCommands(
+                    tracked, Routes.applicationGuildCommands(process.env.CLIENT_ID, guild.id), commands
+                ).then(() => {
+                    successCount++;
+                    logger.success(`✓ ${guild.name} (${guild.id})`);
+                }, reason => {
+                    failCount++;
+                    logger.error(`✗ ${guild.name} (${guild.id}): ${reason.message}`);
+                });
+                reports[index].resolve();
+                await Promise.race([Promise.resolve(request).catch(() => {}), abandoned]);
+            } finally {
+                clearTimeout(abortTimer);
+                clearTimeout(graceTimer);
+            }
         }
     };
+    const deadlineMs = Math.max(MIN_DEPLOY_DEADLINE_MS, guilds.length * GUILD_ABORT_MS / concurrency);
+    const deadlineTimer = setTimeout(() => {
+        for (; next < guilds.length; next++) {
+            failCount++;
+            logger.error(`✗ ${guilds[next].name} (${guilds[next].id}): SKIPPED (deploy deadline)`);
+            reports[next].resolve();
+        }
+    }, deadlineMs);
     for (let i = 0; i < Math.min(concurrency, guilds.length); i++) worker();
     // Wait for every guild's result, not for lingering timed-out requests (workers keep draining the queue).
-    await Promise.all(reports.map(r => r.promise));
+    try {
+        await Promise.all(reports.map(r => r.promise));
+    } finally {
+        clearTimeout(deadlineTimer);
+    }
 
     logger.info(`\nDeployment complete: ${successCount} succeeded, ${failCount} failed`);
 
