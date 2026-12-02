@@ -136,6 +136,30 @@ describe('BytePod reclaim prompt reservation', () => {
         expect(readPod().reclaim_request_pending).toBe(1);
     });
 
+    test('releases the reservation when delivery fails after the owner left and returned during the grace period', async () => {
+        send.mockImplementationOnce(async () => {
+            database.sqlite.exec('UPDATE bytepods SET owner_left_at = 1');
+            database.sqlite.exec('UPDATE bytepods SET owner_left_at = NULL');
+            database.sqlite.exec('UPDATE bytepods SET owner_left_at = 1');
+            throw new Error('Message could not be sent');
+        });
+        await runJoin();
+        expect(readPod().reclaim_request_pending).toBe(0);
+
+        database.sqlite.exec('UPDATE bytepods SET owner_left_at = NULL');
+        await runJoin();
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(readPod().reclaim_request_pending).toBe(1);
+    });
+
+    test('does not release a delivered prompt when the owner is away', async () => {
+        await runJoin();
+        database.sqlite.exec('UPDATE bytepods SET owner_left_at = 1');
+        await runJoin();
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(readPod().reclaim_request_pending).toBe(1);
+    });
+
     test('backfills the original owner when the owner of a legacy pod joins', async () => {
         database.sqlite.exec("UPDATE bytepods SET owner_id = 'creator', original_owner_id = NULL");
         await runJoin();

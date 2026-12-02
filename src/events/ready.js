@@ -357,6 +357,27 @@ module.exports = {
                     } else {
                         // Pod has members, keep it
                         active++;
+                        // A reservation survives a restart even if its prompt never reached Discord.
+                        // Release it unless a reclaim prompt from this bot is still in the channel.
+                        if (pod.reclaimRequestPending) {
+                            try {
+                                const prefix = new RegExp(`^bytepod_reclaim_(request|accept|deny)_${pod.channelId}_`);
+                                const recent = await channel.messages.fetch({ limit: 100 });
+                                const delivered = recent.some(m => m.author?.id === client.user.id
+                                    && m.components?.some(row => row.components?.some(c => prefix.test(c.customId ?? ''))));
+                                if (!delivered) {
+                                    await dbLog.update('bytepods',
+                                        () => db.update(bytepods).set({ reclaimRequestPending: false }).where(and(
+                                            eq(bytepods.channelId, pod.channelId),
+                                            eq(bytepods.reclaimRequestPending, true)
+                                        )),
+                                        { podId: pod.channelId, guildId: pod.guildId, operation: 'staleReclaimReservation' }
+                                    );
+                                }
+                            } catch (e) {
+                                logger.warn(`Could not verify reclaim prompt for pod ${pod.channelId}: ${e.message}`);
+                            }
+                        }
                         if (pod.ownerLeftAt) {
                             const remainingDelay = pod.ownerLeftAt + (5 * 60 * 1000) - Date.now();
                             scheduleOwnershipTransfer(guild, pod.channelId, remainingDelay);

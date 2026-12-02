@@ -314,7 +314,10 @@ module.exports = {
                 const autoLock = userSettings?.autoLock || false;
 
                 // Create Channel
-                if (guild.voiceStates.cache.get(member.id)?.channelId !== hubId) return;
+                if (guild.voiceStates.cache.get(member.id)?.channelId !== hubId) {
+                    logger.debug(`BytePod creation skipped for ${member.user.tag}: no longer in hub after settings lookup`);
+                    return;
+                }
                 const categoryId = guildData.voiceHubCategoryId || newState.channel.parentId;
                 const nameStyle = userSettings?.podNameStyle || 'username';
                 const channelName = (nameStyle === 'random'
@@ -554,8 +557,14 @@ module.exports = {
                                     components: [getReclaimRow(joinedChannelId, member.id)]
                                 });
                             } catch (error) {
+                                // Release our undelivered reservation even if the owner has since left or returned.
                                 await dbLog.update('bytepods',
-                                    () => db.update(bytepods).set({ reclaimRequestPending: false }).where(eligible),
+                                    () => db.update(bytepods).set({ reclaimRequestPending: false }).where(and(
+                                        eq(bytepods.channelId, joinedChannelId),
+                                        eq(bytepods.originalOwnerId, member.id),
+                                        eq(bytepods.ownerId, podData.ownerId),
+                                        eq(bytepods.reclaimRequestPending, true)
+                                    )),
                                     { podId: joinedChannelId, userId: member.id, operation: 'reclaimPromptFailed' }
                                 );
                                 throw error;
