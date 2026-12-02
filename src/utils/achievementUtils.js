@@ -15,19 +15,13 @@ const MILESTONES = {
     reactions: [50, 100, 500, 1000, 2500, 5000]
 };
 
-/**
- * Achievement category definitions
- */
-const CATEGORIES = {
-    streak: { name: 'Streak Master', emoji: '🔥', description: 'Consecutive day achievements' },
-    dedication: { name: 'Dedication', emoji: '📅', description: 'Total activity achievements' },
-    social: { name: 'Social', emoji: '💬', description: 'Community interaction achievements' },
-    voice: { name: 'Voice Champion', emoji: '🎤', description: 'Voice channel achievements' },
-    explorer: { name: 'Explorer', emoji: '🗺️', description: 'Exploration achievements' },
-    special: { name: 'Special', emoji: '⭐', description: 'Unique achievements' },
-    combo: { name: 'Combo Master', emoji: '🎯', description: 'Multi-activity achievements' },
-    meta: { name: 'Meta', emoji: '🏆', description: 'Achievement collector achievements' },
-    seasonal: { name: 'Seasonal', emoji: '🎃', description: 'Limited-time event achievements' }
+const RARITY_EMOJIS = {
+    common: '⚪',
+    uncommon: '🟢',
+    rare: '🔵',
+    epic: '🟣',
+    legendary: '🟠',
+    mythic: '🔴'
 };
 
 /**
@@ -36,26 +30,7 @@ const CATEGORIES = {
  * @returns {string} - Rarity emoji
  */
 function getRarityEmoji(rarity) {
-    const rarityEmojis = {
-        common: '⚪',
-        uncommon: '🟢',
-        rare: '🔵',
-        epic: '🟣',
-        legendary: '🟠',
-        mythic: '🔴'
-    };
-    return rarityEmojis[rarity] || '⚪';
-}
-
-/**
- * Get category badge (emoji + name)
- * @param {string} category - Achievement category
- * @returns {string} - Formatted category badge
- */
-function getCategoryBadge(category) {
-    const cat = CATEGORIES[category];
-    if (!cat) return '❓ Unknown';
-    return `${cat.emoji} ${cat.name}`;
+    return RARITY_EMOJIS[rarity] || '⚪';
 }
 
 /**
@@ -107,72 +82,6 @@ function createProgressBar(current, target, length = 10) {
 }
 
 /**
- * Format date as relative time (e.g., "2 days ago", "in 3 hours")
- * @param {Date|string|number} date - Date to format
- * @returns {string} - Relative time string
- */
-function formatRelativeTime(date) {
-    const now = new Date();
-    const targetDate = new Date(date);
-    const diffMs = targetDate - now;
-    const diffSeconds = Math.floor(Math.abs(diffMs) / 1000);
-    const isPast = diffMs < 0;
-
-    // Less than 1 minute
-    if (diffSeconds < 60) {
-        return isPast ? 'just now' : 'in a few seconds';
-    }
-
-    // Minutes
-    const minutes = Math.floor(diffSeconds / 60);
-    if (minutes < 60) {
-        const text = minutes === 1 ? '1 minute' : `${minutes} minutes`;
-        return isPast ? `${text} ago` : `in ${text}`;
-    }
-
-    // Hours
-    const hours = Math.floor(minutes / 60);
-    if (hours < 24) {
-        const text = hours === 1 ? '1 hour' : `${hours} hours`;
-        return isPast ? `${text} ago` : `in ${text}`;
-    }
-
-    // Days
-    const days = Math.floor(hours / 24);
-    if (days < 30) {
-        const text = days === 1 ? '1 day' : `${days} days`;
-        return isPast ? `${text} ago` : `in ${text}`;
-    }
-
-    // Months
-    const months = Math.floor(days / 30);
-    if (months < 12) {
-        const text = months === 1 ? '1 month' : `${months} months`;
-        return isPast ? `${text} ago` : `in ${text}`;
-    }
-
-    // Years
-    const years = Math.floor(months / 12);
-    const text = years === 1 ? '1 year' : `${years} years`;
-    return isPast ? `${text} ago` : `in ${text}`;
-}
-
-/**
- * Load achievement definitions from AchievementManager
- * @param {import('discord.js').Client} client - Discord client
- * @returns {Promise<Map<string, Object>>} - Map of achievement definitions
- */
-async function loadAchievementDefinitions(client) {
-    if (!client.activityStreakService) {
-        throw new Error('ActivityStreakService not initialized');
-    }
-
-    const achievementManager = client.activityStreakService.achievementManager;
-    await achievementManager.loadDefinitions();
-    return achievementManager.achievements;
-}
-
-/**
  * Find next milestone in a milestone array
  * @param {number} current - Current value
  * @param {string} type - Milestone type (streak, totalDays, messages, voiceHours, commands, reactions)
@@ -186,48 +95,10 @@ function getNextMilestone(current, type) {
     return next || milestones[milestones.length - 1];
 }
 
-/**
- * Get category description
- * @param {string} category - Achievement category
- * @returns {string} - Category description
- */
-function getCategoryDescription(category) {
-    return CATEGORIES[category]?.description || 'Unknown category';
-}
-
-/**
- * Format points with appropriate suffix
- * @param {number} points - Points value
- * @returns {string} - Formatted points (e.g., "1.2k", "50", "2.5M")
- */
-function formatPoints(points) {
-    if (points >= 1000000) {
-        return `${(points / 1000000).toFixed(1)}M`;
-    }
-    if (points >= 1000) {
-        return `${(points / 1000).toFixed(1)}k`;
-    }
-    return points.toLocaleString();
-}
-
 module.exports = {
-    // Constants
-    MILESTONES,
-    CATEGORIES,
-
-    // Core helpers
     getRarityEmoji,
-    getCategoryBadge,
     getTierBadge,
     getStreakEmoji,
     createProgressBar,
-    formatRelativeTime,
-
-    // Achievement loading
-    loadAchievementDefinitions,
-
-    // Utility functions
-    getNextMilestone,
-    getCategoryDescription,
-    formatPoints
+    getNextMilestone
 };

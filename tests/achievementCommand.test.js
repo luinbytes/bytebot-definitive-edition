@@ -1,6 +1,12 @@
 const fs = require('fs');
 const path = require('path');
 
+jest.mock('../src/database', () => ({ db: {} }));
+jest.mock('../src/utils/dbLogger', () => ({ dbLog: { select: jest.fn() } }));
+
+const achievementCommand = require('../src/commands/administration/achievement');
+const { dbLog } = require('../src/utils/dbLogger');
+
 function readCommand() {
     return fs.readFileSync(path.join(__dirname, '../src/commands/administration/achievement.js'), 'utf8');
 }
@@ -28,19 +34,29 @@ describe('Achievement Command Interaction Acknowledgement', () => {
         expect(body).toContain('interaction.editReply');
     });
 
-    test('disable acknowledges before reading database state', () => {
-        const body = functionBody(readCommand(), 'handleDisable');
+    test.each([
+        ['disable', false, 'Already Disabled'],
+        ['enable', true, 'Already Enabled']
+    ])('%s acknowledges before reading database state', async (subcommand, achievementsEnabled, title) => {
+        const calls = [];
+        const interaction = {
+            options: { getSubcommand: () => subcommand },
+            guild: { id: 'guild1' },
+            deferReply: jest.fn(async () => {
+                await Promise.resolve();
+                calls.push('acknowledged');
+            }),
+            editReply: jest.fn(async () => calls.push('reply'))
+        };
+        dbLog.select.mockImplementation(async () => {
+            calls.push('read');
+            return { achievementsEnabled };
+        });
 
-        expect(body.indexOf('await interaction.deferReply')).toBeGreaterThan(-1);
-        expect(body.indexOf('await interaction.deferReply')).toBeLessThan(body.indexOf("dbLog.select('guilds'"));
-        expect(body).toContain('interaction.editReply');
-    });
+        await achievementCommand.execute(interaction, {});
 
-    test('enable acknowledges before reading database state', () => {
-        const body = functionBody(readCommand(), 'handleEnable');
-
-        expect(body.indexOf('await interaction.deferReply')).toBeGreaterThan(-1);
-        expect(body.indexOf('await interaction.deferReply')).toBeLessThan(body.indexOf("dbLog.select('guilds'"));
-        expect(body).toContain('interaction.editReply');
+        expect(calls).toEqual(['acknowledged', 'read', 'reply']);
+        expect(dbLog.select).toHaveBeenLastCalledWith('guilds', expect.any(Function), { guildId: 'guild1' });
+        expect(interaction.editReply.mock.calls[0][0].embeds[0].toJSON().title).toContain(title);
     });
 });

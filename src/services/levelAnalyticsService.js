@@ -68,6 +68,7 @@ class LevelAnalyticsService {
         this.maintenanceTimers = new Set();
         this.scheduleInterval(() => this.pruneConfirmations(), 60000);
         this.processingRoleJobs = false;
+        this.activityStatements = new Map();
     }
 
     response(title, description, extra = {}) {
@@ -154,6 +155,20 @@ class LevelAnalyticsService {
         return acknowledged ? interaction.editReply(payload) : interaction.update(payload);
     }
 
+    prepareActivityStatement(query, cache = true) {
+        if (!cache) return this.sqlite.prepare(query);
+        if (this.activityStatementConnection !== this.sqlite) {
+            this.activityStatements.clear();
+            this.activityStatementConnection = this.sqlite;
+        }
+        let statement = this.activityStatements.get(query);
+        if (!statement) {
+            statement = this.sqlite.prepare(query);
+            this.activityStatements.set(query, statement);
+        }
+        return statement;
+    }
+
     recordMessage(message) {
         if (!message?.guild?.id || !message?.id || !message?.author?.id
             || message.author.bot || message.webhookId || !String(message.content || '').trim()) {
@@ -166,13 +181,13 @@ class LevelAnalyticsService {
         const userId = message.author.id;
 
         return this.sqlite.transaction(() => {
-            const inserted = this.sqlite.prepare(`
+            const inserted = this.prepareActivityStatement(`
                 INSERT OR IGNORE INTO analytics_events (guild_id, event_type, event_id, occurred_at)
                 VALUES (?, 'message', ?, ?)
             `).run(guildId, message.id, now);
             if (!inserted.changes) return { accepted: false, duplicate: true, xpAwarded: 0 };
 
-            this.sqlite.prepare(`
+            this.prepareActivityStatement(`
                 INSERT INTO server_daily_metrics
                     (guild_id, activity_date, message_count, updated_at)
                 VALUES (?, ?, 1, ?)
@@ -180,7 +195,7 @@ class LevelAnalyticsService {
                     message_count = message_count + 1,
                     updated_at = excluded.updated_at
             `).run(guildId, day, now);
-            this.sqlite.prepare(`
+            this.prepareActivityStatement(`
                 INSERT INTO activity_logs
                     (user_id, guild_id, activity_date, message_count, updated_at)
                 VALUES (?, ?, ?, 1, ?)
@@ -188,53 +203,30 @@ class LevelAnalyticsService {
                     message_count = message_count + 1,
                     updated_at = excluded.updated_at
             `).run(userId, guildId, day, now);
-            this.sqlite.prepare(`
+            this.prepareActivityStatement(`
                 INSERT OR IGNORE INTO level_configs (guild_id, updated_at) VALUES (?, ?)
             `).run(guildId, now);
-            this.sqlite.prepare(`
+            this.prepareActivityStatement(`
                 INSERT OR IGNORE INTO member_levels
                     (guild_id, user_id, xp, level, text_xp, voice_xp,
                      manual_adjustment, level_floor, message_count, voice_seconds, updated_at)
                 VALUES (?, ?, 0, 0, 0, 0, 0, 0, 0, 0, ?)
             `).run(guildId, userId, now);
 
-            const config = this.sqlite.prepare(`SELECT * FROM level_configs WHERE guild_id = ?`).get(guildId);
-            const ignoredChannel = this.sqlite.prepare(`
-                SELECT 1 FROM level_ignores
-                WHERE guild_id = ? AND target_type = 'channel' AND target_id = ?
-            `).get(guildId, message.channelId);
-            const roles = roleIds(message.member);
-            const ignoredRole = roles.length && this.sqlite.prepare(`
-                SELECT 1 FROM level_ignores
-                WHERE guild_id = ? AND target_type = 'role'
-                  AND target_id IN (${roles.map(() => '?').join(',')})
-                LIMIT 1
-            `).get(guildId, ...roles);
-            const current = this.sqlite.prepare(`
-                SELECT * FROM member_levels WHERE guild_id = ? AND user_id = ?
+            const config = this.prepareActivityStatement(`
+                SELECT text_enabled, text_cooldown_seconds, base_multiplier FROM level_configs WHERE guild_id = ?
+            `).get(guildId);
+            const current = this.prepareActivityStatement(`
+                SELECT level, text_xp, voice_xp, manual_adjustment, level_floor, last_text_xp_at
+                FROM member_levels WHERE guild_id = ? AND user_id = ?
             `).get(guildId, userId);
-            const daily = this.sqlite.prepare(`
-                SELECT text_xp_awarded FROM activity_logs
-                WHERE user_id = ? AND guild_id = ? AND activity_date = ?
-            `).get(userId, guildId, day);
             const onCooldown = current.last_text_xp_at != null
                 && now - current.last_text_xp_at < config.text_cooldown_seconds * 1000;
+            const xpAwarded = config.text_enabled && !onCooldown
+                ? this.messageXp(message, day, config.base_multiplier)
+                : 0;
 
-            let xpAwarded = 0;
-            if (config.text_enabled && !ignoredChannel && !ignoredRole && !onCooldown) {
-                const boost = this.sqlite.prepare(`
-                    SELECT MAX(multiplier) AS multiplier FROM level_boosts
-                    WHERE guild_id = ? AND (
-                        (target_type = 'channel' AND target_id = ?)
-                        ${roles.length ? `OR (target_type = 'role' AND target_id IN (${roles.map(() => '?').join(',')}))` : ''}
-                    )
-                `).get(guildId, message.channelId, ...roles);
-                const targetMultiplier = Math.max(1, boost.multiplier ?? 1);
-                const calculated = Math.floor(20 * Math.min(10, config.base_multiplier * targetMultiplier));
-                xpAwarded = Math.min(calculated, Math.max(0, 20_000 - daily.text_xp_awarded));
-            }
-
-            if (xpAwarded) this.sqlite.prepare(`
+            if (xpAwarded) this.prepareActivityStatement(`
                 UPDATE activity_logs SET text_xp_awarded = text_xp_awarded + ?
                 WHERE user_id = ? AND guild_id = ? AND activity_date = ?
             `).run(xpAwarded, userId, guildId, day);
@@ -242,7 +234,7 @@ class LevelAnalyticsService {
             const textXp = current.text_xp + xpAwarded;
             const xp = Math.max(0, textXp + current.voice_xp + current.manual_adjustment);
             const level = Math.max(current.level_floor, levelForXp(xp));
-            this.sqlite.prepare(`
+            this.prepareActivityStatement(`
                 UPDATE member_levels SET
                     xp = ?, level = ?, text_xp = ?, message_count = message_count + 1,
                     last_text_xp_at = CASE WHEN ? > 0 THEN ? ELSE last_text_xp_at END,
@@ -262,6 +254,35 @@ class LevelAnalyticsService {
         })();
     }
 
+    messageXp(message, day, baseMultiplier) {
+        const guildId = message.guild.id;
+        const userId = message.author.id;
+        const roles = roleIds(message.member);
+        const channel = "target_type = 'channel' AND target_id = ?";
+        const role = roles.length ? `target_type = 'role' AND target_id IN (${roles.map(() => '?').join(',')})` : '';
+        // Each statement varies by role count. Cache common counts and keep the cache bounded.
+        const cache = roles.length <= 16;
+        // Separate lookups keep both branches on the composite ignore index.
+        const ignored = this.prepareActivityStatement(`
+            SELECT 1 FROM level_ignores WHERE guild_id = ? AND ${channel}
+            ${role ? `UNION ALL SELECT 1 FROM level_ignores WHERE guild_id = ? AND ${role}` : ''}
+            LIMIT 1
+        `, cache).get(guildId, message.channelId, ...(role ? [guildId, ...roles] : []));
+        if (ignored) return 0;
+
+        const daily = this.prepareActivityStatement(`
+            SELECT text_xp_awarded FROM activity_logs
+            WHERE user_id = ? AND guild_id = ? AND activity_date = ?
+        `).get(userId, guildId, day);
+        const boost = this.prepareActivityStatement(`
+            SELECT MAX(multiplier) AS multiplier FROM level_boosts
+            WHERE guild_id = ? AND ((${channel}) ${role ? `OR (${role})` : ''})
+        `, cache).get(guildId, message.channelId, ...roles);
+        const targetMultiplier = Math.max(1, boost.multiplier ?? 1);
+        const calculated = Math.floor(20 * Math.min(10, baseMultiplier * targetMultiplier));
+        return Math.min(calculated, Math.max(0, 20_000 - daily.text_xp_awarded));
+    }
+
     recordReactionChange(reaction, user, present) {
         const guildId = reaction?.message?.guild?.id;
         const messageId = reaction?.message?.id;
@@ -274,21 +295,21 @@ class LevelAnalyticsService {
         const day = new Date(now).toISOString().slice(0, 10);
         return this.sqlite.transaction(() => {
             if (!present) {
-                const removed = this.sqlite.prepare(`
+                const removed = this.prepareActivityStatement(`
                     DELETE FROM reaction_placements
                     WHERE guild_id = ? AND message_id = ? AND user_id = ? AND emoji = ?
                 `).run(guildId, messageId, user.id, emoji);
                 return { accepted: Boolean(removed.changes), counted: false };
             }
 
-            const inserted = this.sqlite.prepare(`
+            const inserted = this.prepareActivityStatement(`
                 INSERT OR IGNORE INTO reaction_placements
                     (guild_id, message_id, user_id, emoji, added_at)
                 VALUES (?, ?, ?, ?, ?)
             `).run(guildId, messageId, user.id, emoji, now);
             if (!inserted.changes) return { accepted: false, counted: false };
 
-            this.sqlite.prepare(`
+            this.prepareActivityStatement(`
                 INSERT INTO activity_logs
                     (user_id, guild_id, activity_date, reactions_given, updated_at)
                 VALUES (?, ?, ?, 1, ?)
@@ -296,7 +317,7 @@ class LevelAnalyticsService {
                     reactions_given = reactions_given + 1,
                     updated_at = excluded.updated_at
             `).run(user.id, guildId, day, now);
-            this.sqlite.prepare(`
+            this.prepareActivityStatement(`
                 INSERT INTO server_daily_metrics
                     (guild_id, activity_date, reaction_count, updated_at)
                 VALUES (?, ?, 1, ?)
@@ -772,7 +793,7 @@ class LevelAnalyticsService {
     }
 
     enqueueRoleReconcile(guildId, userId, now = this.now()) {
-        this.sqlite.prepare(`
+        this.prepareActivityStatement(`
             INSERT INTO level_role_jobs (guild_id, user_id, attempts, next_attempt_at, updated_at)
             VALUES (?, ?, 0, ?, ?)
             ON CONFLICT(guild_id, user_id) DO UPDATE SET
