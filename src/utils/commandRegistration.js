@@ -58,11 +58,12 @@ async function loadCommandDefinitions(client) {
     return { commands, hash };
 }
 
+// A cache file that parses but has no `hash` yields undefined (not null): callers treat it as "deployed before".
 async function readCommandCache() {
     const cachePath = path.resolve(COMMAND_CACHE_FILE);
     try {
         const { hash } = JSON.parse(await readFile(cachePath, 'utf8'));
-        logger.debug(`Loaded cache from: ${cachePath} (hash: ${hash.substring(0, 12)}...)`);
+        logger.debug(`Loaded cache from: ${cachePath} (hash: ${String(hash).substring(0, 12)}...)`);
         return hash;
     } catch (error) {
         logger.debug(error.code === 'ENOENT'

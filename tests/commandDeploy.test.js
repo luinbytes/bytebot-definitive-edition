@@ -1,0 +1,101 @@
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const mockPut = jest.fn();
+jest.mock('discord.js', () => ({
+    REST: class { setToken() { return this; } put(...args) { return mockPut(...args); } },
+    Routes: {
+        applicationGuildCommands: (c, g) => `/guild/${g}`,
+        applicationCommands: () => '/global',
+    },
+}));
+jest.mock('../src/utils/logger', () => ({
+    info: jest.fn(), warn: jest.fn(), error: jest.fn(), success: jest.fn(), debug: jest.fn(), errorContext: jest.fn(),
+}));
+jest.mock('../src/utils/commandRegistration', () => ({
+    ...jest.requireActual('../src/utils/commandRegistration'),
+    loadCommandDefinitions: jest.fn(async () => ({ commands: [{ name: 'ping' }], hash: 'current-hash' })),
+    writeCommandCache: jest.fn(async () => {}),
+}));
+
+const logger = require('../src/utils/logger');
+const commandHandler = require('../src/handlers/commandHandler');
+const { readCommandCache } = require('../src/utils/commandRegistration');
+
+describe('command cache / deploy', () => {
+    const cwd = process.cwd();
+    const env = { ...process.env };
+    const argv = process.argv.slice();
+    let tmp;
+
+    beforeEach(() => {
+        tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cmd-cache-'));
+        process.chdir(tmp);
+        mockPut.mockReset();
+        process.env.DISCORD_TOKEN = 't';
+        process.env.CLIENT_ID = 'c';
+        process.env.GUILD_ID = 'g';
+    });
+    afterEach(() => {
+        process.chdir(cwd);
+        process.env = { ...env };
+        process.argv = argv.slice();
+        jest.useRealTimers();
+        fs.rmSync(tmp, { recursive: true, force: true });
+    });
+
+    test('cache JSON without hash resolves to undefined, not null', async () => {
+        fs.writeFileSync('.command-cache.json', JSON.stringify({ timestamp: 1 }));
+        expect(await readCommandCache()).toBeUndefined();
+    });
+
+    test('hashless cache + AUTO_DEPLOY=none skips registration', async () => {
+        fs.writeFileSync('.command-cache.json', JSON.stringify({ timestamp: 1 }));
+        process.env.AUTO_DEPLOY = 'none';
+        await commandHandler({ commands: new Map() });
+        expect(mockPut).not.toHaveBeenCalled();
+    });
+
+    test('missing cache + AUTO_DEPLOY=none still registers', async () => {
+        process.env.AUTO_DEPLOY = 'none';
+        mockPut.mockResolvedValue([{}]);
+        await commandHandler({ commands: new Map() });
+        expect(mockPut).toHaveBeenCalledTimes(1);
+    });
+
+    test('--deploy-all: guild waiting for a slot is not timed out while queued', async () => {
+        jest.useFakeTimers();
+        process.argv = [...argv, '--deploy-all'];
+        const guilds = Array.from({ length: 5 }, (_, i) => [`g${i}`, { id: `g${i}`, name: `Guild${i}` }]);
+        let ready;
+        const client = { guilds: { cache: new Map(guilds) }, once: (_, cb) => { ready = cb; } };
+        // Every request takes 25s: the 5th starts at 25s and ends at 50s (> 30s since queued).
+        mockPut.mockImplementation(() => new Promise(resolve => setTimeout(() => resolve([{}]), 25000)));
+
+        await commandHandler(client);
+        const done = ready();
+        await jest.advanceTimersByTimeAsync(60000);
+        await done;
+
+        expect(mockPut).toHaveBeenCalledTimes(5);
+        expect(logger.error).not.toHaveBeenCalled();
+        expect(logger.success).toHaveBeenCalledWith('✓ Guild4 (g4)');
+        expect(logger.info).toHaveBeenCalledWith('\nDeployment complete: 5 succeeded, 0 failed');
+    });
+
+    test('--deploy-all: running request still times out after 30s', async () => {
+        jest.useFakeTimers();
+        process.argv = [...argv, '--deploy-all'];
+        let ready;
+        const client = { guilds: { cache: new Map([['g0', { id: 'g0', name: 'Guild0' }]]) }, once: (_, cb) => { ready = cb; } };
+        mockPut.mockImplementation(() => new Promise(() => {}));
+
+        await commandHandler(client);
+        const done = ready();
+        await jest.advanceTimersByTimeAsync(31000);
+        await done;
+
+        expect(logger.error).toHaveBeenCalledWith('✗ Guild0 (g0): TIMEOUT');
+    });
+});

@@ -1,5 +1,7 @@
 // Keep SQLite's mutable raw row mode local to Drizzle, with separate statements
 // for array and object rows. Native callers still receive the original connection.
+// Assumes drizzle-orm 0.45's better-sqlite3 session only uses prepare/transaction and statement run/all/get/raw;
+// tests/drizzleClient.test.js fails if an upgrade needs more.
 function drizzleClient(sqlite) {
     const statements = new Map();
     return {

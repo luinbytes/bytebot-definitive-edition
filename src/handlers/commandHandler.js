@@ -149,23 +149,28 @@ async function deployToAllGuilds(client, commands, commandHash) {
     let failCount = 0;
 
     // Bound concurrency while Discord's REST client handles per-route rate limits.
-    const batchSize = 4;
-    for (let offset = 0; offset < guilds.length; offset += batchSize) {
-        const batch = guilds.slice(offset, offset + batchSize);
-        const results = await Promise.allSettled(batch.map(async guild => registerCommands(
-            rest, Routes.applicationGuildCommands(process.env.CLIENT_ID, guild.id), commands
-        )));
-        results.forEach((result, index) => {
-            const guild = batch[index];
-            if (result.status === 'fulfilled') {
-                successCount++;
-                logger.success(`✓ ${guild.name} (${guild.id})`);
-            } else {
-                failCount++;
-                logger.error(`✗ ${guild.name} (${guild.id}): ${result.reason.message}`);
-            }
-        });
-    }
+    // Each guild's 30s timeout starts only once it holds a slot, not while it waits in the queue.
+    const concurrency = 4;
+    const results = new Array(guilds.length);
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(concurrency, guilds.length) }, async () => {
+        while (next < guilds.length) {
+            const index = next++;
+            results[index] = await registerCommands(
+                rest, Routes.applicationGuildCommands(process.env.CLIENT_ID, guilds[index].id), commands
+            ).then(() => ({ status: 'fulfilled' }), reason => ({ status: 'rejected', reason }));
+        }
+    }));
+    results.forEach((result, index) => {
+        const guild = guilds[index];
+        if (result.status === 'fulfilled') {
+            successCount++;
+            logger.success(`✓ ${guild.name} (${guild.id})`);
+        } else {
+            failCount++;
+            logger.error(`✗ ${guild.name} (${guild.id}): ${result.reason.message}`);
+        }
+    });
 
     logger.info(`\nDeployment complete: ${successCount} succeeded, ${failCount} failed`);
 
