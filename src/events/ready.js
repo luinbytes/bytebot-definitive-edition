@@ -5,7 +5,10 @@ const { bytepodActiveSessions, bytepodVoiceStats, bytepods } = require('../datab
 const { eq, and, isNull } = require('drizzle-orm');
 const { dbLog } = require('../utils/dbLogger');
 const { scheduleOwnershipTransfer } = require('./voiceStateUpdate');
-const { reclaimReservationsSinceBoot } = require('../utils/voice/bytepodOwnershipState');
+const {
+    reclaimReservationsSinceBoot, endReclaimRecovery, scheduleOwnerReconcile
+} = require('../utils/voice/bytepodOwnershipState');
+const { OWNER_PERMISSIONS, ensureOwnerPermissions } = require('../utils/voice/bytepodPermissions');
 const { reconcileForcedNicknamesWithRetry } = require('../services/roleModerationService');
 const { recoverPendingIncidents } = require('../services/antinukeService');
 const { recoverLockdowns, recoverPendingIncidents: recoverPendingAntiraidIncidents } = require('../services/antiraidService');
@@ -387,7 +390,18 @@ module.exports = {
                         }
                         if (pod.ownerLeftAt) {
                             const remainingDelay = pod.ownerLeftAt + (5 * 60 * 1000) - Date.now();
-                            scheduleOwnershipTransfer(guild, pod.channelId, remainingDelay);
+                            scheduleOwnershipTransfer(guild, pod.channelId, remainingDelay, 0,
+                                { ownerId: pod.ownerId, ownerLeftAt: pod.ownerLeftAt });
+                        }
+                        // The DB owner must hold the owner grant; a crash or given-up reconcile may have left it missing.
+                        try {
+                            const grant = channel.permissionOverwrites.cache.get(pod.ownerId);
+                            if (!Object.keys(OWNER_PERMISSIONS).every(key => grant?.allow.has(PermissionFlagsBits[key]))) {
+                                await ensureOwnerPermissions(channel, pod.ownerId);
+                            }
+                        } catch (e) {
+                            logger.warn(`Could not reconcile BytePod owner permissions for ${pod.channelId}: ${e.message}`);
+                            scheduleOwnerReconcile(channel);
                         }
                     }
                 } catch (e) {
@@ -400,6 +414,8 @@ module.exports = {
             }
         } catch (e) {
             logger.error(`Failed to validate BytePod channels on startup: ${e}`);
+        } finally {
+            endReclaimRecovery();
         }
 
         // --- Initialize Birthday Service ---

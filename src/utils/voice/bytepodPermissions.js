@@ -18,32 +18,28 @@ function getPodState(channel) {
 
 const MEMBER_OVERWRITE = { type: OverwriteType.Member };
 
-// The managed keys of a member overwrite as edit options, or null when there is no overwrite.
-function snapshotOverwrite(overwrite) {
-    if (!overwrite) return null;
-    return Object.fromEntries(Object.keys(OWNER_PERMISSIONS).map(key => {
-        const bit = PermissionFlagsBits[key];
-        return [key, overwrite.allow.has(bit) ? true : overwrite.deny.has(bit) ? false : null];
-    }));
+// Grant the BytePod owner's management permissions. Always issues the edit; callers decide when.
+function ensureOwnerPermissions(channel, ownerId) {
+    // An explicit type lets discord.js edit members that are no longer cached.
+    return channel.permissionOverwrites.edit(ownerId, OWNER_PERMISSIONS, MEMBER_OVERWRITE);
 }
 
 /**
- * Move BytePod management from oldOwnerId to newOwnerId. updateOwner commits the DB owner and
- * resolves true, or false when a compare-and-set finds the pod changed. Resolves true when the
- * transfer committed, false when it was rolled back to match the unchanged DB; throws after
- * rolling back when a Discord edit or the DB update fails.
+ * Move BytePod management from oldOwnerId to newOwnerId. The DB owner is the truth: the old owner is
+ * revoked, updateOwner commits the DB (resolving false when a compare-and-set finds the pod changed),
+ * and only then whoever the DB now names is granted. A failed grant is drift, reported through
+ * onDrift for reconciliation, never rolled back. Resolves true when the transfer committed, false
+ * when it did not; throws when the revoke or the DB update fails.
  */
-async function transferPodPermissions(channel, oldOwnerId, newOwnerId, updateOwner) {
+async function transferPodPermissions(channel, oldOwnerId, newOwnerId, updateOwner, onDrift = () => {}) {
     // Capture the pod configuration before changing ownership.
     const { isLocked, limit, whitelist, coOwners } = getPodState(channel);
     const overwrites = channel.permissionOverwrites;
     const oldOwnerHadConnect = overwrites.cache.get(oldOwnerId)?.allow.has(PermissionFlagsBits.Connect);
-    const newOwnerBefore = snapshotOverwrite(overwrites.cache.get(newOwnerId));
-    // An explicit type lets discord.js edit members that are no longer cached.
     const editMember = (id, permissions) => overwrites.edit(id, permissions, MEMBER_OVERWRITE);
 
-    // Fail closed: remove the old owner's management permissions (one retry) before the new
-    // owner is granted anything or the DB owner changes, so two users never manage the pod.
+    // Fail closed: remove the old owner's management permissions (one retry) before the DB owner
+    // changes or anyone is granted, so two users never manage the pod. A throw here changed nothing.
     const revokeOldOwner = () => editMember(oldOwnerId, {
         // Keep the previous owner's whitelist access when removing their management permissions.
         ...(oldOwnerHadConnect && { Connect: true }),
@@ -57,27 +53,23 @@ async function transferPodPermissions(channel, oldOwnerId, newOwnerId, updateOwn
         await revokeOldOwner();
     }
 
-    // DB ownership is unchanged: take the new owner's grant back, then return the old owner's.
-    const rollBack = async () => {
-        await (newOwnerBefore ? editMember(newOwnerId, newOwnerBefore) : overwrites.delete(newOwnerId))
-            .catch(error => logger.warn(`Failed to roll back BytePod permissions for ${newOwnerId}: ${error.message}`));
-        await editMember(oldOwnerId, OWNER_PERMISSIONS).catch(error =>
-            logger.warn(`Failed to restore BytePod owner permissions for ${oldOwnerId}: ${error.message}`));
+    const grantOwner = async ownerId => {
+        try {
+            await ensureOwnerPermissions(channel, ownerId);
+        } catch (error) {
+            logger.warn(`Failed to grant BytePod owner permissions to ${ownerId}: ${error.message}`);
+            if (error.code !== 10003) onDrift();
+        }
     };
 
-    // Grant before committing, so a failed grant leaves the DB on the old owner and the transfer retryable.
-    let committed;
+    // Grant whoever the DB names after the commit attempt, even when updateOwner throws.
+    let committed = false;
     try {
-        await editMember(newOwnerId, OWNER_PERMISSIONS);
         committed = await updateOwner();
-    } catch (error) {
-        await rollBack();
-        throw error;
+    } finally {
+        await grantOwner(committed ? newOwnerId : oldOwnerId);
     }
-    if (!committed) {
-        await rollBack();
-        return false;
-    }
+    if (!committed) return false;
 
     // Restore permissions only when the cache shows a change or an incomplete co-owner grant.
     for (const [ids, permissions] of [[whitelist, { Connect: true }], [coOwners, OWNER_PERMISSIONS]]) {
@@ -113,4 +105,4 @@ async function transferPodPermissions(channel, oldOwnerId, newOwnerId, updateOwn
     return true;
 }
 
-module.exports = { getPodState, OWNER_PERMISSIONS, transferPodPermissions };
+module.exports = { getPodState, OWNER_PERMISSIONS, ensureOwnerPermissions, transferPodPermissions };

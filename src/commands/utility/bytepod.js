@@ -10,7 +10,7 @@ const { upsert } = require('../../utils/dbUtil');
 const { countPresets, listPresets, addPreset } = require('../../utils/bytepodPresets');
 const { sendPaginatedMessage } = require('../../utils/paginationUtil');
 const { getPodState, OWNER_PERMISSIONS, transferPodPermissions } = require('../../utils/voice/bytepodPermissions');
-const { withPodLock } = require('../../utils/voice/bytepodOwnershipState');
+const { withPodLock, scheduleOwnerReconcile } = require('../../utils/voice/bytepodOwnershipState');
 
 const MEMBER_MENUS = new Map([
     ['bytepod_whitelist_menu_open', {
@@ -582,11 +582,13 @@ module.exports = {
                         // An automatic transfer may have finished while this click waited for the lock.
                         const current = await db.select().from(bytepods).where(eq(bytepods.channelId, channel.id)).get();
                         if (current?.ownerId !== oldOwnerId) return false;
+                        // Clearing ownerLeftAt keeps a queued automatic transfer from moving it again.
                         return transferPodPermissions(channel, oldOwnerId, requesterId,
                             () => db.update(bytepods)
-                                .set({ ownerId: requesterId, reclaimRequestPending: false })
+                                .set({ ownerId: requesterId, reclaimRequestPending: false, ownerLeftAt: null })
                                 .where(and(eq(bytepods.channelId, channel.id), eq(bytepods.ownerId, oldOwnerId)))
-                                .run().changes > 0
+                                .run().changes > 0,
+                            () => scheduleOwnerReconcile(channel)
                         );
                     });
                     if (!committed) {

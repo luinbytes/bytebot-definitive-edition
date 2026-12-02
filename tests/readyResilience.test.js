@@ -198,7 +198,9 @@ describe('ready event recovery', () => {
         expect(mockScheduleOwnershipTransfer).toHaveBeenCalledWith(
             guild,
             'pod-1',
-            expect.any(Number)
+            expect.any(Number),
+            0,
+            { ownerId: 'owner-1', ownerLeftAt }
         );
         expect(mockScheduleOwnershipTransfer.mock.calls[0][2]).toBeLessThanOrEqual(240000);
     });
