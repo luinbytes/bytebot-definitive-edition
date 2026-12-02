@@ -81,13 +81,14 @@ const REGISTER_TIMEOUT_MS = 30000;
 const REGISTER_ABORT_MS = 60000;
 
 // Reports TIMEOUT at 30s, then aborts the still-running request at 60s. An optional caller `signal`
-// also cancels it; callers wrapping `rest.put` must merge `options.signal` rather than replace it.
-async function registerCommands(rest, route, commands, { signal } = {}) {
+// also cancels it. `send(signal)` starts the request; callers wrapping `rest` must merge
+// `options.signal` rather than replace it.
+async function withRequestTimeout(send, { signal } = {}) {
     const controller = new AbortController();
-    const putSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
     const abortTimer = setTimeout(() => controller.abort(new Error('ABORTED')), REGISTER_ABORT_MS);
     let timer;
-    const request = rest.put(route, { body: commands, signal: putSignal });
+    const request = send(requestSignal);
     // The abort timer must outlive the race: a timed-out request keeps running until it settles or is aborted.
     Promise.resolve(request).then(() => clearTimeout(abortTimer), () => clearTimeout(abortTimer));
     try {
@@ -102,11 +103,16 @@ async function registerCommands(rest, route, commands, { signal } = {}) {
     }
 }
 
+function registerCommands(rest, route, commands, options) {
+    return withRequestTimeout(signal => rest.put(route, { body: commands, signal }), options);
+}
+
 module.exports = {
     COMMAND_CACHE_FILE,
     shouldRegisterCommand,
     loadCommandDefinitions,
     readCommandCache,
     writeCommandCache,
+    withRequestTimeout,
     registerCommands,
 };

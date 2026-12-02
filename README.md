@@ -64,6 +64,32 @@ claim that Discord, voice UDP, or an external lookup provider is reachable.
 See [`greed-small-vps-caps-contract.md`](docs/research/greed-small-vps-caps-contract.md)
 for the exact cap, helper, and runtime evidence boundary.
 
+## Deploying commands
+
+On startup the bot hashes its registrable command definitions (SHA-256, sorted by
+name; commands with `register: false`, such as `/deploy`, are left out) and
+compares the hash with `.command-cache.json`. An unchanged hash skips
+registration. `AUTO_DEPLOY` and the flags below choose where changes go:
+
+- `AUTO_DEPLOY` unset or `guild`: register to `GUILD_ID` when the hash changes.
+- `AUTO_DEPLOY=global`: register globally on every start. The cache check is bypassed.
+- `AUTO_DEPLOY=none`: never auto-register once a cache exists. The first run, with no cache, still registers to `GUILD_ID` so `/deploy` is available.
+- `--deploy`: force a `GUILD_ID` registration.
+- `--deploy-global`: force a global registration, then clear the `GUILD_ID` copies to avoid duplicates.
+- `--deploy-all`: after login, register to every guild the bot is in.
+- `/deploy` (bot owner only): reload definitions from disk and register to the current guild, or globally after a confirm button. It warns about duplicate global and guild commands first. A successful deploy updates the cache.
+
+Each registration request reports `TIMEOUT` after 30 seconds and is aborted
+after 60 seconds. `/deploy` applies the same limits to its check for existing
+commands. If that check times out, `/deploy` replies with a failure and does not
+deploy.
+
+`--deploy-all` runs at most 4 requests at once. A request that ignores the abort
+is abandoned with a warning after a further 5 seconds, which frees its slot. The
+whole run has a deadline of `max(5 minutes, guilds × 60 s / 4)`. Guilds that have
+not started by then are logged as `SKIPPED` and counted as failed. The cache is
+not updated when `GUILD_ID` failed or was skipped, so the next start deploys again.
+
 ## Development Guidelines
 
 ### 1. Adding Commands
