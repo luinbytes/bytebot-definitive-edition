@@ -1,25 +1,28 @@
-const { spawnSync } = require('node:child_process');
+const { execFile, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
-function executableHealth(executable, args, run) {
-    const result = run(executable, args, {
-        encoding: 'utf8', timeout: 5000, maxBuffer: 64 * 1024, shell: false
-    });
+const execOptions = { encoding: 'utf8', timeout: 5000, maxBuffer: 64 * 1024, shell: false };
+
+function executableHealth(result) {
     const output = `${result.stdout || ''}${result.stderr || ''}`.trim().split('\n')[0].slice(0, 120);
     return result.status === 0 && !result.error
         ? { ready: true, detail: output || 'ready' }
         : { ready: false, detail: result.error?.code || result.error?.message || `exit ${result.status}` };
 }
 
-function inspectHelpers(options = {}) {
-    const run = options.spawnSync || spawnSync;
-    const paths = options.paths || {
-        tesseract: process.env.TESSERACT_PATH || 'tesseract',
-        espeak: process.env.ESPEAK_NG_PATH || 'espeak-ng',
-        ffmpeg: process.env.FFMPEG_PATH || 'ffmpeg',
-        ffprobe: process.env.FFPROBE_PATH || 'ffprobe'
-    };
+function helperCommands(paths = {
+    tesseract: process.env.TESSERACT_PATH || 'tesseract',
+    espeak: process.env.ESPEAK_NG_PATH || 'espeak-ng',
+    ffmpeg: process.env.FFMPEG_PATH || 'ffmpeg',
+    ffprobe: process.env.FFPROBE_PATH || 'ffprobe',
+}) {
+    return Object.entries(paths).map(([name, executable]) => [
+        name, executable, [name === 'tesseract' || name === 'espeak' ? '--version' : '-version'],
+    ]);
+}
+
+function helperDetails(helpers, options) {
     const resolve = options.resolve || require.resolve;
     let sharp;
     try {
@@ -30,10 +33,6 @@ function inspectHelpers(options = {}) {
     } catch (error) {
         sharp = { ready: false, detail: error.code || error.message };
     }
-    const tesseract = executableHealth(paths.tesseract, ['--version'], run);
-    const espeak = executableHealth(paths.espeak, ['--version'], run);
-    const ffmpeg = executableHealth(paths.ffmpeg, ['-version'], run);
-    const ffprobe = executableHealth(paths.ffprobe, ['-version'], run);
     let voiceReady = true;
     try {
         resolve('@discordjs/voice');
@@ -42,9 +41,33 @@ function inspectHelpers(options = {}) {
         voiceReady = false;
     }
     return {
-        sharp, tesseract, espeak, ffmpeg, ffprobe,
-        music: { ready: ffmpeg.ready && ffprobe.ready && voiceReady, detail: voiceReady ? 'runtime ready' : 'voice dependencies unavailable' }
+        sharp, ...helpers,
+        music: {
+            ready: helpers.ffmpeg.ready && helpers.ffprobe.ready && voiceReady,
+            detail: voiceReady ? 'runtime ready' : 'voice dependencies unavailable',
+        },
     };
 }
 
-module.exports = { inspectHelpers };
+function inspectHelpers(options = {}) {
+    const run = options.spawnSync || spawnSync;
+    const checks = helperCommands(options.paths).map(([name, executable, args]) => [
+        name, executableHealth(run(executable, args, execOptions)),
+    ]);
+    return helperDetails(Object.fromEntries(checks), options);
+}
+
+async function inspectHelpersAsync() {
+    const checks = await Promise.all(helperCommands().map(([name, executable, args]) =>
+        new Promise(resolve => execFile(executable, args, execOptions, (error, stdout, stderr) => {
+            const status = error ? (typeof error.code === 'number' ? error.code : null) : 0;
+            let executionError = status === null && error;
+            if (error?.killed && !error.code) executionError = { code: 'ETIMEDOUT' };
+            if (error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') executionError = { code: 'ENOBUFS' };
+            resolve([name, executableHealth({ status, error: executionError, stdout, stderr })]);
+        }))
+    ));
+    return helperDetails(Object.fromEntries(checks), {});
+}
+
+module.exports = { inspectHelpers, inspectHelpersAsync };

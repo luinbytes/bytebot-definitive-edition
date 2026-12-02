@@ -3,6 +3,7 @@ const os = require('os');
 const path = require('path');
 const Database = require('better-sqlite3');
 const { readMigrationFiles } = require('drizzle-orm/migrator');
+const { entries: migrationJournal } = require('../drizzle/meta/_journal.json');
 
 describe('database migrations', () => {
     let tempDir;
@@ -54,7 +55,10 @@ describe('database migrations', () => {
             await database.runMigrations();
 
             expect(database.sqlite.prepare('SELECT MAX(created_at) AS applied FROM __drizzle_migrations').get().applied)
-                .toBe(1787745600000);
+                .toBe(migrationJournal.at(-1).when);
+            const streakMigration = migrations.find(migration => migration.folderMillis === 1787745600000);
+            expect(database.sqlite.prepare('SELECT hash FROM __drizzle_migrations WHERE created_at = ?')
+                .get(1787745600000)).toEqual({ hash: streakMigration.hash });
             expect(database.sqlite.prepare("PRAGMA table_info('activity_streaks')").all())
                 .toEqual(expect.arrayContaining([
                     expect.objectContaining({ name: 'last_activity_date', notnull: 0 }),
