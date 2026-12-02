@@ -530,24 +530,44 @@ describe('streak and achievement behavior with SQLite', () => {
         service.isAchievementsEnabled = jest.fn().mockResolvedValue(true);
         service.isUserOptedOut = jest.fn().mockResolvedValue(false);
         service.achievementManager.getById.mockResolvedValue({
-            id: 'sqlite-atomic', title: 'SQLite Atomic', description: 'Award', emoji: '🏆',
+            id: 'streak_3', title: 'Getting Started', description: 'Award', emoji: '🏆',
             points: 10, seasonal: false, grantRole: true
         });
         service.grantAchievementRole = jest.fn();
         service.getUserTotals = jest.fn().mockResolvedValue({});
-        service.checkStreakAchievements = jest.fn(async (_u, _g, _s, toAward) => toAward.push('sqlite-atomic'));
-        for (const check of ['checkTotalDaysAchievements', 'checkCumulativeAchievements', 'checkComboAchievements', 'checkMetaAchievements']) {
-            service[check] = jest.fn();
-        }
         if (notifyOnEarn !== undefined) await mockDb.insert(achievementRoleConfig).values({ guildId: 'guild-1', notifyOnEarn });
 
-        await mockDb.insert(activityStreaks).values({ userId: 'user-1', guildId: 'guild-1', currentStreak: 7, totalActiveDays: 25 });
-        await service[method]('user-1', 'guild-1', 7, 25);
+        await mockDb.insert(activityStreaks).values({ userId: 'user-1', guildId: 'guild-1', currentStreak: 3, totalActiveDays: 25 });
+        await service[method]('user-1', 'guild-1', 3, 25);
 
-        expect(await mockDb.select().from(activityAchievements)).toHaveLength(1);
+        expect(await mockDb.select().from(activityAchievements)).toEqual([expect.objectContaining({ achievementId: 'streak_3' })]);
         expect(service.grantAchievementRole).toHaveBeenCalledTimes(1);
         expect(send).toHaveBeenCalledTimes(notifyOnEarn === false ? 0 : 1);
         expect(service.client.users.fetch).toHaveBeenCalledTimes(notifyOnEarn === false ? 0 : 1);
+    });
+
+    test('one eligibility read covers all milestones and pending awards still count toward meta milestones', async () => {
+        const service = createService(jest.fn());
+        service.isAchievementsEnabled = jest.fn().mockResolvedValue(true);
+        service.isUserOptedOut = jest.fn().mockResolvedValue(false);
+        service.hasAchievement = ActivityStreakService.prototype.hasAchievement;
+        service.achievementManager.getById.mockImplementation(async id => ({
+            id, title: id, description: 'Award', emoji: '🏆', points: 10
+        }));
+        const user = { userId: 'user-1', guildId: 'guild-1' };
+        const earned = ['streak_3', ...Array.from({ length: 7 }, (_, index) => `custom-${index}`)];
+        await mockDb.insert(activityAchievements).values(earned.map(achievementId => ({ ...user, achievementId })));
+        await mockDb.insert(activityLogs).values({ ...user, activityDate: '2026-08-24', messageCount: 100 });
+
+        const { dbLog } = require('../src/utils/dbLogger');
+        dbLog.select.mockClear();
+        await service.checkAndAwardAchievements(user.userId, user.guildId, 5, 5);
+
+        const rows = sqlite.prepare('SELECT achievement_id FROM activity_achievements ORDER BY id').pluck().all();
+        expect(rows).toEqual([...earned, 'streak_5', 'message_100', 'meta_achievement_hunter']);
+        const awardReads = dbLog.select.mock.calls.filter(([table]) => table === 'activityAchievements');
+        expect(awardReads.map(([, , context]) => context.achievementId ?? context.operation))
+            .toEqual(['metaCheck', 'streak_5', 'message_100', 'meta_achievement_hunter']);
     });
 
     function customInteraction(subcommand, achievementId = 'custom-local', guildId = 'guild-1') {
