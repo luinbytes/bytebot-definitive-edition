@@ -1,63 +1,16 @@
 const { REST, Routes } = require('discord.js');
 const path = require('path');
 const logger = require('../utils/logger');
-const { glob } = require('glob');
-const crypto = require('crypto');
-const fs = require('fs');
-const { shouldRegisterCommand } = require('../utils/commandRegistration');
+const {
+    COMMAND_CACHE_FILE, loadCommandDefinitions, readCommandCache, writeCommandCache, registerCommands
+} = require('../utils/commandRegistration');
 // Don't load .env here - index.js already loaded the correct environment file
 
-const COMMAND_CACHE_FILE = '.command-cache.json';
-
 module.exports = async (client) => {
-    const commands = [];
-
-    // --- Load Slash Commands ---
-    const commandFiles = await glob('src/commands/**/!(context-menus)/*.js');
-    const loadedCommands = [];
-
-    for (const file of commandFiles) {
-        const filePath = path.resolve(file);
-        const command = require(filePath);
-
-        if ('data' in command && 'execute' in command) {
-            // Extract category from path (e.g., src/commands/utility/ping.js -> utility)
-            const parts = file.split(/[\\/]/);
-            const category = parts[parts.length - 2];
-            command.category = category === 'lastfm' ? 'LastFM' : category.charAt(0).toUpperCase() + category.slice(1);
-
-            client.commands.set(command.data.name, command);
-            if (shouldRegisterCommand(command)) {
-                commands.push(command.data.toJSON());
-            }
-            loadedCommands.push(command.data.name);
-        } else {
-            logger.warn(`The command at ${file} is missing a required "data" or "execute" property.`);
-        }
-    }
-
-    logger.info(`Loaded ${loadedCommands.length} Slash Commands: ${loadedCommands.join(', ')}`);
-
-    // --- Load Context Menus ---
-    const contextMenuFiles = await glob('src/commands/context-menus/*.js');
-    const loadedContextMenus = [];
-
-    for (const file of contextMenuFiles) {
-        const filePath = path.resolve(file);
-        const menu = require(filePath);
-
-        if ('data' in menu && 'execute' in menu) {
-            client.contextMenus.set(menu.data.name, menu);
-            commands.push(menu.data.toJSON());
-            loadedContextMenus.push(menu.data.name);
-        } else {
-            logger.warn(`The context menu at ${file} is missing a required "data" or "execute" property.`);
-        }
-    }
-
-    if (loadedContextMenus.length > 0) {
-        logger.info(`Loaded ${loadedContextMenus.length} Context Menus: ${loadedContextMenus.join(', ')}`);
-    }
+    const [{ commands, hash: commandHash }, cachedHash] = await Promise.all([
+        loadCommandDefinitions(client),
+        readCommandCache(),
+    ]);
 
     // Check deployment mode from command-line arguments OR environment variable
     // Environment variable takes precedence over default behavior (but flags override everything)
@@ -72,29 +25,6 @@ module.exports = async (client) => {
     if (autoDeployMode === 'global' && !forceRegister && !deployAll && !deployGlobal) {
         deployGlobal = true;
         logger.debug('AUTO_DEPLOY=global detected, enabling global deployment mode');
-    }
-
-    // Sort commands by name to ensure consistent hash (glob returns files in non-deterministic order)
-    const sortedCommands = commands.slice().sort((a, b) => a.name.localeCompare(b.name));
-
-    // Calculate hash of all commands to detect changes
-    const commandHash = crypto.createHash('sha256')
-        .update(JSON.stringify(sortedCommands))
-        .digest('hex');
-
-    // Load cached hash
-    let cachedHash = null;
-    const cachePath = path.resolve(COMMAND_CACHE_FILE);
-    try {
-        if (fs.existsSync(COMMAND_CACHE_FILE)) {
-            const cache = JSON.parse(fs.readFileSync(COMMAND_CACHE_FILE, 'utf8'));
-            cachedHash = cache.hash;
-            logger.debug(`Loaded cache from: ${cachePath} (hash: ${cachedHash.substring(0, 12)}...)`);
-        } else {
-            logger.debug(`No cache file found at: ${cachePath}`);
-        }
-    } catch (err) {
-        logger.debug(`Could not load command cache: ${err.message}`);
     }
 
     // Check if commands have been deployed before (cache exists)
@@ -143,14 +73,7 @@ module.exports = async (client) => {
             logger.info(`Deploying ${commands.length} commands globally...`);
             logger.warn('⚠️  Global commands take up to 1 hour to propagate!');
 
-            const registrationPromise = rest.put(
-                Routes.applicationCommands(process.env.CLIENT_ID),
-                { body: commands }
-            );
-            const timeoutPromise = new Promise((_, reject) =>
-                setTimeout(() => reject(new Error('TIMEOUT')), 30000)
-            );
-            const data = await Promise.race([registrationPromise, timeoutPromise]);
+            const data = await registerCommands(rest, Routes.applicationCommands(process.env.CLIENT_ID), commands);
 
             logger.success(`✓ Successfully deployed ${data.length} commands globally`);
             logger.info('Commands will be available in all guilds within 1 hour');
@@ -174,21 +97,15 @@ module.exports = async (client) => {
             logger.info(`Registering ${commands.length} application commands to Discord...`);
             logger.debug(`Guild ID: ${process.env.GUILD_ID}, Client ID: ${process.env.CLIENT_ID}`);
 
-            const registrationPromise = rest.put(
-                Routes.applicationGuildCommands(process.env.CLIENT_ID, process.env.GUILD_ID),
-                { body: commands },
-            );
-            const timeoutPromise = new Promise((_, reject) =>
-                setTimeout(() => reject(new Error('TIMEOUT')), 30000)
-            );
-            const data = await Promise.race([registrationPromise, timeoutPromise]);
+            const route = Routes.applicationGuildCommands(process.env.CLIENT_ID, process.env.GUILD_ID);
+            const data = await registerCommands(rest, route, commands);
 
             logger.success(`Successfully registered ${data.length} application commands.`);
         }
 
         // Cache the command hash to avoid unnecessary re-registrations
         const cachePath = path.resolve(COMMAND_CACHE_FILE);
-        fs.writeFileSync(COMMAND_CACHE_FILE, JSON.stringify({ hash: commandHash, timestamp: Date.now() }));
+        await writeCommandCache(commandHash);
         logger.debug(`Command cache saved to: ${cachePath}`);
     } catch (error) {
         if (error.message === 'TIMEOUT') {
@@ -231,29 +148,29 @@ async function deployToAllGuilds(client, commands, commandHash) {
     let successCount = 0;
     let failCount = 0;
 
-    for (const guild of guilds) {
-        try {
-            const registrationPromise = rest.put(
-                Routes.applicationGuildCommands(process.env.CLIENT_ID, guild.id),
-                { body: commands }
-            );
-            const timeoutPromise = new Promise((_, reject) =>
-                setTimeout(() => reject(new Error('TIMEOUT')), 30000)
-            );
-            await Promise.race([registrationPromise, timeoutPromise]);
-
-            successCount++;
-            logger.success(`✓ ${guild.name} (${guild.id})`);
-        } catch (err) {
-            failCount++;
-            logger.error(`✗ ${guild.name} (${guild.id}): ${err.message}`);
-        }
+    // Bound concurrency while Discord's REST client handles per-route rate limits.
+    const batchSize = 4;
+    for (let offset = 0; offset < guilds.length; offset += batchSize) {
+        const batch = guilds.slice(offset, offset + batchSize);
+        const results = await Promise.allSettled(batch.map(async guild => registerCommands(
+            rest, Routes.applicationGuildCommands(process.env.CLIENT_ID, guild.id), commands
+        )));
+        results.forEach((result, index) => {
+            const guild = batch[index];
+            if (result.status === 'fulfilled') {
+                successCount++;
+                logger.success(`✓ ${guild.name} (${guild.id})`);
+            } else {
+                failCount++;
+                logger.error(`✗ ${guild.name} (${guild.id}): ${result.reason.message}`);
+            }
+        });
     }
 
     logger.info(`\nDeployment complete: ${successCount} succeeded, ${failCount} failed`);
 
     // Cache the command hash
     const cachePath = path.resolve(COMMAND_CACHE_FILE);
-    fs.writeFileSync(COMMAND_CACHE_FILE, JSON.stringify({ hash: commandHash, timestamp: Date.now() }));
+    await writeCommandCache(commandHash);
     logger.debug(`Command cache saved to: ${cachePath}`);
 }

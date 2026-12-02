@@ -3,6 +3,7 @@ const { getTableConfig } = require('drizzle-orm/sqlite-core');
 const { readMigrationFiles } = require('drizzle-orm/migrator');
 const Database = require('better-sqlite3');
 const schema = require('./schema');
+const { drizzleClient } = require('../utils/runtime/drizzleClient');
 const { isValidSQLIdentifier, isValidSQLType } = require('../utils/validationUtil');
 require('dotenv').config();
 
@@ -12,10 +13,16 @@ const sqlite = new Database(process.env.DATABASE_URL || 'sqlite.db');
 
 // SECURITY & PERFORMANCE: Enable database hardening
 sqlite.pragma('journal_mode = WAL'); // Write-Ahead Logging for better concurrency
+sqlite.pragma('synchronous = NORMAL'); // WAL remains consistent after a crash, but power loss can roll back recent writes.
+sqlite.pragma('temp_store = MEMORY');
+sqlite.pragma('mmap_size = 33554432');
+sqlite.pragma('cache_size = -8192');
 sqlite.pragma('busy_timeout = 5000'); // Wait up to 5s for locks instead of failing immediately
 sqlite.pragma('foreign_keys = ON'); // Enforce referential integrity
 
-const db = drizzle(sqlite, { schema });
+const db = drizzle(drizzleClient(sqlite), { schema });
+db.$client = sqlite;
+const tableLookup = sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?");
 
 /**
  * Get current columns for a table from SQLite
@@ -33,10 +40,7 @@ function getTableColumns(tableName) {
  * Check if a table exists
  */
 function tableExists(tableName) {
-    const result = sqlite.prepare(
-        `SELECT name FROM sqlite_master WHERE type='table' AND name=?`
-    ).get(tableName);
-    return !!result;
+    return Boolean(tableLookup.get(tableName));
 }
 
 function sqlIdentifier(identifier) {
@@ -1850,6 +1854,13 @@ function validateAndFixSchema() {
     }
     if (tableExists('ticket_actions')) sqlite.exec('CREATE INDEX IF NOT EXISTS ticket_actions_ticket_idx ON ticket_actions (ticket_id, id)');
     if (tableExists('bytepods')) sqlite.exec('CREATE INDEX IF NOT EXISTS bytepods_guild_state_idx ON bytepods (guild_id, state)');
+    if (tableExists('bytepod_active_sessions')) {
+        sqlite.exec('CREATE INDEX IF NOT EXISTS bytepod_active_sessions_user_pod_idx ON bytepod_active_sessions (user_id, pod_id)');
+        sqlite.exec('CREATE INDEX IF NOT EXISTS bytepod_active_sessions_pod_idx ON bytepod_active_sessions (pod_id)');
+    }
+    if (tableExists('bytepod_voice_stats')) {
+        sqlite.exec('CREATE INDEX IF NOT EXISTS bytepod_voice_stats_user_guild_idx ON bytepod_voice_stats (user_id, guild_id)');
+    }
     if (tableExists('diary_entries')) {
         sqlite.exec('CREATE UNIQUE INDEX IF NOT EXISTS diary_entries_user_date_unique ON diary_entries (user_id, entry_date)');
         sqlite.exec('CREATE INDEX IF NOT EXISTS diary_entries_user_date_idx ON diary_entries (user_id, entry_date)');

@@ -1,58 +1,9 @@
 const { REST, Routes } = require('discord.js');
-const path = require('path');
 const logger = require('./logger');
-const { glob } = require('glob');
-const crypto = require('crypto');
 const fs = require('fs');
-const { shouldRegisterCommand } = require('./commandRegistration');
-
-const COMMAND_CACHE_FILE = '.command-cache.json';
-
-/**
- * Load all commands from the commands directory
- * @returns {Promise<{commands: Array, hash: string}>}
- */
-async function loadCommands() {
-    const commands = [];
-
-    // Load Slash Commands
-    const commandFiles = await glob('src/commands/**/!(context-menus)/*.js');
-
-    for (const file of commandFiles) {
-        const filePath = path.resolve(file);
-        // Clear require cache to get latest version
-        delete require.cache[filePath];
-        const command = require(filePath);
-
-        if ('data' in command && 'execute' in command && shouldRegisterCommand(command)) {
-            commands.push(command.data.toJSON());
-        }
-    }
-
-    // Load Context Menus
-    const contextMenuFiles = await glob('src/commands/context-menus/*.js');
-
-    for (const file of contextMenuFiles) {
-        const filePath = path.resolve(file);
-        // Clear require cache to get latest version
-        delete require.cache[filePath];
-        const menu = require(filePath);
-
-        if ('data' in menu && 'execute' in menu) {
-            commands.push(menu.data.toJSON());
-        }
-    }
-
-    // Sort commands by name to ensure consistent hash
-    const sortedCommands = commands.slice().sort((a, b) => a.name.localeCompare(b.name));
-
-    // Calculate hash of all commands
-    const commandHash = crypto.createHash('sha256')
-        .update(JSON.stringify(sortedCommands))
-        .digest('hex');
-
-    return { commands, hash: commandHash };
-}
+const {
+    COMMAND_CACHE_FILE, loadCommandDefinitions: loadCommands, registerCommands, writeCommandCache
+} = require('./commandRegistration');
 
 /**
  * Deploy commands to Discord
@@ -85,24 +36,16 @@ async function deployCommands(scope = 'guild', guildId = null) {
         logger.info(`Deploying ${commands.length} commands ${scopeDescription}...`);
 
         // Deploy with timeout
-        const registrationPromise = rest.put(route, { body: commands });
-        const timeoutPromise = new Promise((_, reject) =>
-            setTimeout(() => reject(new Error('TIMEOUT')), 30000)
-        );
-
-        const data = await Promise.race([registrationPromise, timeoutPromise]);
+        const data = await registerCommands(rest, route, commands);
 
         // Update cache
-        const cachePath = path.resolve(COMMAND_CACHE_FILE);
-        fs.writeFileSync(COMMAND_CACHE_FILE, JSON.stringify({
-            hash,
-            timestamp: Date.now(),
+        await writeCommandCache(hash, {
             lastDeployment: {
                 scope,
                 guildId: scope === 'guild' ? guildId : null,
                 count: data.length
             }
-        }));
+        });
 
         logger.success(`Successfully deployed ${data.length} commands ${scopeDescription}`);
         logger.debug(`Cache updated with hash: ${hash.substring(0, 12)}...`);

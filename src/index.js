@@ -32,7 +32,7 @@ const client = new Client({
 const { InformationLookupService } = require('./services/informationLookupService');
 const { LocalAiMediaService } = require('./services/localAiMediaService');
 const { CommandRateLimiter } = require('./utils/commandRateLimit');
-const { inspectHelpers } = require('./utils/helperHealth');
+const { inspectHelpersAsync } = require('./utils/helperHealth');
 const { startHeartbeat } = require('./utils/runtimeHeartbeat');
 const { ProcessingQueue } = require('./services/mediaService');
 
@@ -45,7 +45,6 @@ client.commandRateLimiter = new CommandRateLimiter();
 client.imageProcessingQueue = new ProcessingQueue();
 client.musicConfigured = Boolean(process.env.MUSIC_LIBRARY_PATH);
 const stopHeartbeat = startHeartbeat();
-client.helperHealth = inspectHelpers();
 
 // Error handling for future-proofing
 process.on('unhandledRejection', (reason, promise) => {
@@ -63,18 +62,10 @@ const shutdown = async (signal) => {
     try {
         client.stopReadyTasks?.();
         // Cleanup services
-        if (client.reminderService && client.reminderService.cleanup) {
-            await client.reminderService.cleanup();
-        }
-        if (client.birthdayService && client.birthdayService.cleanup) {
-            await client.birthdayService.cleanup();
-        }
-        if (client.autoResponderService && client.autoResponderService.cleanup) {
-            await client.autoResponderService.cleanup();
-        }
-        if (client.automationService?.cleanup) {
-            await client.automationService.cleanup();
-        }
+        await client.reminderService?.cleanup?.();
+        await client.birthdayService?.cleanup?.();
+        await client.autoResponderService?.cleanup?.();
+        await client.automationService?.cleanup?.();
         client.giveawayService?.cleanup?.();
         client.ticketService?.cleanup?.();
         client.voiceMasterService?.cleanup?.();
@@ -88,12 +79,8 @@ const shutdown = async (signal) => {
         await client.lastfmOAuthServer?.close?.();
         await require('./services/automodService').cleanup();
         require('./services/antiraidService').clearWindows();
-        if (client.starboardService && client.starboardService.cleanup) {
-            await client.starboardService.cleanup();
-        }
-        if (client.activityStreakService && client.activityStreakService.cleanup) {
-            await client.activityStreakService.cleanup();
-        }
+        await client.starboardService?.cleanup?.();
+        await client.activityStreakService?.cleanup?.();
 
         // Destroy Discord client
         stopHeartbeat();
@@ -116,10 +103,11 @@ process.on('SIGTERM', () => shutdown('SIGTERM'));
         const commandHandler = require('./handlers/commandHandler');
 
         const { runMigrations } = require('./database/index');
-        await runMigrations();
-
-        await eventHandler(client);
-        await commandHandler(client);
+        const [helperHealth] = await Promise.all([
+            inspectHelpersAsync(),
+            runMigrations().then(() => eventHandler(client)).then(() => commandHandler(client)),
+        ]);
+        client.helperHealth = helperHealth;
 
         await client.login(process.env.DISCORD_TOKEN);
     } catch (error) {

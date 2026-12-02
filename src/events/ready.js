@@ -1,6 +1,6 @@
 const { Events, ActivityType } = require('discord.js');
 const logger = require('../utils/logger');
-const { db } = require('../database');
+const { db, sqlite } = require('../database');
 const { bytepodActiveSessions, bytepodVoiceStats, bytepods } = require('../database/schema');
 const { eq, and, isNull } = require('drizzle-orm');
 const { dbLog } = require('../utils/dbLogger');
@@ -115,7 +115,6 @@ async function finalizeStaleSession(session, client) {
                 durationMinutes
             );
         } catch (error) {
-            const logger = require('../utils/logger');
             logger.error('Activity streak tracking error:', error);
             // Don't crash on tracking errors, just log
         }
@@ -154,7 +153,6 @@ module.exports = {
 
         try {
             const { VoiceMasterService } = require('../services/voiceMasterService');
-            const { sqlite } = require('../database');
             const service = client.voiceMasterService = new VoiceMasterService({ client, sqlite });
             const recovery = await service.reconcile();
             if (state.closed) return;
@@ -206,7 +204,6 @@ module.exports = {
 
         try {
             const LevelAnalyticsService = require('../services/levelAnalyticsService');
-            const { sqlite } = require('../database');
             client.levelAnalyticsService = new LevelAnalyticsService({
                 sqlite, client, imageQueue: client.imageProcessingQueue
             });
@@ -241,7 +238,6 @@ module.exports = {
 
         try {
             const EventLoggingService = require('../services/eventLoggingService');
-            const { sqlite } = require('../database');
             client.eventLoggingService = new EventLoggingService({ sqlite, client });
             await client.eventLoggingService.processOutbox();
             scheduleReadyTask(client, () => client.eventLoggingService.processOutbox()
@@ -435,7 +431,6 @@ module.exports = {
 
         try {
             const { EconomyService } = require('../services/economyService');
-            const { sqlite } = require('../database');
             client.economyService = new EconomyService({ client, sqlite });
             const recovery = await client.economyService.reconcile();
             if (recovery.reconciled || recovery.pending || recovery.refundedGames) {
@@ -449,7 +444,6 @@ module.exports = {
         if (process.env.MUSIC_LIBRARY_PATH) {
             try {
                 const { MusicLibrary, MusicService } = require('../services/musicService');
-                const { db } = require('../database');
                 MusicService.checkRuntime();
                 client.musicService = new MusicService({
                     library: new MusicLibrary(process.env.MUSIC_LIBRARY_PATH), db
@@ -465,7 +459,6 @@ module.exports = {
 
         try {
             const { FunService } = require('../services/funService');
-            const { sqlite } = require('../database');
             client.funService = new FunService({ sqlite });
             logger.success('Fun service initialized');
         } catch (e) {
@@ -473,7 +466,6 @@ module.exports = {
         }
 
         try {
-            const { sqlite } = require('../database');
             const { LastfmService } = require('../services/lastfmService');
             const { LastfmOAuthServer } = require('../services/lastfmOAuthServer');
             client.lastfmService = new LastfmService({ sqlite, queue: client.imageProcessingQueue });
