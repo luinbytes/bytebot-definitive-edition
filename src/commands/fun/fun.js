@@ -11,7 +11,6 @@ const {
     setUwuRoulette,
     uwuifyText
 } = require('../../utils/uwuLockUtil');
-const axios = require('axios');
 const {
     ROLEPLAY_ACTIONS,
     POLICY_EXCLUDED_ROLEPLAY,
@@ -638,7 +637,7 @@ async function handleJoke(interaction) {
     await interaction.deferReply();
 
     try {
-        const response = await axios.get('https://official-joke-api.appspot.com/random_joke', {
+        const response = await require('axios').get('https://official-joke-api.appspot.com/random_joke', {
             timeout: 5000,
             maxContentLength: 32768,
             maxRedirects: 0
