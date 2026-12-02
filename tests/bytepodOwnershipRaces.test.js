@@ -667,3 +667,130 @@ describe('round 5: presence record stays consistent', () => {
         expect(readPod().owner_left_at).toBeNull();
     });
 });
+
+describe('round 6: departures and attempts are tracked exactly', () => {
+    const bot = id => ({ id, user: { bot: true } });
+    const failWrites = when => database.sqlite.exec(`CREATE TRIGGER fail_write BEFORE UPDATE OF owner_left_at ON bytepods
+        WHEN ${when} BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`);
+    const restoreWrites = () => database.sqlite.exec('DROP TRIGGER fail_write');
+
+    test('G1: an owner leaving as the last member starts a fresh grace even over a stale expired departure', async () => {
+        database.sqlite.exec('UPDATE bytepods SET owner_left_at = NULL');
+        const pod = makePod(['old']);
+        pod.channel.members.set('bot', bot('bot'));
+        pod.channel.members.delete('old');
+        await leave(pod, 'old');
+        // The bot leaves too; bot events never reach the empty-pod cleanup.
+        pod.channel.members.delete('bot');
+        await voiceStateUpdate.execute({ channelId: 'pod', channel: pod.channel }, {
+            member: bot('bot'), guild: pod.guild, channelId: null, channel: null, client: {}
+        });
+        await advance(5 * 60 * 1000);
+        expect(readPod()).toMatchObject({ owner_id: 'old', owner_left_at: expect.any(Number) });
+        expect(jest.getTimerCount()).toBe(0);
+
+        // The owner returns after the grace expired, but clearing the departure fails once.
+        await advance(60 * 1000);
+        failWrites('NEW.owner_left_at IS NULL');
+        pod.channel.members.set('old', member('old'));
+        await join(pod, 'old');
+        restoreWrites();
+        await advance(60 * 1000);
+
+        // The owner leaves as the last member; a guest joins before the leave handler's cleanup runs.
+        pod.channel.members.delete('old');
+        const service = deferred();
+        const leaving = leave(pod, 'old', service);
+        const leftAt = Date.now();
+        pod.channel.members.set('guest', member('guest'));
+        await join(pod, 'guest');
+        await advance(0);
+        expect(readPod().owner_id).toBe('old');
+        service.resolve();
+        await leaving;
+        await flush();
+
+        await advance(leftAt + 5 * 60 * 1000 - 1 - Date.now());
+        expect(readPod().owner_id).toBe('old');
+        await advance(1);
+        expect(readPod()).toMatchObject({ owner_id: 'guest', owner_left_at: null });
+        expect(pod.managers()).toEqual(['guest']);
+        expect(jest.getTimerCount()).toBe(0);
+    });
+
+    test('G2: joins during an attempt\'s channel fetch never start another attempt; backoff still applies', async () => {
+        database.sqlite.exec('UPDATE bytepods SET owner_left_at = NULL');
+        const pod = makePod(['new']);
+        pod.channel.members.delete('old');
+        await leave(pod, 'old');
+        const fetched = deferred();
+        pod.guild.channels.fetch.mockImplementationOnce(() => fetched.promise);
+        await advance(5 * 60 * 1000);
+        expect(pod.guild.channels.fetch).toHaveBeenCalledTimes(1);
+
+        for (const id of ['a', 'b', 'c', 'd']) {
+            pod.channel.members.set(id, member(id));
+            await join(pod, id);
+            await advance(1);
+        }
+        expect(pod.guild.channels.fetch).toHaveBeenCalledTimes(1);
+
+        // The held fetch fails transiently: only the 30 s retry may fetch again.
+        fetched.resolve(Promise.reject(Object.assign(new Error('Service Unavailable'), { status: 503 })));
+        await flush();
+        await advance(0);
+        expect(pod.guild.channels.fetch).toHaveBeenCalledTimes(1);
+        expect(readPod().owner_id).toBe('old');
+        expect(jest.getTimerCount()).toBe(1);
+
+        await advance(30 * 1000 - 1);
+        expect(pod.guild.channels.fetch).toHaveBeenCalledTimes(1);
+        await advance(1);
+        expect(pod.guild.channels.fetch).toHaveBeenCalledTimes(2);
+        expect(readPod()).toMatchObject({ owner_id: 'new', owner_left_at: null });
+        expect(pod.managers()).toEqual(['new']);
+        expect(jest.getTimerCount()).toBe(0);
+    });
+
+    test('G2: an owner who returns during the attempt cancels it without a retry or leaked timer', async () => {
+        database.sqlite.exec('UPDATE bytepods SET owner_left_at = NULL');
+        const pod = makePod(['new']);
+        pod.channel.members.delete('old');
+        await leave(pod, 'old');
+        const fetched = deferred();
+        pod.guild.channels.fetch.mockImplementationOnce(() => fetched.promise);
+        await advance(5 * 60 * 1000);
+
+        pod.channel.members.set('old', member('old'));
+        await join(pod, 'old');
+        fetched.resolve(Promise.reject(new Error('socket hang up')));
+        await flush();
+        expect(readPod()).toMatchObject({ owner_id: 'old', owner_left_at: null });
+        expect(jest.getTimerCount()).toBe(0);
+
+        // A new departure after the return gets its own full grace.
+        pod.channel.members.delete('old');
+        await leave(pod, 'old');
+        await advance(5 * 60 * 1000);
+        expect(readPod().owner_id).toBe('new');
+        expect(pod.guild.channels.fetch).toHaveBeenCalledTimes(2);
+    });
+
+    test('G3: the join backfill never overwrites an originalOwnerId set after its read', async () => {
+        database.sqlite.exec('UPDATE bytepods SET owner_left_at = NULL, original_owner_id = NULL');
+        const { dbLog } = require('../src/utils/dbLogger');
+        const update = dbLog.update.bind(dbLog);
+        jest.spyOn(dbLog, 'update').mockImplementation((table, fn, context) => {
+            // A concurrent writer fills the column between the handler's read and its write.
+            if (context?.operation === 'backfillOriginalOwner') {
+                database.sqlite.exec("UPDATE bytepods SET original_owner_id = 'creator'");
+            }
+            return update(table, fn, context);
+        });
+        const pod = makePod(['old']);
+        await join(pod, 'old');
+        expect(dbLog.update).toHaveBeenCalledWith('bytepods', expect.any(Function),
+            expect.objectContaining({ operation: 'backfillOriginalOwner' }));
+        expect(database.sqlite.prepare('SELECT original_owner_id FROM bytepods').pluck().get()).toBe('creator');
+    });
+});
