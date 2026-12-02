@@ -114,13 +114,13 @@ async function tickToGate(gated) {
     expect(gated.isHeld()).toBe(true);
 }
 
-function acceptInteraction(pod) {
+function acceptInteraction(pod, ownerId = 'old', requesterId = 'creator') {
     const bytepod = require('../src/commands/utility/bytepod');
     const interaction = {
         channel: pod.channel,
         guild: pod.guild,
-        customId: 'bytepod_reclaim_accept_pod_creator',
-        user: { id: 'old', tag: 'old#0001' },
+        customId: `bytepod_reclaim_accept_pod_${requesterId}`,
+        user: { id: ownerId, tag: `${ownerId}#0001` },
         reply: jest.fn().mockResolvedValue(undefined),
         followUp: jest.fn().mockResolvedValue(undefined),
         message: { delete: jest.fn().mockResolvedValue(undefined) }
@@ -524,5 +524,146 @@ describe('S1: uncached members', () => {
 
         const bodies = client.rest.put.mock.calls.map(([, { body }]) => [body.id, body.type]);
         expect(bodies).toEqual([['old', 1], ['new', 1]]);
+    });
+});
+
+describe('round 5: presence record stays consistent', () => {
+    const bot = id => ({ id, user: { bot: true } });
+    // Abort one kind of bytepods write while installed, as a failing disk would.
+    const failWrites = when => database.sqlite.exec(`CREATE TRIGGER fail_write BEFORE UPDATE OF owner_left_at ON bytepods
+        WHEN ${when} BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`);
+    const restoreWrites = () => database.sqlite.exec('DROP TRIGGER fail_write');
+
+    test('F1: accept commits the owner and departure in one write; a failed grant reconciles to the DB owner', async () => {
+        database.sqlite.exec('UPDATE bytepods SET owner_left_at = NULL');
+        let grantFailures = 1;
+        const pod = makePod(['old'], {
+            edit: (id, perms) => {
+                if (id === 'creator' && isGrant(perms) && grantFailures-- > 0) throw new Error('Missing Permissions');
+            }
+        });
+        // A departure-only write (owner unchanged) fails; an owner change is unaffected.
+        failWrites('NEW.owner_id = OLD.owner_id AND NEW.owner_left_at IS NOT NULL');
+        const accept = acceptInteraction(pod);
+        await accept.run();
+        restoreWrites();
+
+        expect(readPod()).toMatchObject({ owner_id: 'creator', owner_left_at: expect.any(Number), reclaim_request_pending: 0 });
+        expect(accept.interaction.followUp).not.toHaveBeenCalled();
+        expect(pod.sent()).toEqual(['Ownership Transferred']);
+        expect(pod.managers()).toEqual([]);
+
+        await advance(30 * 1000);
+        expect(pod.managers()).toEqual(['creator']);
+
+        // The absent recipient's grace still runs from the commit.
+        await advance(5 * 60 * 1000 - 30 * 1000);
+        expect(readPod()).toMatchObject({ owner_id: 'old', owner_left_at: null });
+        expect(pod.managers()).toEqual(['old']);
+    });
+
+    test('F2a: a departure that expired with only a bot left is re-armed when a human joins', async () => {
+        database.sqlite.exec('UPDATE bytepods SET owner_left_at = NULL');
+        const pod = makePod(['old']);
+        pod.channel.members.set('bot', bot('bot'));
+        pod.channel.members.delete('old');
+        await leave(pod, 'old');
+        expect(readPod().owner_left_at).toEqual(expect.any(Number));
+
+        pod.channel.members.delete('bot');
+        await voiceStateUpdate.execute({ channelId: 'pod', channel: pod.channel }, {
+            member: bot('bot'), guild: pod.guild, channelId: null, channel: null, client: {}
+        });
+        await advance(5 * 60 * 1000);
+        expect(readPod().owner_id).toBe('old');
+        expect(jest.getTimerCount()).toBe(0);
+
+        pod.channel.members.set('human', member('human'));
+        await join(pod, 'human');
+        await advance(0);
+        expect(readPod()).toMatchObject({ owner_id: 'human', owner_left_at: null });
+        expect(pod.managers()).toEqual(['human']);
+        expect(pod.sent()).toEqual(['Ownership Transferred']);
+    });
+
+    test('F2a: bots are never picked as successors', async () => {
+        const pod = makePod([]);
+        pod.channel.members.set('bot', bot('bot'));
+        voiceStateUpdate.scheduleOwnershipTransfer(pod.guild, 'pod', 0);
+        await advance(0);
+        expect(readPod()).toMatchObject({ owner_id: 'old', owner_left_at: expect.any(Number) });
+        expect(pod.managers()).toEqual(['old']);
+        expect(jest.getTimerCount()).toBe(0);
+    });
+
+    test('F2b: a failed clear on return does not stop the next departure from getting its full grace', async () => {
+        database.sqlite.exec('UPDATE bytepods SET owner_left_at = NULL');
+        const pod = makePod(['old', 'new']);
+        pod.channel.members.delete('old');
+        await leave(pod, 'old');
+        await advance(60 * 1000);
+
+        failWrites('NEW.owner_left_at IS NULL');
+        pod.channel.members.set('old', member('old'));
+        await join(pod, 'old');
+        restoreWrites();
+        await advance(60 * 1000);
+
+        pod.channel.members.delete('old');
+        await leave(pod, 'old');
+        expect(jest.getTimerCount()).toBe(1);
+        await advance(5 * 60 * 1000 - 1);
+        expect(readPod().owner_id).toBe('old');
+        await advance(1);
+        expect(readPod()).toMatchObject({ owner_id: 'new', owner_left_at: null });
+        expect(pod.managers()).toEqual(['new']);
+        expect(jest.getTimerCount()).toBe(0);
+    });
+
+    test('F3: a legacy pod transferred before its creator returns keeps the creator reclaimable', async () => {
+        database.sqlite.exec('UPDATE bytepods SET original_owner_id = NULL');
+        const pod = makePod(['new', 'friend']);
+        voiceStateUpdate.scheduleOwnershipTransfer(pod.guild, 'pod', 0);
+        await advance(0);
+        const originalOwner = () => database.sqlite.prepare('SELECT original_owner_id FROM bytepods').pluck().get();
+        expect(readPod().owner_id).toBe('new');
+        expect(originalOwner()).toBe('old');
+
+        pod.channel.members.delete('new');
+        await leave(pod, 'new');
+        pod.channel.members.set('new', member('new'));
+        await join(pod, 'new');
+        expect(originalOwner()).toBe('old');
+
+        pod.channel.members.set('old', member('old'));
+        await join(pod, 'old');
+        expect(readPod().reclaim_request_pending).toBe(1);
+        expect(pod.sent()).toContain('Welcome Back!');
+
+        await acceptInteraction(pod, 'new', 'old').run();
+        expect(readPod()).toMatchObject({ owner_id: 'old', owner_left_at: null, reclaim_request_pending: 0 });
+        expect(pod.managers()).toEqual(['old']);
+    });
+
+    test('F4: moves between ordinary channels never read channel.members', async () => {
+        const pod = makePod(['old']);
+        const reads = jest.fn();
+        const plain = id => Object.defineProperty({ id, guild: pod.guild }, 'members', {
+            get() { reads(id); return new Map(); }
+        });
+        const [a, b] = [plain('a'), plain('b')];
+        await voiceStateUpdate.execute({ channelId: 'a', channel: a }, {
+            member: member('someone'), guild: pod.guild, channelId: 'b', channel: b, client: {}
+        });
+        expect(reads).not.toHaveBeenCalled();
+
+        // A pod still has its members read, once, by the presence sync.
+        const podReads = jest.fn();
+        const podChannel = Object.defineProperty({ id: 'pod', guild: pod.guild }, 'members', {
+            get() { podReads(); return pod.channel.members; }
+        });
+        expect(voiceStateUpdate.syncOwnerPresence(pod.guild, podChannel)).toBe('old');
+        expect(podReads).toHaveBeenCalledTimes(1);
+        expect(readPod().owner_left_at).toBeNull();
     });
 });

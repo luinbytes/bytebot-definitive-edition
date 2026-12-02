@@ -12,7 +12,7 @@ const { sendPaginatedMessage } = require('../../utils/paginationUtil');
 const { formatDurationSeconds } = require('../../utils/timeParser');
 const { getPodState, OWNER_PERMISSIONS, transferPodPermissions } = require('../../utils/voice/bytepodPermissions');
 const { withPodLock, scheduleOwnerReconcile } = require('../../utils/voice/bytepodOwnershipState');
-const { syncOwnerPresence } = require('../../events/voiceStateUpdate');
+const { departureFor, armOwnerDeparture } = require('../../events/voiceStateUpdate');
 
 const MEMBER_MENUS = new Map([
     ['bytepod_whitelist_menu_open', {
@@ -570,16 +570,24 @@ module.exports = {
                         // An automatic transfer may have finished while this click waited for the lock.
                         const current = await db.select().from(bytepods).where(eq(bytepods.channelId, channel.id)).get();
                         if (current?.ownerId !== oldOwnerId) return false;
-                        // Clearing ownerLeftAt keeps a queued automatic transfer from moving it again.
+                        // Replacing ownerLeftAt keeps a queued automatic transfer from moving it again.
                         return transferPodPermissions(channel, oldOwnerId, requesterId,
                             () => {
+                                // One statement commits the owner and their presence: a requester who already
+                                // left starts a grace period. A throw here means nothing was committed.
+                                const ownerLeftAt = departureFor(channel, requesterId);
                                 const changed = db.update(bytepods)
-                                    .set({ ownerId: requesterId, reclaimRequestPending: false, ownerLeftAt: null })
+                                    .set({ ownerId: requesterId, reclaimRequestPending: false, ownerLeftAt })
                                     .where(and(eq(bytepods.channelId, channel.id), eq(bytepods.ownerId, oldOwnerId)))
                                     .run().changes > 0;
-                                // Same tick as the commit: a requester who already left starts a grace period.
-                                if (changed) syncOwnerPresence(interaction.guild, channel);
-                                return changed;
+                                if (!changed) return false;
+                                try {
+                                    armOwnerDeparture(interaction.guild, channel.id, requesterId, ownerLeftAt);
+                                } catch (error) {
+                                    // Committed: the DB owner is still granted. The next voice event re-arms the timer.
+                                    logger.error(`Failed to time BytePod departure for ${channel.id}: ${error.message}`);
+                                }
+                                return true;
                             },
                             () => scheduleOwnerReconcile(channel)
                         );

@@ -28,8 +28,10 @@ function ensureOwnerPermissions(channel, ownerId) {
  * Move BytePod management from oldOwnerId to newOwnerId. The DB owner is the truth: the old owner is
  * revoked, updateOwner commits the DB (resolving false when a compare-and-set finds the pod changed),
  * and only then whoever the DB now names is granted. A failed grant is drift, reported through
- * onDrift for reconciliation, never rolled back. Resolves true when the transfer committed, false
- * when it did not; throws when the revoke or the DB update fails.
+ * onDrift for reconciliation, never rolled back. updateOwner must commit in one statement and must not
+ * throw after committing, so its result is the committed owner: true names newOwnerId, false or a throw
+ * leaves oldOwnerId. Resolves true when the transfer committed, false when it did not; throws when
+ * the revoke or the DB update fails.
  */
 async function transferPodPermissions(channel, oldOwnerId, newOwnerId, updateOwner, onDrift = () => {}) {
     // Capture the pod configuration before changing ownership.
