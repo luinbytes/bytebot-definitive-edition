@@ -1,4 +1,3 @@
-const axios = require('axios');
 const { randomInt, randomUUID } = require('crypto');
 const {
     ActionRowBuilder,
@@ -59,7 +58,7 @@ class FunService {
     constructor({
         sqlite,
         now = Date.now,
-        http = axios,
+        http = require('axios'), // Lazy: keeps axios off the startup path.
         randomInt: draw = randomInt,
         randomUUID: uuid = randomUUID,
         setTimeout: schedule = setTimeout,
