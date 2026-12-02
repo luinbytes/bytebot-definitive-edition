@@ -1,10 +1,11 @@
 const { Events, ActivityType, PermissionFlagsBits } = require('discord.js');
 const logger = require('../utils/logger');
 const { db, sqlite } = require('../database');
-const { bytepodActiveSessions, bytepodVoiceStats, bytepods } = require('../database/schema');
+const { bytepodActiveSessions, bytepods } = require('../database/schema');
 const { eq, and, isNull } = require('drizzle-orm');
 const { dbLog } = require('../utils/dbLogger');
 const { resumeOwnershipTransfer } = require('./voiceStateUpdate');
+const { finalizeVoiceSession } = require('../utils/voice/voiceSessionFinalize');
 const {
     reclaimReservationsSinceBoot, endReclaimRecovery, scheduleOwnerReconcile, withPodLock
 } = require('../utils/voice/bytepodOwnershipState');
@@ -63,68 +64,6 @@ async function reconcileAutomod(client) {
         logger.error(`Failed to reconcile AutoMod migration: ${error.message}`);
         scheduleReadyTask(client, () => reconcileAutomod(client), 30000);
     }
-}
-
-// Helper to finalize a stale voice session
-async function finalizeStaleSession(session, client) {
-    const durationSeconds = Math.floor((Date.now() - session.startTime) / 1000);
-
-    // Delete active session
-    await dbLog.delete('bytepodActiveSessions',
-        () => db.delete(bytepodActiveSessions)
-            .where(eq(bytepodActiveSessions.id, session.id)),
-        { sessionId: session.id, userId: session.userId, guildId: session.guildId }
-    );
-
-    // Upsert aggregate stats
-    const existing = await dbLog.select('bytepodVoiceStats',
-        () => db.select().from(bytepodVoiceStats)
-            .where(and(
-                eq(bytepodVoiceStats.userId, session.userId),
-                eq(bytepodVoiceStats.guildId, session.guildId)
-            )).get(),
-        { userId: session.userId, guildId: session.guildId }
-    );
-
-    if (existing) {
-        await dbLog.update('bytepodVoiceStats',
-            () => db.update(bytepodVoiceStats)
-                .set({
-                    totalSeconds: existing.totalSeconds + durationSeconds,
-                    sessionCount: existing.sessionCount + 1
-                })
-                .where(eq(bytepodVoiceStats.id, existing.id)),
-            { userId: session.userId, guildId: session.guildId, durationSeconds }
-        );
-    } else {
-        await dbLog.insert('bytepodVoiceStats',
-            () => db.insert(bytepodVoiceStats).values({
-                userId: session.userId,
-                guildId: session.guildId,
-                totalSeconds: durationSeconds,
-                sessionCount: 1
-            }),
-            { userId: session.userId, guildId: session.guildId, durationSeconds }
-        );
-    }
-
-    // Track activity streak (convert seconds to minutes)
-    const durationMinutes = Math.floor(durationSeconds / 60);
-    if (durationMinutes > 0 && client?.activityStreakService && !client.levelAnalyticsService) {
-        try {
-            await client.activityStreakService.recordActivity(
-                session.userId,
-                session.guildId,
-                'voice',
-                durationMinutes
-            );
-        } catch (error) {
-            logger.error('Activity streak tracking error:', error);
-            // Don't crash on tracking errors, just log
-        }
-    }
-
-    return durationSeconds;
 }
 
 module.exports = {
@@ -268,7 +207,7 @@ module.exports = {
                     );
                     if (guildResult.missing) {
                         // Guild no longer accessible, cleanup session
-                        await finalizeStaleSession(session, client);
+                        await finalizeVoiceSession(session, client);
                         finalized++;
                         continue;
                     }
@@ -280,7 +219,7 @@ module.exports = {
                     );
                     if (channelResult.missing) {
                         // Channel deleted while bot was offline, finalize session
-                        await finalizeStaleSession(session, client);
+                        await finalizeVoiceSession(session, client);
                         finalized++;
                         continue;
                     }
@@ -289,7 +228,7 @@ module.exports = {
                     const member = channel.members.get(session.userId);
                     if (!member) {
                         // User left while bot was offline, finalize session
-                        await finalizeStaleSession(session, client);
+                        await finalizeVoiceSession(session, client);
                         finalized++;
                     } else {
                         // User is still in channel, session continues
