@@ -120,6 +120,26 @@ describe('UwU Lock message replay', () => {
         expect(message.delete).not.toHaveBeenCalled();
     });
 
+    test('uses updated settings after a guild has already handled messages', async () => {
+        const { setUwuLockState, removeUwuLockState, setUwuRoulette } = require('../src/utils/uwuLockUtil');
+        const { message, webhook } = createMessage();
+        await messageCreate.execute(message, {});
+        expect(webhook.send).toHaveBeenCalledTimes(1);
+
+        setUwuLockState('guild1', 'user1', 'protected');
+        setUwuRoulette('guild1', 100);
+        await messageCreate.execute(message, {});
+        expect(webhook.send).toHaveBeenCalledTimes(1);
+
+        removeUwuLockState('guild1', 'user1', 'protected');
+        await messageCreate.execute(message, {});
+        expect(webhook.send).toHaveBeenCalledTimes(2);
+
+        setUwuRoulette('guild1', 0);
+        await messageCreate.execute(message, {});
+        expect(webhook.send).toHaveBeenCalledTimes(2);
+    });
+
     test('deletes the replay when deleting the original fails', async () => {
         const { message, replay } = createMessage();
         message.delete.mockRejectedValue(new Error('delete failed'));

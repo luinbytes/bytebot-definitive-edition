@@ -5,6 +5,7 @@ const { eq, and } = require('drizzle-orm');
 const logger = require('../utils/logger');
 const { dbLog } = require('../utils/dbLogger');
 const { runGuildLifecycle } = require('../utils/guildLifecycle');
+const { invalidateUwuSettings } = require('../utils/uwuLockUtil');
 const lifecycle = require('../services/lifecycleMessageService');
 
 const LEVEL_TABLES = [
@@ -47,8 +48,10 @@ async function handleGuildDelete(guild) {
         ['join DM deliveries', () => db.delete(joinDmDeliveries).where(eq(joinDmDeliveries.guildId, guild.id))],
         ['automation rules', () => db.delete(automationRules).where(eq(automationRules.guildId, guild.id))],
         ['auto responses', () => db.delete(autoResponses).where(eq(autoResponses.guildId, guild.id))],
-        ['UwU targets', () => db.delete(uwuLockMembers).where(eq(uwuLockMembers.guildId, guild.id))],
-        ['UwU roulette', () => db.delete(uwuRouletteConfigs).where(eq(uwuRouletteConfigs.guildId, guild.id))],
+        ...[['UwU targets', uwuLockMembers], ['UwU roulette', uwuRouletteConfigs]].map(([name, table]) => [name, () => {
+            db.delete(table).where(eq(table.guildId, guild.id)).run();
+            invalidateUwuSettings(guild.id);
+        }]),
         ['reminders', async () => {
             const result = await dbLog.update('reminders',
                 () => db.update(reminders)
