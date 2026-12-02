@@ -141,7 +141,7 @@ async function handleUwuLockMessage(message) {
     if (message.type !== MessageType.Default || message.reference || message.poll) return false;
     if (message.components?.length || message.stickers?.size) return false;
     const { members, percentage } = getGuildSettings(message.guild.id);
-    const state = members.get(message.author.id);
+    let state = members.get(message.author.id);
     if (state === 'protected' || (state !== 'target' && !percentage)) return false;
 
     const attachments = Array.from(message.attachments?.values?.() || []);
@@ -157,7 +157,21 @@ async function handleUwuLockMessage(message) {
     if (!webhookChannel || !message.deletable) return false;
     if (!sourcePermissions?.has(PermissionFlagsBits.ManageMessages)) return false;
     if (!webhookPermissions?.has(PermissionFlagsBits.ManageWebhooks)) return false;
-    if (state !== 'target' && !rouletteSelected(message, percentage)) return false;
+    // Another process may have changed the row since the cache loaded; confirm before replaying.
+    const refreshState = () => {
+        const fresh = getUwuLockState(message.guild.id, message.author.id)?.state;
+        if (fresh) members.set(message.author.id, fresh);
+        else members.delete(message.author.id);
+        return fresh;
+    };
+    if (state === 'target') {
+        state = refreshState();
+        if (state === 'protected') return false;
+    }
+    if (state !== 'target') {
+        if (!percentage || !rouletteSelected(message, percentage)) return false;
+        if (refreshState() === 'protected') return false;
+    }
 
     let replay;
     try {

@@ -140,6 +140,44 @@ describe('UwU Lock message replay', () => {
         expect(webhook.send).toHaveBeenCalledTimes(2);
     });
 
+    test('rechecks a cached target protected directly in the database', async () => {
+        const first = createMessage();
+        await messageCreate.execute(first.message, {});
+        expect(first.webhook.send).toHaveBeenCalledTimes(1);
+
+        database.sqlite.prepare("UPDATE uwu_lock_members SET state = 'protected' WHERE user_id = 'user1'").run();
+        const protectedMember = createMessage();
+        await messageCreate.execute(protectedMember.message, {});
+        expect(protectedMember.webhook.send).not.toHaveBeenCalled();
+        expect(protectedMember.message.delete).not.toHaveBeenCalled();
+    });
+
+    test('rechecks a cached target removed directly from the database', async () => {
+        await messageCreate.execute(createMessage().message, {});
+        database.sqlite.prepare('DELETE FROM uwu_lock_members').run();
+        const removed = createMessage();
+        await messageCreate.execute(removed.message, {});
+        expect(removed.webhook.send).not.toHaveBeenCalled();
+        expect(removed.message.delete).not.toHaveBeenCalled();
+    });
+
+    test('rechecks a roulette-selected member protected by another writer', async () => {
+        const { setUwuRoulette, removeUwuLockState } = require('../src/utils/uwuLockUtil');
+        removeUwuLockState('guild1', 'user1', 'target');
+        setUwuRoulette('guild1', 100);
+        const first = createMessage();
+        await messageCreate.execute(first.message, {});
+        expect(first.webhook.send).toHaveBeenCalledTimes(1);
+
+        database.sqlite.prepare(`
+            INSERT INTO uwu_lock_members (guild_id, user_id, state) VALUES ('guild1', 'user1', 'protected')
+        `).run();
+        const protectedMember = createMessage();
+        await messageCreate.execute(protectedMember.message, {});
+        expect(protectedMember.webhook.send).not.toHaveBeenCalled();
+        expect(protectedMember.message.delete).not.toHaveBeenCalled();
+    });
+
     test('deletes the replay when deleting the original fails', async () => {
         const { message, replay } = createMessage();
         message.delete.mockRejectedValue(new Error('delete failed'));
