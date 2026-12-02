@@ -3,13 +3,13 @@ const embeds = require('../../utils/embeds');
 const logger = require('../../utils/logger');
 const { handleCommandError } = require('../../utils/errorHandlerUtil');
 const { shouldBeEphemeral } = require('../../utils/ephemeralHelper');
-const { sendPaginatedMessage, paginateArray } = require('../../utils/paginationUtil');
+const { sendPaginatedMessage } = require('../../utils/paginationUtil');
 const {
     getRarityEmoji,
     getStreakEmoji,
     createProgressBar,
     getTierBadge,
-    MILESTONES
+    getNextMilestone
 } = require('../../utils/achievementUtils');
 
 module.exports = {
@@ -339,8 +339,8 @@ async function handleLeaderboard(interaction, client) {
 async function handleAchievementLeaderboard(interaction, client, type) {
     try {
         const { db } = require('../../database');
-        const { activityAchievements, achievementDefinitions } = require('../../database/schema');
-        const { eq, sql } = require('drizzle-orm');
+        const { achievementDefinitions } = require('../../database/schema');
+        const { sql } = require('drizzle-orm');
 
         // Note: Already deferred in handleLeaderboard()
 
@@ -506,28 +506,25 @@ async function handleAchievements(interaction, client) {
             logger.debug(`After rarity filter (${rarity}): ${achievements.length} achievements`);
         }
 
-        // Apply earned/role filters
-        if (filter !== 'all') {
+        const getEarnedIds = async () => {
             const { db } = require('../../database');
             const { activityAchievements } = require('../../database/schema');
             const { eq, and } = require('drizzle-orm');
-
-            const userAchievements = await db.select()
+            const earned = await db.select({ id: activityAchievements.achievementId })
                 .from(activityAchievements)
                 .where(and(
                     eq(activityAchievements.userId, interaction.user.id),
                     eq(activityAchievements.guildId, interaction.guild.id)
                 ));
+            return new Set(earned.map(achievement => achievement.id));
+        };
 
-            const earnedIds = new Set(userAchievements.map(a => a.achievementId));
-
-            if (filter === 'earned') {
-                achievements = achievements.filter(a => earnedIds.has(a.id));
-            } else if (filter === 'not_earned') {
-                achievements = achievements.filter(a => !earnedIds.has(a.id));
-            } else if (filter === 'with_roles') {
-                achievements = achievements.filter(a => a.grantRole);
-            }
+        // Apply earned/role filters
+        if (filter === 'with_roles') {
+            achievements = achievements.filter(a => a.grantRole);
+        } else if (filter === 'earned' || filter === 'not_earned') {
+            const earnedIds = await getEarnedIds();
+            achievements = achievements.filter(a => earnedIds.has(a.id) === (filter === 'earned'));
         }
 
         if (achievements.length === 0) {
@@ -551,19 +548,8 @@ async function handleAchievements(interaction, client) {
                 `Showing ${start + 1}-${Math.min(end, achievements.length)} of ${achievements.length}`
             );
 
-            // Check which ones user has earned
-            const { db } = require('../../database');
-            const { activityAchievements } = require('../../database/schema');
-            const { eq, and } = require('drizzle-orm');
-
-            const userAchievements = await db.select()
-                .from(activityAchievements)
-                .where(and(
-                    eq(activityAchievements.userId, interaction.user.id),
-                    eq(activityAchievements.guildId, interaction.guild.id)
-                ));
-
-            const earnedIds = new Set(userAchievements.map(a => a.achievementId));
+            // Read current awards on each page so later awards appear when browsing.
+            const earnedIds = await getEarnedIds();
 
             for (const achievement of pageAchievements) {
                 const rarityEmoji = getRarityEmoji(achievement.rarity);
@@ -644,24 +630,12 @@ async function handleProgress(interaction, client) {
 
         if (!streakData || !totals) {
             embed.setDescription('No activity data yet. Start your journey!');
-            if (chains.length > 0) {
-                const chainLines = chains.map(chain => {
-                    const status = chain.complete
-                        ? '✅ Complete'
-                        : `Next: ${chain.nextStep.emoji} **${chain.nextStep.title}**`;
-                    return `${chain.emoji} **${chain.title}** — ${chain.completedSteps}/${chain.totalSteps}\n${status}`;
-                });
-                embed.addFields({
-                    name: '🏆 Achievement Chains',
-                    value: chainLines.join('\n\n'),
-                    inline: false
-                });
-            }
+            addChainProgress(embed, chains);
             return interaction.editReply({ embeds: [embed] });
         }
 
         // Find next streak milestone
-        const nextStreak = MILESTONES.streak.find(m => m > streakData.currentStreak) || 1000;
+        const nextStreak = getNextMilestone(streakData.currentStreak, 'streak');
         embed.addFields({
             name: '🔥 Next Streak Milestone',
             value: `${createProgressBar(streakData.currentStreak, nextStreak)}\n**${streakData.currentStreak}** / **${nextStreak}** days`,
@@ -669,7 +643,7 @@ async function handleProgress(interaction, client) {
         });
 
         // Find next total days milestone
-        const nextTotal = MILESTONES.totalDays.find(m => m > streakData.totalActiveDays) || 1500;
+        const nextTotal = getNextMilestone(streakData.totalActiveDays, 'totalDays');
         embed.addFields({
             name: '📅 Next Total Days Milestone',
             value: `${createProgressBar(streakData.totalActiveDays, nextTotal)}\n**${streakData.totalActiveDays}** / **${nextTotal}** days`,
@@ -677,7 +651,7 @@ async function handleProgress(interaction, client) {
         });
 
         // Find next message milestone
-        const nextMessage = MILESTONES.messages.find(m => m > totals.totalMessages) || 100000;
+        const nextMessage = getNextMilestone(totals.totalMessages, 'messages');
         embed.addFields({
             name: '💬 Next Message Milestone',
             value: `${createProgressBar(totals.totalMessages, nextMessage)}\n**${totals.totalMessages.toLocaleString()}** / **${nextMessage.toLocaleString()}** messages`,
@@ -686,7 +660,7 @@ async function handleProgress(interaction, client) {
 
         // Find next voice milestone
         const voiceHours = Math.floor(totals.totalVoiceMinutes / 60);
-        const nextVoice = MILESTONES.voiceHours.find(m => m > voiceHours) || 5000;
+        const nextVoice = getNextMilestone(voiceHours, 'voiceHours');
         embed.addFields({
             name: '🎤 Next Voice Milestone',
             value: `${createProgressBar(voiceHours, nextVoice)}\n**${voiceHours.toLocaleString()}** / **${nextVoice.toLocaleString()}** hours`,
@@ -703,19 +677,7 @@ async function handleProgress(interaction, client) {
             inline: false
         });
 
-        if (chains.length > 0) {
-            const chainLines = chains.map(chain => {
-                const status = chain.complete
-                    ? '✅ Complete'
-                    : `Next: ${chain.nextStep.emoji} **${chain.nextStep.title}**`;
-                return `${chain.emoji} **${chain.title}** — ${chain.completedSteps}/${chain.totalSteps}\n${status}`;
-            });
-            embed.addFields({
-                name: '🏆 Achievement Chains',
-                value: chainLines.join('\n\n'),
-                inline: false
-            });
-        }
+        addChainProgress(embed, chains);
 
         embed.setThumbnail(targetUser.displayAvatarURL());
         embed.setFooter({ text: 'Keep up the great work!' });
@@ -724,5 +686,21 @@ async function handleProgress(interaction, client) {
 
     } catch (error) {
         await handleCommandError(error, interaction, 'loading progress data');
+    }
+}
+
+function addChainProgress(embed, chains) {
+    if (chains.length > 0) {
+        const chainLines = chains.map(chain => {
+            const status = chain.complete
+                ? '✅ Complete'
+                : `Next: ${chain.nextStep.emoji} **${chain.nextStep.title}**`;
+            return `${chain.emoji} **${chain.title}** — ${chain.completedSteps}/${chain.totalSteps}\n${status}`;
+        });
+        embed.addFields({
+            name: '🏆 Achievement Chains',
+            value: chainLines.join('\n\n'),
+            inline: false
+        });
     }
 }

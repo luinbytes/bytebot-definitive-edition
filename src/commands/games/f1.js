@@ -1,5 +1,4 @@
 const { SlashCommandBuilder, MessageFlags } = require('discord.js');
-const axios = require('axios');
 const embeds = require('../../utils/embeds');
 const logger = require('../../utils/logger');
 const { handleCommandError } = require('../../utils/errorHandlerUtil');
@@ -14,7 +13,7 @@ const API_TIMEOUT = 10000;
 async function fetchWithRetry(url, retries = 3) {
     for (let i = 0; i < retries; i++) {
         try {
-            const response = await axios.get(url, { timeout: API_TIMEOUT });
+            const response = await require('axios').get(url, { timeout: API_TIMEOUT });
             return response;
         } catch (error) {
             if (error.response?.status === 429 && i < retries - 1) {

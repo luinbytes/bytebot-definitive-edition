@@ -560,7 +560,10 @@ const bytepodActiveSessions = sqliteTable('bytepod_active_sessions', {
     userId: text('user_id').notNull(),
     guildId: text('guild_id').notNull(),
     startTime: integer('start_time').notNull(), // Unix timestamp ms
-});
+}, table => ({
+    userPodIdx: index('bytepod_active_sessions_user_pod_idx').on(table.userId, table.podId),
+    podIdx: index('bytepod_active_sessions_pod_idx').on(table.podId),
+}));
 
 // Voice activity stats (per-user, per-guild aggregate)
 const bytepodVoiceStats = sqliteTable('bytepod_voice_stats', {
@@ -569,7 +572,9 @@ const bytepodVoiceStats = sqliteTable('bytepod_voice_stats', {
     guildId: text('guild_id').notNull(),
     totalSeconds: integer('total_seconds').default(0),
     sessionCount: integer('session_count').default(0),
-});
+}, table => ({
+    userGuildIdx: index('bytepod_voice_stats_user_guild_idx').on(table.userId, table.guildId),
+}));
 
 // Template presets (saved channel configurations)
 const bytepodTemplates = sqliteTable('bytepod_templates', {

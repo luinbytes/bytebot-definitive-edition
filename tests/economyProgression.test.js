@@ -55,6 +55,20 @@ describe('economy games and progression', () => {
             .toMatchObject({ minted: 40250n, destroyed: 100n, circulation: 40150 });
     });
 
+    test('rolls back an invalid choice without consuming a wager, session or payout draw', () => {
+        const player = { guildId: 'guild1', userId: 'user1' };
+        const history = service.history(player);
+        const totals = service.circulation(player);
+        draws.push(1);
+        expect(() => service.playGame({ ...player, game: 'coinflip', bet: 100, choice: 'invalid' }))
+            .toThrow('Choose heads or tails.');
+        expect(service.balance(player).wallet).toBe(20000);
+        expect(service.history(player)).toEqual(history);
+        expect(service.circulation(player)).toEqual(totals);
+        expect(database.sqlite.prepare('SELECT COUNT(*) AS count FROM economy_game_sessions').get().count).toBe(0);
+        expect(draws).toEqual([1]);
+    });
+
     test('covers every public game with bounded bets and one active interactive session', () => {
         const games = [
             ['coinflip', 'heads'], ['dice'], ['gamble'], ['roulette', 'green'],

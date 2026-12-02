@@ -15,11 +15,24 @@ const { PermissionFlagsBits, escapeMarkdown } = require('discord.js');
 const logger = require('../utils/logger');
 const embeds = require('../utils/embeds');
 const { dbLog } = require('../utils/dbLogger');
-const { getOne } = require('../utils/dbUtil');
 const { fetchMember, RoleManager } = require('../utils/discordApiUtil');
-const { ACHIEVEMENT_CHAINS } = require('../data/achievementDefinitions');
+const { ACHIEVEMENT_CHAINS, CORE_ACHIEVEMENTS } = require('../data/achievementDefinitions');
 
 const NO_STREAK_COVERAGE = '';
+
+// Only these catalog rules participate in routine activity checks. Special and seasonal awards have separate triggers.
+const AUTOMATIC_CHECK_TYPES = {
+    streak: 'exact', total: 'threshold', message: 'threshold', voice: 'threshold',
+    command: 'threshold', social: 'threshold', combo: 'combo', meta: 'meta'
+};
+const activityRules = [];
+const metaRules = [];
+for (const { id, category, checkType, criteria } of CORE_ACHIEVEMENTS) {
+    if (AUTOMATIC_CHECK_TYPES[category] !== checkType) continue;
+    const thresholds = JSON.parse(criteria);
+    if (category === 'meta') metaRules.push({ id, threshold: thresholds.achievementCount });
+    else activityRules.push({ id, thresholds: Object.entries(thresholds) });
+}
 
 /**
  * Achievement Manager - Loads and caches achievement definitions from database
@@ -28,8 +41,6 @@ const NO_STREAK_COVERAGE = '';
 class AchievementManager {
     constructor() {
         this.achievements = new Map(); // id -> achievement definition
-        this.categoryMap = new Map(); // category -> [achievement_ids]
-        this.rarityMap = new Map(); // rarity -> [achievement_ids]
         this.lastLoad = null;
         this.cacheExpiry = 3600000; // 1 hour in ms
     }
@@ -89,10 +100,7 @@ class AchievementManager {
 
             // Clear existing cache
             this.achievements.clear();
-            this.categoryMap.clear();
-            this.rarityMap.clear();
 
-            // Populate maps
             for (const achievement of coreAchievements) {
                 // Parse JSON criteria
                 let criteria = {};
@@ -109,18 +117,6 @@ class AchievementManager {
                 };
 
                 this.achievements.set(achievement.id, achData);
-
-                // Add to category map
-                if (!this.categoryMap.has(achievement.category)) {
-                    this.categoryMap.set(achievement.category, []);
-                }
-                this.categoryMap.get(achievement.category).push(achievement.id);
-
-                // Add to rarity map
-                if (!this.rarityMap.has(achievement.rarity)) {
-                    this.rarityMap.set(achievement.rarity, []);
-                }
-                this.rarityMap.get(achievement.rarity).push(achievement.id);
             }
 
             this.lastLoad = now;
@@ -201,46 +197,6 @@ class AchievementManager {
         if (!guildId) return null;
         const custom = await this.getCustomAchievements(guildId);
         return custom.find(achievement => achievement.id === id) || null;
-    }
-
-    /**
-     * Get all achievements
-     * @returns {Array} - All achievement definitions
-     */
-    async getAll() {
-        await this.loadDefinitions();
-        return Array.from(this.achievements.values());
-    }
-
-    /**
-     * Get achievements by category
-     * @param {string} category - Category name
-     * @returns {Array} - Matching achievement definitions
-     */
-    async getByCategory(category) {
-        await this.loadDefinitions();
-        const ids = this.categoryMap.get(category) || [];
-        return ids.map(id => this.achievements.get(id)).filter(Boolean);
-    }
-
-    /**
-     * Get achievements by rarity
-     * @param {string} rarity - Rarity level
-     * @returns {Array} - Matching achievement definitions
-     */
-    async getByRarity(rarity) {
-        await this.loadDefinitions();
-        const ids = this.rarityMap.get(rarity) || [];
-        return ids.map(id => this.achievements.get(id)).filter(Boolean);
-    }
-
-    /**
-     * Get all achievements that grant roles
-     * @returns {Array} - Achievements with grantRole=true
-     */
-    async getAllGrantingRoles() {
-        await this.loadDefinitions();
-        return Array.from(this.achievements.values()).filter(a => a.grantRole);
     }
 
     /**
@@ -335,31 +291,6 @@ class AchievementManager {
         eventEnd.setFullYear(currentYear);
 
         return now >= eventStart && now <= eventEnd;
-    }
-
-    /**
-     * Get all currently active seasonal achievements
-     * @param {Date} checkDate - Date to check (defaults to now)
-     * @returns {Array} - Active seasonal achievement definitions
-     */
-    async getActiveSeasonalAchievements(checkDate = new Date()) {
-        await this.loadDefinitions();
-
-        return Array.from(this.achievements.values()).filter(achievement => {
-            return achievement.seasonal && this.isSeasonalActive(achievement, checkDate);
-        });
-    }
-
-    /**
-     * Get all seasonal achievements (active or not)
-     * @returns {Array} - All seasonal achievement definitions
-     */
-    async getAllSeasonalAchievements() {
-        await this.loadDefinitions();
-
-        return Array.from(this.achievements.values()).filter(achievement => {
-            return achievement.seasonal === true;
-        });
     }
 
     /**
@@ -602,30 +533,9 @@ class ActivityStreakService {
                 return;
             }
 
-            // Get user's cumulative activity totals
-            const totals = await this.getUserTotals(userId, guildId);
-
-            // Array to collect achievements to award
-            const toAward = [];
-
-            // Check all achievement categories
-            await this.checkStreakAchievements(userId, guildId, streakData.currentStreak, toAward);
-            await this.checkTotalDaysAchievements(userId, guildId, streakData.totalActiveDays, toAward);
-            await this.checkCumulativeAchievements(userId, guildId, totals, toAward);
-            await this.checkComboAchievements(userId, guildId, streakData.currentStreak, streakData.totalActiveDays, totals, toAward);
-            await this.checkMetaAchievements(userId, guildId, toAward);
-
-            // Award each eligible achievement, collecting actual awards (skips
-            // dedup/disabled/seasonal-inactive) so they can be DM'd as one batch.
-            const awarded = [];
-            for (const achievementId of toAward) {
-                const def = await this._awardAchievementWithoutNotify(userId, guildId, achievementId);
-                if (def) awarded.push(def);
-            }
-
-            if (awarded.length > 0) {
-                await this.notifyAchievementsBatch(userId, guildId, awarded);
-                logger.success(`Awarded ${awarded.length} achievements to user ${userId} in guild ${guildId}`);
+            const awarded = await this.awardEligibleAchievements(userId, guildId, streakData.currentStreak, streakData.totalActiveDays);
+            if (awarded > 0) {
+                logger.success(`Awarded ${awarded} achievements to user ${userId} in guild ${guildId}`);
             }
 
         } catch (error) {
@@ -931,61 +841,6 @@ class ActivityStreakService {
     }
 
     /**
-     * Get or create today's activity log for a user
-     * Helper method to reduce code duplication
-     * @param {string} userId - User ID
-     * @param {string} guildId - Guild ID
-     * @param {string} today - Today's date string
-     * @returns {Object} - Activity log
-     */
-    async getOrCreateTodayLog(userId, guildId, today) {
-        try {
-            const existingLog = await getOne(
-                activityLogs,
-                () => and(
-                    eq(activityLogs.userId, userId),
-                    eq(activityLogs.guildId, guildId),
-                    eq(activityLogs.activityDate, today)
-                ),
-                { userId, guildId, activityDate: today, operation: 'get-or-create-log' }
-            );
-
-            if (existingLog) {
-                return existingLog;
-            }
-
-            // Create new log
-            const newLog = {
-                userId,
-                guildId,
-                activityDate: today,
-                messageCount: 0,
-                voiceMinutes: 0,
-                commandsRun: 0,
-                reactionsGiven: 0,
-                channelsJoined: 0,
-                bytepodsCreated: 0,
-                uniqueCommandsUsed: '[]',
-                activeHours: '[]',
-                firstActivityTime: Date.now(),
-                lastActivityTime: Date.now(),
-                updatedAt: new Date()
-            };
-
-            await dbLog.insert('activityLogs',
-                () => db.insert(activityLogs).values(newLog),
-                { userId, guildId, activityDate: today }
-            );
-
-            return newLog;
-
-        } catch (error) {
-            logger.error(`Error getting/creating activity log for user ${userId}:`, error);
-            throw error;
-        }
-    }
-
-    /**
      * Update user's streak
      * @param {string} userId - User ID
      * @param {string} guildId - Guild ID
@@ -1147,7 +1002,7 @@ class ActivityStreakService {
 
     /**
      * Check and award achievements across all categories
-     * Orchestrates checking for streak, total, cumulative, special, combo, and meta achievements
+     * Orchestrates checking for streak, total, cumulative, combo, and meta achievements
      * @param {string} userId - User ID
      * @param {string} guildId - Guild ID
      * @param {number} currentStreak - Current streak value
@@ -1155,265 +1010,94 @@ class ActivityStreakService {
      */
     async checkAndAwardAchievements(userId, guildId, currentStreak, totalDays) {
         try {
-            const toAward = [];
-
-            // Get activity totals for cumulative/combo checks
-            const totals = await this.getUserTotals(userId, guildId);
-
-            // 1. Check streak achievements (threshold-based)
-            await this.checkStreakAchievements(userId, guildId, currentStreak, toAward);
-
-            // 2. Check total days achievements (threshold)
-            await this.checkTotalDaysAchievements(userId, guildId, totalDays, toAward);
-
-            // 3. Check cumulative achievements (messages, voice, commands)
-            await this.checkCumulativeAchievements(userId, guildId, totals, toAward);
-
-            // 4. Check combo achievements (multiple criteria)
-            await this.checkComboAchievements(userId, guildId, currentStreak, totalDays, totals, toAward);
-
-            // 5. Check meta achievements (achievement count)
-            await this.checkMetaAchievements(userId, guildId, toAward);
-
-            // Same batched-DM rationale as checkAllAchievements above.
-            const awarded = [];
-            for (const achievementId of toAward) {
-                const def = await this._awardAchievementWithoutNotify(userId, guildId, achievementId);
-                if (def) awarded.push(def);
-            }
-
-            if (awarded.length > 0) {
-                await this.notifyAchievementsBatch(userId, guildId, awarded);
-            }
-
+            await this.awardEligibleAchievements(userId, guildId, currentStreak, totalDays);
         } catch (error) {
             logger.error(`Error checking achievements for user ${userId}:`, error);
         }
     }
 
-    /**
-     * Check streak achievements (threshold - award when reached)
-     * Only awards each achievement once by checking if user has already earned it
-     * @param {string} userId - User ID
-     * @param {string} guildId - Guild ID
-     * @param {number} currentStreak - Current streak value
-     * @param {Array} toAward - Array to push achievement IDs into
-     */
-    async checkStreakAchievements(userId, guildId, currentStreak, toAward) {
-        const streakMilestones = [3, 5, 7, 10, 14, 21, 30, 45, 60, 90, 120, 150, 180, 270, 365, 500, 730, 1000];
+    async awardEligibleAchievements(userId, guildId, streak, totalDays) {
+        const totals = await this.getUserTotals(userId, guildId, false);
+        const activity = {
+            streak,
+            totalDays,
+            messageCount: totals.totalMessages,
+            messages: totals.totalMessages,
+            voiceHours: Math.floor(totals.totalVoiceMinutes / 60),
+            commandCount: totals.totalCommands,
+            commands: totals.totalCommands,
+            bytepodsCreated: totals.totalBytepods
+        };
 
-        for (const milestone of streakMilestones) {
-            // Check if user has reached this milestone
-            if (currentStreak >= milestone) {
-                const achievementId = `streak_${milestone}`;
-
-                // Only add if not already earned (prevents duplicates)
-                if (!await this.hasAchievement(userId, guildId, achievementId)) {
-                    toAward.push(achievementId);
-                }
-            }
-        }
-    }
-
-    /**
-     * Check total days achievements (threshold - award when reached or exceeded)
-     * @param {string} userId - User ID
-     * @param {string} guildId - Guild ID
-     * @param {number} totalDays - Total active days
-     * @param {Array} toAward - Array to push achievement IDs into
-     */
-    async checkTotalDaysAchievements(userId, guildId, totalDays, toAward) {
-        const totalMilestones = [30, 50, 100, 150, 250, 365, 500, 750, 1000, 1500];
-
-        for (const milestone of totalMilestones) {
-            if (totalDays >= milestone) {
-                const achievementId = `total_${milestone}`;
-
-                // Only add if not already earned
-                if (!await this.hasAchievement(userId, guildId, achievementId)) {
-                    toAward.push(achievementId);
-                }
-            }
-        }
-    }
-
-    /**
-     * Check cumulative achievements (messages, voice hours, commands)
-     * @param {string} userId - User ID
-     * @param {string} guildId - Guild ID
-     * @param {Object} totals - User activity totals
-     * @param {Array} toAward - Array to push achievement IDs into
-     */
-    async checkCumulativeAchievements(userId, guildId, totals, toAward) {
-        // Message milestones
-        const messageMilestones = [100, 500, 1000, 5000, 10000, 25000, 50000, 100000];
-        for (const milestone of messageMilestones) {
-            if (totals.totalMessages >= milestone) {
-                const achievementId = `message_${milestone}`;
-                if (!await this.hasAchievement(userId, guildId, achievementId)) {
-                    toAward.push(achievementId);
-                }
-            }
-        }
-
-        // Voice hour milestones
-        const voiceHours = Math.floor(totals.totalVoiceMinutes / 60);
-        const voiceMilestones = [10, 50, 100, 250, 500, 1000, 2500, 5000];
-        for (const milestone of voiceMilestones) {
-            if (voiceHours >= milestone) {
-                const achievementId = `voice_${milestone}hrs`;
-                if (!await this.hasAchievement(userId, guildId, achievementId)) {
-                    toAward.push(achievementId);
-                }
-            }
-        }
-
-        // Command milestones
-        const commandMilestones = [50, 250, 500, 1000, 2500, 5000, 10000];
-        for (const milestone of commandMilestones) {
-            if (totals.totalCommands >= milestone) {
-                const achievementId = `command_${milestone}`;
-                if (!await this.hasAchievement(userId, guildId, achievementId)) {
-                    toAward.push(achievementId);
-                }
-            }
-        }
-
-        // BytePod milestones
-        if (totals.totalBytepods >= 1 && !await this.hasAchievement(userId, guildId, 'social_bytepod_creator')) {
-            toAward.push('social_bytepod_creator');
-        }
-        if (totals.totalBytepods >= 50 && !await this.hasAchievement(userId, guildId, 'social_bytepod_host')) {
-            toAward.push('social_bytepod_host');
-        }
-        if (totals.totalBytepods >= 200 && !await this.hasAchievement(userId, guildId, 'social_bytepod_master')) {
-            toAward.push('social_bytepod_master');
-        }
-    }
-
-    /**
-     * Check combo achievements (multiple criteria must be met)
-     * @param {string} userId - User ID
-     * @param {string} guildId - Guild ID
-     * @param {number} currentStreak - Current streak
-     * @param {number} totalDays - Total active days
-     * @param {Object} totals - User activity totals
-     * @param {Array} toAward - Array to push achievement IDs into
-     */
-    async checkComboAchievements(userId, guildId, currentStreak, totalDays, totals, toAward) {
-        const voiceHours = Math.floor(totals.totalVoiceMinutes / 60);
-
-        // Balanced User: 1k messages + 100 hours voice + 500 commands
-        if (totals.totalMessages >= 1000 && voiceHours >= 100 && totals.totalCommands >= 500) {
-            if (!await this.hasAchievement(userId, guildId, 'combo_balanced_user')) {
-                toAward.push('combo_balanced_user');
-            }
-        }
-
-        // Super Active: 30-day streak + 100 total days
-        if (currentStreak >= 30 && totalDays >= 100) {
-            if (!await this.hasAchievement(userId, guildId, 'combo_super_active')) {
-                toAward.push('combo_super_active');
-            }
-        }
-
-        // Ultimate Member: 10k messages + 500 hours voice + 1k commands
-        if (totals.totalMessages >= 10000 && voiceHours >= 500 && totals.totalCommands >= 1000) {
-            if (!await this.hasAchievement(userId, guildId, 'combo_ultimate_member')) {
-                toAward.push('combo_ultimate_member');
-            }
-        }
-
-        // Triple Threat: 100-day streak + 500 total days + 5k messages
-        if (currentStreak >= 100 && totalDays >= 500 && totals.totalMessages >= 5000) {
-            if (!await this.hasAchievement(userId, guildId, 'combo_triple_threat')) {
-                toAward.push('combo_triple_threat');
-            }
-        }
-
-        // Consistency King: 180-day streak + 365+ total days
-        if (currentStreak >= 180 && totalDays >= 365) {
-            if (!await this.hasAchievement(userId, guildId, 'combo_consistency_king')) {
-                toAward.push('combo_consistency_king');
-            }
-        }
-
-        // Endurance Champion: 1k total days + 50k messages + 1k hours voice
-        if (totalDays >= 1000 && totals.totalMessages >= 50000 && voiceHours >= 1000) {
-            if (!await this.hasAchievement(userId, guildId, 'combo_endurance_champion')) {
-                toAward.push('combo_endurance_champion');
-            }
-        }
-    }
-
-    /**
-     * Check meta achievements (achievement count milestones)
-     * @param {string} userId - User ID
-     * @param {string} guildId - Guild ID
-     * @param {Array} toAward - Array to push achievement IDs into
-     */
-    async checkMetaAchievements(userId, guildId, toAward) {
+        let earnedIds;
+        let earnedCount;
         try {
-            // Get current achievement count
-            const achievements = await dbLog.select('activityAchievements',
-                () => db.select()
+            const earned = await dbLog.select('activityAchievements',
+                () => db.select({ id: activityAchievements.achievementId })
                     .from(activityAchievements)
-                    .where(and(
-                        eq(activityAchievements.userId, userId),
-                        eq(activityAchievements.guildId, guildId)
-                    )),
+                    .where(and(eq(activityAchievements.userId, userId), eq(activityAchievements.guildId, guildId))),
                 { userId, guildId, operation: 'metaCheck' }
             );
-
-            const count = achievements.length + toAward.length; // Include pending awards
-
-            // Meta milestones (threshold-based)
-            if (count >= 10 && !await this.hasAchievement(userId, guildId, 'meta_achievement_hunter')) {
-                toAward.push('meta_achievement_hunter');
-            }
-            if (count >= 25 && !await this.hasAchievement(userId, guildId, 'meta_achievement_master')) {
-                toAward.push('meta_achievement_master');
-            }
-            if (count >= 50 && !await this.hasAchievement(userId, guildId, 'meta_achievement_legend')) {
-                toAward.push('meta_achievement_legend');
-            }
-            if (count >= 75 && !await this.hasAchievement(userId, guildId, 'meta_achievement_god')) {
-                toAward.push('meta_achievement_god');
-            }
-            if (count >= 82 && !await this.hasAchievement(userId, guildId, 'meta_completionist')) {
-                toAward.push('meta_completionist');
-            }
-
+            earnedIds = new Set(earned.map(row => row.id));
+            earnedCount = earned.length;
         } catch (error) {
             logger.error(`Error checking meta achievements for user ${userId}:`, error);
         }
+
+        const toAward = [];
+        for (const { id, thresholds } of activityRules) {
+            if (!thresholds.every(([stat, threshold]) => activity[stat] >= threshold)) continue;
+            if (earnedIds ? !earnedIds.has(id) : !await this.hasAchievement(userId, guildId, id)) {
+                toAward.push(id);
+            }
+        }
+
+        if (earnedIds) {
+            const count = earnedCount + toAward.length;
+            for (const { id, threshold } of metaRules) {
+                if (count >= threshold && !earnedIds.has(id)) toAward.push(id);
+            }
+        }
+
+        const awarded = [];
+        for (const id of toAward) {
+            const definition = await this._awardAchievementWithoutNotify(userId, guildId, id);
+            if (definition) awarded.push(definition);
+        }
+        if (awarded.length) await this.notifyAchievementsBatch(userId, guildId, awarded);
+        return awarded.length;
     }
 
     /**
      * Get aggregated activity totals for a user
      * @param {string} userId - User ID
      * @param {string} guildId - Guild ID
+     * @param {boolean} includeDetails - Include social counts and the unique command breakdown
      * @returns {Object} - Aggregated totals
      */
-    async getUserTotals(userId, guildId) {
+    async getUserTotals(userId, guildId, includeDetails = true) {
         try {
             const totals = await dbLog.select('activityLogs',
                 () => db.select({
                     totalMessages: sql`coalesce(sum(${activityLogs.messageCount}), 0)`,
                     totalVoiceMinutes: sql`coalesce(sum(${activityLogs.voiceMinutes}), 0)`,
                     totalCommands: sql`coalesce(sum(${activityLogs.commandsRun}), 0)`,
-                    totalReactions: sql`coalesce(sum(${activityLogs.reactionsGiven}), 0)`,
-                    totalChannelsJoined: sql`coalesce(sum(${activityLogs.channelsJoined}), 0)`,
+                    ...(includeDetails ? {
+                        totalReactions: sql`coalesce(sum(${activityLogs.reactionsGiven}), 0)`,
+                        totalChannelsJoined: sql`coalesce(sum(${activityLogs.channelsJoined}), 0)`
+                    } : {}),
                     totalBytepods: sql`coalesce(sum(${activityLogs.bytepodsCreated}), 0)`,
-                    uniqueCommands: sql`(
-                        SELECT json_group_array(DISTINCT command.value)
-                        FROM ${activityLogs} AS command_logs,
-                            json_each(CASE WHEN json_valid(command_logs.unique_commands_used)
-                                THEN CASE WHEN json_type(command_logs.unique_commands_used) = 'array'
-                                    THEN command_logs.unique_commands_used ELSE '[]' END
-                                ELSE '[]' END) AS command
-                        WHERE command_logs.user_id = ${userId} AND command_logs.guild_id = ${guildId}
-                    )`
+                    ...(includeDetails ? {
+                        uniqueCommands: sql`(
+                            SELECT json_group_array(DISTINCT command.value)
+                            FROM ${activityLogs} AS command_logs,
+                                json_each(CASE WHEN json_valid(command_logs.unique_commands_used)
+                                    THEN CASE WHEN json_type(command_logs.unique_commands_used) = 'array'
+                                        THEN command_logs.unique_commands_used ELSE '[]' END
+                                    ELSE '[]' END) AS command
+                            WHERE command_logs.user_id = ${userId} AND command_logs.guild_id = ${guildId}
+                        )`
+                    } : {})
                 })
                     .from(activityLogs)
                     .where(and(
@@ -1423,6 +1107,7 @@ class ActivityStreakService {
                     .get(),
                 { userId, guildId }
             );
+            if (!includeDetails) return totals;
             const uniqueCommands = new Set(JSON.parse(totals.uniqueCommands));
             return { ...totals, uniqueCommands, uniqueCommandCount: uniqueCommands.size };
 

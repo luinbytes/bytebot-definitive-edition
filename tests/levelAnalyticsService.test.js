@@ -103,6 +103,31 @@ describe('LevelAnalyticsService', () => {
         `).get().message_count).toBe(1);
     });
 
+    test('cooldown messages reuse warmed statements and skip XP eligibility reads', () => {
+        const message = {
+            id: 'start', content: 'eligible', guild: { id: 'guild1' }, channelId: 'channel1',
+            author: { id: 'user1' }, member: { roles: { cache: new Map([['role1', {}]]) } }
+        };
+        const statements = [];
+        const traced = new (require('better-sqlite3'))(database.sqlite.name, { verbose: sql => statements.push(sql) });
+        service.sqlite = traced;
+        const prepare = jest.spyOn(traced, 'prepare');
+        try {
+            expect(service.recordMessage(message).xpAwarded).toBe(20);
+            statements.length = 0;
+            prepare.mockClear();
+
+            expect(service.recordMessage({ ...message, id: 'cooldown' }).xpAwarded).toBe(0);
+            expect(prepare).not.toHaveBeenCalled();
+            expect(statements.filter(sql => /^\s*SELECT/i.test(sql))).toHaveLength(2);
+            expect(traced.prepare('SELECT xp, message_count FROM member_levels').get()).toEqual({ xp: 20, message_count: 2 });
+        } finally {
+            prepare.mockRestore();
+            service.sqlite = database.sqlite;
+            traced.close();
+        }
+    });
+
     test.each([
         ['channel wins', 4, 3, 1.5, null, 120],
         ['boosts below one retain the default', 0.5, 0.75, 1, null, 20],

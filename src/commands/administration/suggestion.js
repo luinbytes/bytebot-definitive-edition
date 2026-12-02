@@ -5,6 +5,7 @@ const { eq, and, desc } = require('drizzle-orm');
 const embeds = require('../../utils/embeds');
 const { dbLog } = require('../../utils/dbLogger');
 const { fetchChannel, safeMessageFetch } = require('../../utils/discordApiUtil');
+const { STATUS_EMOJIS, updateSuggestionVotes } = require('../../utils/moderation/suggestionVotes');
 
 module.exports = {
     register: false,
@@ -297,11 +298,6 @@ module.exports = {
         // Try to DM the suggester
         try {
             const suggester = await interaction.client.users.fetch(suggestion.userId);
-            const statusEmojis = {
-                approved: '✅',
-                denied: '❌',
-                implemented: '🎉'
-            };
             const statusColors = {
                 approved: 'success',
                 denied: 'error',
@@ -315,7 +311,7 @@ module.exports = {
                 .addFields([
                     { name: 'Suggestion', value: suggestion.content.substring(0, 1000) },
                     { name: 'Reviewed By', value: `${interaction.user.tag}`, inline: true },
-                    { name: 'Status', value: statusEmojis[newStatus] + ' ' + newStatus.charAt(0).toUpperCase() + newStatus.slice(1), inline: true }
+                    { name: 'Status', value: STATUS_EMOJIS[newStatus] + ' ' + newStatus.charAt(0).toUpperCase() + newStatus.slice(1), inline: true }
                 ]);
 
             if (reason) {
@@ -328,12 +324,6 @@ module.exports = {
         }
 
         // Reply to command
-        const statusEmojis = {
-            approved: '✅',
-            denied: '❌',
-            implemented: '🎉'
-        };
-
         await interaction.editReply({
             embeds: [embeds.success(
                 `Suggestion ${newStatus.charAt(0).toUpperCase() + newStatus.slice(1)}`,
@@ -364,13 +354,6 @@ module.exports = {
             });
         }
 
-        const statusEmojis = {
-            pending: '⏳',
-            approved: '✅',
-            denied: '❌',
-            implemented: '🎉'
-        };
-
         const suggester = suggestion.anonymous
             ? '🎭 Anonymous'
             : `<@${suggestion.userId}>`;
@@ -381,7 +364,7 @@ module.exports = {
         )
             .addFields([
                 { name: 'Author', value: suggester, inline: true },
-                { name: 'Status', value: `${statusEmojis[suggestion.status]} ${suggestion.status.charAt(0).toUpperCase() + suggestion.status.slice(1)}`, inline: true },
+                { name: 'Status', value: `${STATUS_EMOJIS[suggestion.status]} ${suggestion.status.charAt(0).toUpperCase() + suggestion.status.slice(1)}`, inline: true },
                 { name: 'Votes', value: `👍 ${suggestion.upvotes} | 👎 ${suggestion.downvotes}`, inline: true },
                 { name: 'Submitted', value: `<t:${Math.floor(suggestion.createdAt.getTime() / 1000)}:R>`, inline: true }
             ]);
@@ -440,19 +423,12 @@ module.exports = {
             });
         }
 
-        const statusEmojis = {
-            pending: '⏳',
-            approved: '✅',
-            denied: '❌',
-            implemented: '🎉'
-        };
-
         const listEmbed = embeds.base(
             status
                 ? `${status.charAt(0).toUpperCase() + status.slice(1)} Suggestions`
                 : 'All Suggestions',
             results.map(s =>
-                `**#${s.id}** ${statusEmojis[s.status]} ${s.content.substring(0, 60)}${s.content.length > 60 ? '...' : ''} (👍 ${s.upvotes} | 👎 ${s.downvotes})`
+                `**#${s.id}** ${STATUS_EMOJIS[s.status]} ${s.content.substring(0, 60)}${s.content.length > 60 ? '...' : ''} (👍 ${s.upvotes} | 👎 ${s.downvotes})`
             ).join('\n\n')
         )
             .setFooter({ text: `Showing ${results.length} of ${results.length} suggestions • Use /suggestion view <id> for details` });
@@ -480,19 +456,12 @@ module.exports = {
         }
 
         const medals = ['🥇', '🥈', '🥉'];
-        const statusEmojis = {
-            pending: '⏳',
-            approved: '✅',
-            denied: '❌',
-            implemented: '🎉'
-        };
-
         const leaderboardEmbed = embeds.base(
             'Top Suggestions',
             results.map((s, i) => {
                 const medal = i < 3 ? medals[i] : `**#${i + 1}**`;
                 const preview = s.content.substring(0, 50) + (s.content.length > 50 ? '...' : '');
-                return `${medal} **ID #${s.id}** ${statusEmojis[s.status]}\n${preview}\n👍 ${s.upvotes} | 👎 ${s.downvotes}`;
+                return `${medal} **ID #${s.id}** ${STATUS_EMOJIS[s.status]}\n${preview}\n👍 ${s.upvotes} | 👎 ${s.downvotes}`;
             }).join('\n\n')
         )
             .setFooter({ text: `Top ${results.length} suggestions by upvotes` });
@@ -530,62 +499,9 @@ module.exports = {
             const message = await safeMessageFetch(channel, suggestion.messageId, { logContext: 'suggestion-update' });
             if (!message) return;
 
-            const statusEmojis = {
-                pending: '⏳',
-                approved: '✅',
-                denied: '❌',
-                implemented: '🎉'
-            };
-
-            const statusNames = {
-                pending: 'Pending',
-                approved: 'Approved',
-                denied: 'Denied',
-                implemented: 'Implemented'
-            };
-
-            // Fetch current reactions to update vote counts
-            const thumbsUp = message.reactions.cache.get('👍');
-            const thumbsDown = message.reactions.cache.get('👎');
-            const upvotes = thumbsUp ? thumbsUp.count - 1 : 0; // -1 for bot's reaction
-            const downvotes = thumbsDown ? thumbsDown.count - 1 : 0;
-
-            // Update vote counts in database
-            await dbLog.update('suggestions',
-                () => db.update(suggestions)
-                    .set({ upvotes, downvotes })
-                    .where(eq(suggestions.id, suggestion.id)),
-                { suggestionId: suggestion.id, upvotes, downvotes }
-            );
-
-            const updatedEmbed = embeds.base(
-                `Suggestion #${suggestion.id}`,
-                suggestion.content
-            )
-                .addFields([
-                    {
-                        name: 'Author',
-                        value: suggestion.anonymous ? '🎭 Anonymous' : `<@${suggestion.userId}>`,
-                        inline: true
-                    },
-                    {
-                        name: 'Status',
-                        value: `${statusEmojis[newStatus]} ${statusNames[newStatus]}`,
-                        inline: true
-                    },
-                    {
-                        name: 'Votes',
-                        value: `👍 ${upvotes} | 👎 ${downvotes}`,
-                        inline: true
-                    }
-                ]);
-
-            if (reason) {
-                updatedEmbed.addFields({ name: 'Review Note', value: reason });
-            }
-
-            updatedEmbed.setFooter({ text: `ID: ${suggestion.id} • ${statusNames[newStatus]}` });
-
+            const updatedEmbed = await updateSuggestionVotes(message, {
+                ...suggestion, status: newStatus, reviewedBy: null, reviewReason: reason
+            });
             await message.edit({ embeds: [updatedEmbed] });
         } catch (error) {
             // Message might be deleted, that's okay

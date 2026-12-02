@@ -113,6 +113,19 @@ describe('music playback', () => {
         expect(() => library.resolve('x'.repeat(201))).toThrow('200');
     });
 
+    test('prefers exact IDs and preserves manifest order for case-insensitive and substring matches', () => {
+        const { MusicLibrary } = require('../src/services/musicService');
+        const manifestPath = path.join(libraryRoot, 'music.json');
+        const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+        manifest.tracks.push({ ...manifest.tracks[0], id: 'One', url: null });
+        fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+        const library = new MusicLibrary(libraryRoot);
+
+        expect(library.resolve('One').tracks[0].id).toBe('One');
+        expect(library.resolve('ONE').tracks[0].id).toBe('one');
+        expect(library.resolve('first').tracks[0].id).toBe('one');
+    });
+
     test('rejects library files that escape the configured root', () => {
         const { MusicLibrary } = require('../src/services/musicService');
         const outside = `${libraryRoot}-outside.mp3`;

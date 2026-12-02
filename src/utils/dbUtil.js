@@ -272,71 +272,10 @@ async function getPaginatedResults(table, whereClause = null, orderBy, limit, of
     }
 }
 
-/**
- * Get a single record by where clause
- *
- * @param {Object} table - Drizzle table reference
- * @param {Function} whereClause - Function that returns where condition
- * @param {Object} metadata - Optional metadata for dbLog
- * @returns {Promise<Object|null>} Record or null if not found
- */
-async function getOne(table, whereClause, metadata = {}) {
-    try {
-        return await dbLog.select(getTableName(table),
-            () => db.select()
-                .from(table)
-                .where(whereClause())
-                .get(),
-            { ...metadata, operation: 'get-one' }
-        );
-    } catch (error) {
-        logger.error(`Failed to get record from ${getTableName(table)}:`, error);
-        return null;
-    }
-}
-
-/**
- * Get multiple records by where clause
- *
- * @param {Object} table - Drizzle table reference
- * @param {Function} whereClause - Function that returns where condition (optional)
- * @param {Function} orderBy - Function that returns order by clause (optional)
- * @param {number} limit - Optional limit (optional)
- * @param {Object} metadata - Optional metadata for dbLog
- * @returns {Promise<Array>} Array of records
- */
-async function getMany(table, whereClause = null, orderBy = null, limit = null, metadata = {}) {
-    try {
-        let query = db.select().from(table);
-
-        if (whereClause) {
-            query = query.where(whereClause());
-        }
-
-        if (orderBy) {
-            query = query.orderBy(orderBy());
-        }
-
-        if (limit) {
-            query = query.limit(limit);
-        }
-
-        return await dbLog.select(getTableName(table),
-            () => query.all(),
-            { ...metadata, operation: 'get-many' }
-        );
-    } catch (error) {
-        logger.error(`Failed to get records from ${getTableName(table)}:`, error);
-        return [];
-    }
-}
-
 module.exports = {
     upsert,
     insertIfNotExists,
     deleteIfOwner,
     getCount,
-    getPaginatedResults,
-    getOne,
-    getMany
+    getPaginatedResults
 };

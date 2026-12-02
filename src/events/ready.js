@@ -1,10 +1,15 @@
-const { Events, ActivityType } = require('discord.js');
+const { Events, ActivityType, PermissionFlagsBits } = require('discord.js');
 const logger = require('../utils/logger');
-const { db } = require('../database');
-const { bytepodActiveSessions, bytepodVoiceStats, bytepods } = require('../database/schema');
+const { db, sqlite } = require('../database');
+const { bytepodActiveSessions, bytepods } = require('../database/schema');
 const { eq, and, isNull } = require('drizzle-orm');
 const { dbLog } = require('../utils/dbLogger');
-const { scheduleOwnershipTransfer } = require('./voiceStateUpdate');
+const { resumeOwnershipTransfer } = require('./voiceStateUpdate');
+const { finalizeVoiceSession } = require('../utils/voice/voiceSessionFinalize');
+const {
+    reclaimReservationsSinceBoot, endReclaimRecovery, scheduleOwnerReconcile, withPodLock
+} = require('../utils/voice/bytepodOwnershipState');
+const { OWNER_PERMISSIONS, ensureOwnerPermissions } = require('../utils/voice/bytepodPermissions');
 const { reconcileForcedNicknamesWithRetry } = require('../services/roleModerationService');
 const { recoverPendingIncidents } = require('../services/antinukeService');
 const { recoverLockdowns, recoverPendingIncidents: recoverPendingAntiraidIncidents } = require('../services/antiraidService');
@@ -61,69 +66,6 @@ async function reconcileAutomod(client) {
     }
 }
 
-// Helper to finalize a stale voice session
-async function finalizeStaleSession(session, client) {
-    const durationSeconds = Math.floor((Date.now() - session.startTime) / 1000);
-
-    // Delete active session
-    await dbLog.delete('bytepodActiveSessions',
-        () => db.delete(bytepodActiveSessions)
-            .where(eq(bytepodActiveSessions.id, session.id)),
-        { sessionId: session.id, userId: session.userId, guildId: session.guildId }
-    );
-
-    // Upsert aggregate stats
-    const existing = await dbLog.select('bytepodVoiceStats',
-        () => db.select().from(bytepodVoiceStats)
-            .where(and(
-                eq(bytepodVoiceStats.userId, session.userId),
-                eq(bytepodVoiceStats.guildId, session.guildId)
-            )).get(),
-        { userId: session.userId, guildId: session.guildId }
-    );
-
-    if (existing) {
-        await dbLog.update('bytepodVoiceStats',
-            () => db.update(bytepodVoiceStats)
-                .set({
-                    totalSeconds: existing.totalSeconds + durationSeconds,
-                    sessionCount: existing.sessionCount + 1
-                })
-                .where(eq(bytepodVoiceStats.id, existing.id)),
-            { userId: session.userId, guildId: session.guildId, durationSeconds }
-        );
-    } else {
-        await dbLog.insert('bytepodVoiceStats',
-            () => db.insert(bytepodVoiceStats).values({
-                userId: session.userId,
-                guildId: session.guildId,
-                totalSeconds: durationSeconds,
-                sessionCount: 1
-            }),
-            { userId: session.userId, guildId: session.guildId, durationSeconds }
-        );
-    }
-
-    // Track activity streak (convert seconds to minutes)
-    const durationMinutes = Math.floor(durationSeconds / 60);
-    if (durationMinutes > 0 && client?.activityStreakService && !client.levelAnalyticsService) {
-        try {
-            await client.activityStreakService.recordActivity(
-                session.userId,
-                session.guildId,
-                'voice',
-                durationMinutes
-            );
-        } catch (error) {
-            const logger = require('../utils/logger');
-            logger.error('Activity streak tracking error:', error);
-            // Don't crash on tracking errors, just log
-        }
-    }
-
-    return durationSeconds;
-}
-
 module.exports = {
     name: Events.ClientReady,
     once: true,
@@ -154,7 +96,6 @@ module.exports = {
 
         try {
             const { VoiceMasterService } = require('../services/voiceMasterService');
-            const { sqlite } = require('../database');
             const service = client.voiceMasterService = new VoiceMasterService({ client, sqlite });
             const recovery = await service.reconcile();
             if (state.closed) return;
@@ -206,7 +147,6 @@ module.exports = {
 
         try {
             const LevelAnalyticsService = require('../services/levelAnalyticsService');
-            const { sqlite } = require('../database');
             client.levelAnalyticsService = new LevelAnalyticsService({
                 sqlite, client, imageQueue: client.imageProcessingQueue
             });
@@ -241,7 +181,6 @@ module.exports = {
 
         try {
             const EventLoggingService = require('../services/eventLoggingService');
-            const { sqlite } = require('../database');
             client.eventLoggingService = new EventLoggingService({ sqlite, client });
             await client.eventLoggingService.processOutbox();
             scheduleReadyTask(client, () => client.eventLoggingService.processOutbox()
@@ -268,7 +207,7 @@ module.exports = {
                     );
                     if (guildResult.missing) {
                         // Guild no longer accessible, cleanup session
-                        await finalizeStaleSession(session, client);
+                        await finalizeVoiceSession(session, client);
                         finalized++;
                         continue;
                     }
@@ -280,7 +219,7 @@ module.exports = {
                     );
                     if (channelResult.missing) {
                         // Channel deleted while bot was offline, finalize session
-                        await finalizeStaleSession(session, client);
+                        await finalizeVoiceSession(session, client);
                         finalized++;
                         continue;
                     }
@@ -289,7 +228,7 @@ module.exports = {
                     const member = channel.members.get(session.userId);
                     if (!member) {
                         // User left while bot was offline, finalize session
-                        await finalizeStaleSession(session, client);
+                        await finalizeVoiceSession(session, client);
                         finalized++;
                     } else {
                         // User is still in channel, session continues
@@ -361,9 +300,49 @@ module.exports = {
                     } else {
                         // Pod has members, keep it
                         active++;
-                        if (pod.ownerLeftAt) {
-                            const remainingDelay = pod.ownerLeftAt + (5 * 60 * 1000) - Date.now();
-                            scheduleOwnershipTransfer(guild, pod.channelId, remainingDelay);
+                        // A reservation survives a restart even if its prompt never reached Discord.
+                        // Release it unless a reclaim prompt from this bot is still in the channel.
+                        if (pod.reclaimRequestPending) {
+                            try {
+                                const prefix = new RegExp(`^bytepod_reclaim_(request|accept|deny)_${pod.channelId}_`);
+                                const recent = await channel.messages.fetch({ limit: 100 });
+                                const delivered = recent.some(m => m.author?.id === client.user.id
+                                    && m.components?.some(row => row.components?.some(c => prefix.test(c.customId ?? ''))));
+                                // A short page we were allowed to read proves absence; a full or unreadable one does not.
+                                const absent = !delivered && recent.size < 100 && channel.permissionsFor(client.user)
+                                    ?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory]);
+                                // Reservations made by this process may still have their prompt in flight.
+                                if (absent && !reclaimReservationsSinceBoot.has(pod.channelId)) {
+                                    await dbLog.update('bytepods',
+                                        () => db.update(bytepods).set({ reclaimRequestPending: false }).where(and(
+                                            eq(bytepods.channelId, pod.channelId),
+                                            eq(bytepods.reclaimRequestPending, true),
+                                            eq(bytepods.ownerId, pod.ownerId),
+                                            pod.originalOwnerId == null ? isNull(bytepods.originalOwnerId) : eq(bytepods.originalOwnerId, pod.originalOwnerId)
+                                        )),
+                                        { podId: pod.channelId, guildId: pod.guildId, operation: 'staleReclaimReservation' }
+                                    );
+                                }
+                            } catch (e) {
+                                logger.warn(`Could not verify reclaim prompt for pod ${pod.channelId}: ${e.message}`);
+                            }
+                        }
+                        // Under the pod lock and from a fresh row: a reclaim or voice event may have changed
+                        // ownership or the departure while this loop awaited Discord.
+                        try {
+                            await withPodLock(pod.channelId, async () => {
+                                await resumeOwnershipTransfer(guild, channel);
+                                const current = db.select().from(bytepods).where(eq(bytepods.channelId, pod.channelId)).get();
+                                if (!current) return;
+                                // The DB owner must hold the owner grant; a crash or given-up reconcile may have left it missing.
+                                const grant = channel.permissionOverwrites.cache.get(current.ownerId);
+                                if (!Object.keys(OWNER_PERMISSIONS).every(key => grant?.allow.has(PermissionFlagsBits[key]))) {
+                                    await ensureOwnerPermissions(channel, current.ownerId);
+                                }
+                            });
+                        } catch (e) {
+                            logger.warn(`Could not reconcile BytePod owner permissions for ${pod.channelId}: ${e.message}`);
+                            scheduleOwnerReconcile(channel);
                         }
                     }
                 } catch (e) {
@@ -376,6 +355,8 @@ module.exports = {
             }
         } catch (e) {
             logger.error(`Failed to validate BytePod channels on startup: ${e}`);
+        } finally {
+            endReclaimRecovery();
         }
 
         // --- Initialize Birthday Service ---
@@ -435,7 +416,6 @@ module.exports = {
 
         try {
             const { EconomyService } = require('../services/economyService');
-            const { sqlite } = require('../database');
             client.economyService = new EconomyService({ client, sqlite });
             const recovery = await client.economyService.reconcile();
             if (recovery.reconciled || recovery.pending || recovery.refundedGames) {
@@ -449,7 +429,6 @@ module.exports = {
         if (process.env.MUSIC_LIBRARY_PATH) {
             try {
                 const { MusicLibrary, MusicService } = require('../services/musicService');
-                const { db } = require('../database');
                 MusicService.checkRuntime();
                 client.musicService = new MusicService({
                     library: new MusicLibrary(process.env.MUSIC_LIBRARY_PATH), db
@@ -465,7 +444,6 @@ module.exports = {
 
         try {
             const { FunService } = require('../services/funService');
-            const { sqlite } = require('../database');
             client.funService = new FunService({ sqlite });
             logger.success('Fun service initialized');
         } catch (e) {
@@ -473,7 +451,6 @@ module.exports = {
         }
 
         try {
-            const { sqlite } = require('../database');
             const { LastfmService } = require('../services/lastfmService');
             const { LastfmOAuthServer } = require('../services/lastfmOAuthServer');
             client.lastfmService = new LastfmService({ sqlite, queue: client.imageProcessingQueue });

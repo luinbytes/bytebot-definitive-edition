@@ -15,7 +15,6 @@ jest.mock('drizzle-orm', () => ({
     and: () => ({}),
     desc: () => ({})
 }));
-jest.mock('../src/utils/dbUtil', () => ({ getOne: jest.fn() }));
 jest.mock('../src/utils/dbLogger', () => ({
     dbLog: {
         select: jest.fn(async () => null),
@@ -226,20 +225,11 @@ describe('Achievement DM batching', () => {
     });
 
     test('opted-out automatic checks create no durable award or notification', async () => {
-        const def = fakeAchievement('automatic');
-        const { service, sendMock } = buildService({ achievements: { automatic: def } });
+        const def = fakeAchievement('streak_3');
+        const { service, sendMock } = buildService({ achievements: { streak_3: def } });
         service.isUserOptedOut = jest.fn().mockResolvedValue(true);
-        dbLog.select.mockResolvedValue({ currentStreak: 1, totalActiveDays: 1 });
+        dbLog.select.mockResolvedValueOnce({ currentStreak: 3, totalActiveDays: 3 }).mockResolvedValue([]);
         service.getUserTotals = jest.fn().mockResolvedValue({});
-        for (const check of [
-            'checkStreakAchievements',
-            'checkTotalDaysAchievements',
-            'checkCumulativeAchievements',
-            'checkComboAchievements',
-            'checkMetaAchievements'
-        ]) {
-            service[check] = jest.fn(async (_userId, _guildId, ...args) => args.at(-1).push('automatic'));
-        }
 
         await service.checkAllAchievements('u1', 'g1');
 

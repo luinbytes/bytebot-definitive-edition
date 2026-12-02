@@ -1,4 +1,3 @@
-const axios = require('axios');
 const logger = require('./logger');
 
 const BASE_URL = 'https://api.thunderinsights.dk/v1';
@@ -15,7 +14,7 @@ class WTService {
      */
     async searchPlayer(nickname) {
         try {
-            const response = await axios.get(`${BASE_URL}/users/direct/search/`, {
+            const response = await require('axios').get(`${BASE_URL}/users/direct/search/`, {
                 params: { nick: nickname, limit: 2 },
                 timeout: API_TIMEOUT
             });
@@ -39,7 +38,7 @@ class WTService {
      */
     async getPlayerStats(userid) {
         try {
-            const response = await axios.get(`${BASE_URL}/users/direct/${userid}`, {
+            const response = await require('axios').get(`${BASE_URL}/users/direct/${userid}`, {
                 timeout: API_TIMEOUT
             });
             const data = response.data;

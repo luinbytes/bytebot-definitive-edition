@@ -11,7 +11,6 @@ const {
     setUwuRoulette,
     uwuifyText
 } = require('../../utils/uwuLockUtil');
-const axios = require('axios');
 const {
     ROLEPLAY_ACTIONS,
     POLICY_EXCLUDED_ROLEPLAY,
@@ -275,10 +274,9 @@ module.exports = {
         const query = String(focused.value || '').toLowerCase();
         const service = interaction.client.funService;
         const toggling = interaction.options.getSubcommand(false) === 'toggle';
-        const choices = ROLEPLAY_ACTIONS
-            .filter(action => action.includes(query)
-                && (toggling || !interaction.guildId || service?.isRoleplayEnabled(interaction.guildId, action)))
-            .slice(0, 25)
+        const actions = toggling || !interaction.guildId ? ROLEPLAY_ACTIONS
+            : (service?.listRoleplay(interaction.guildId) || []).filter(row => row.enabled).map(row => row.action);
+        const choices = actions.filter(action => action.includes(query)).slice(0, 25)
             .map(action => ({ name: action, value: action }));
         return interaction.respond(choices);
     }
@@ -300,27 +298,21 @@ async function handleSnipe(interaction, subcommand) {
         const mode = interaction.options.getString('mode');
         if (mode === 'status') {
             const enabled = service.getSnipeProtection(interaction.user.id);
-            return interaction.reply({
-                embeds: [embeds.brand('Snipe Protection', `Protection is **${enabled ? 'enabled' : 'disabled'}**.`)],
-                flags: [MessageFlags.Ephemeral]
-            });
+            return replyPrivately(interaction, embeds.brand('Snipe Protection', `Protection is **${enabled ? 'enabled' : 'disabled'}**.`));
         }
         const enabled = mode === 'on';
         service.setSnipeProtection(interaction.user.id, enabled);
-        return interaction.reply({
-            embeds: [embeds.success('Snipe Protection', enabled
-                ? 'Your messages and reactions will not appear in snipe commands.'
-                : 'Your future messages and reactions can appear in snipe commands.')],
-            flags: [MessageFlags.Ephemeral]
-        });
+        return replyPrivately(interaction, embeds.success('Snipe Protection', enabled
+            ? 'Your messages and reactions will not appear in snipe commands.'
+            : 'Your future messages and reactions can appear in snipe commands.'));
     }
     if (subcommand === 'clear') {
         const permission = await checkUserPermissions(interaction, {
             data: { name: 'fun' }, permissions: [PermissionFlagsBits.ManageMessages]
         });
-        if (!permission.allowed) return interaction.reply({ embeds: [permission.error], flags: [MessageFlags.Ephemeral] });
+        if (!permission.allowed) return replyPrivately(interaction, permission.error);
         service.clearSnipes(interaction.channelId);
-        return interaction.reply({ embeds: [embeds.success('Snipes Cleared', 'Cleared snipes for this channel.')], flags: [MessageFlags.Ephemeral] });
+        return replyPrivately(interaction, embeds.success('Snipes Cleared', 'Cleared snipes for this channel.'));
     }
 
     const kind = { deleted: 'deleted', edited: 'edited', reaction: 'reaction' }[subcommand];
@@ -328,12 +320,9 @@ async function handleSnipe(interaction, subcommand) {
     const total = service.getSnipeCount(interaction.channelId, kind);
     const entry = service.getSnipe(interaction.channelId, kind, index);
     if (!entry) {
-        return interaction.reply({
-            embeds: [embeds.error('Nothing to Snipe', total
-                ? `Index must be between 1 and ${total}.`
-                : `No ${kind === 'reaction' ? 'removed reactions' : `${kind} messages`} found in this channel.`)],
-            flags: [MessageFlags.Ephemeral]
-        });
+        return replyPrivately(interaction, embeds.error('Nothing to Snipe', total
+            ? `Index must be between 1 and ${total}.`
+            : `No ${kind === 'reaction' ? 'removed reactions' : `${kind} messages`} found in this channel.`));
     }
     const labels = { deleted: 'Deleted', edited: 'Edited', reaction: 'Unreacted' };
     const suffix = kind === 'reaction' ? 'reactions' : kind === 'edited' ? 'edits' : 'messages';
@@ -366,25 +355,22 @@ async function handleRoleplay(interaction, subcommand) {
         const permission = await checkUserPermissions(interaction, {
             data: { name: 'fun' }, permissions: [PermissionFlagsBits.ManageGuild]
         });
-        if (!permission.allowed) return interaction.reply({ embeds: [permission.error], flags: [MessageFlags.Ephemeral] });
+        if (!permission.allowed) return replyPrivately(interaction, permission.error);
         if (!ROLEPLAY_ACTIONS.includes(action)) {
-            return interaction.reply({ embeds: [embeds.error('Invalid Action', 'Choose a supported roleplay action.')], flags: [MessageFlags.Ephemeral] });
+            return replyPrivately(interaction, embeds.error('Invalid Action', 'Choose a supported roleplay action.'));
         }
         const enabled = service.toggleRoleplay(interaction.guildId, action, interaction.user.id);
-        return interaction.reply({
-            embeds: [embeds.success('Roleplay Updated', `**${action}** is now **${enabled ? 'enabled' : 'disabled'}**.`)],
-            flags: [MessageFlags.Ephemeral]
-        });
+        return replyPrivately(interaction, embeds.success('Roleplay Updated', `**${action}** is now **${enabled ? 'enabled' : 'disabled'}**.`));
     }
     const target = interaction.options.getUser('member');
     if (!ROLEPLAY_ACTIONS.includes(action) || !service.isRoleplayEnabled(interaction.guildId, action)) {
-        return interaction.reply({ embeds: [embeds.error('Action Unavailable', `**${action || 'That action'}** is unavailable in this server.`)], flags: [MessageFlags.Ephemeral] });
+        return replyPrivately(interaction, embeds.error('Action Unavailable', `**${action || 'That action'}** is unavailable in this server.`));
     }
     if (target.bot || target.id === interaction.user.id) {
-        return interaction.reply({ embeds: [embeds.error('Invalid Target', target.bot ? 'Bots cannot be targeted.' : 'You cannot target yourself.')], flags: [MessageFlags.Ephemeral] });
+        return replyPrivately(interaction, embeds.error('Invalid Target', target.bot ? 'Bots cannot be targeted.' : 'You cannot target yourself.'));
     }
     if (!service.consumeRoleplayQuota(interaction.guildId)) {
-        return interaction.reply({ embeds: [embeds.error('Roleplay Rate Limited', 'This server is sending roleplay actions too quickly. Try again in a few seconds.')], flags: [MessageFlags.Ephemeral] });
+        return replyPrivately(interaction, embeds.error('Roleplay Rate Limited', 'This server is sending roleplay actions too quickly. Try again in a few seconds.'));
     }
     await interaction.deferReply();
     try {
@@ -431,12 +417,12 @@ async function handleGame(interaction, subcommand) {
                 const permission = await checkUserPermissions(interaction, {
                     data: { name: 'fun' }, permissions: [PermissionFlagsBits.ManageMessages]
                 });
-                if (!permission.allowed) return interaction.reply({ embeds: [permission.error], flags: [MessageFlags.Ephemeral] });
+                if (!permission.allowed) return replyPrivately(interaction, permission.error);
             }
             return await service.endGame(interaction);
         }
     } catch (error) {
-        return interaction.reply({ embeds: [embeds.error('Game Unavailable', error.message)], flags: [MessageFlags.Ephemeral] });
+        return replyPrivately(interaction, embeds.error('Game Unavailable', error.message));
     }
 }
 
@@ -465,7 +451,7 @@ async function handleBlunt(interaction, subcommand) {
         const target = interaction.options.getUser('member') || interaction.user;
         return interaction.reply({ embeds: [embeds.brand('Blunt Taps', `${target.id === interaction.user.id ? 'You have' : `**${target.globalName || target.username}** has`} **${service.bluntTaps(target.id)}** taps.`)] });
     } catch (error) {
-        return interaction.reply({ embeds: [embeds.error('Blunt Unavailable', error.message)], flags: [MessageFlags.Ephemeral] });
+        return replyPrivately(interaction, embeds.error('Blunt Unavailable', error.message));
     }
 }
 
@@ -487,7 +473,7 @@ async function handleVape(interaction, subcommand) {
         }
         return interaction.reply({ embeds: [embeds.brand('Vape Hits', `The fictional server vape has **${service.vapeHits(interaction.guildId)}** hits.`)] });
     } catch (error) {
-        return interaction.reply({ embeds: [embeds.error('Vape Unavailable', error.message)], flags: [MessageFlags.Ephemeral] });
+        return replyPrivately(interaction, embeds.error('Vape Unavailable', error.message));
     }
 }
 
@@ -510,23 +496,21 @@ async function handleRandomHex(interaction) {
     return interaction.reply({ embeds: [embeds.brand(`Random Color: ${hex}`, `**HEX:** \`${hex}\`\n**RGB:** \`rgb(${r}, ${g}, ${b})\`\n**Websafe:** \`${websafe}\``).setColor(value)] });
 }
 
+function replyPrivately(interaction, embed) {
+    return interaction.reply({ embeds: [embed], flags: [MessageFlags.Ephemeral] });
+}
+
 function serverOnly(interaction) {
-    return interaction.reply({ embeds: [embeds.error('Server Only', 'This command can only be used in a server.')], flags: [MessageFlags.Ephemeral] });
+    return replyPrivately(interaction, embeds.error('Server Only', 'This command can only be used in a server.'));
 }
 
 async function handleUwuLock(interaction, subcommand) {
     if (!interaction.guild) {
-        return interaction.reply({
-            embeds: [embeds.error('Server Only', 'UwU Lock can only be managed in a server.')],
-            flags: [MessageFlags.Ephemeral]
-        });
+        return replyPrivately(interaction, embeds.error('Server Only', 'UwU Lock can only be managed in a server.'));
     }
 
     if (!interaction.member.permissions.has(PermissionFlagsBits.ManageGuild)) {
-        return interaction.reply({
-            embeds: [embeds.error('Insufficient Permissions', 'You need Manage Server to manage UwU Lock.')],
-            flags: [MessageFlags.Ephemeral]
-        });
+        return replyPrivately(interaction, embeds.error('Insufficient Permissions', 'You need Manage Server to manage UwU Lock.'));
     }
 
     const permission = await checkUserPermissions(interaction, {
@@ -534,16 +518,13 @@ async function handleUwuLock(interaction, subcommand) {
         permissions: [PermissionFlagsBits.ManageGuild]
     });
     if (!permission.allowed) {
-        return interaction.reply({ embeds: [permission.error], flags: [MessageFlags.Ephemeral] });
+        return replyPrivately(interaction, permission.error);
     }
 
     if (subcommand === 'roulette') {
         const percentage = interaction.options.getInteger('percentage', true);
         setUwuRoulette(interaction.guild.id, percentage);
-        return interaction.reply({
-            embeds: [embeds.success('UwU Roulette', percentage ? `Random UwU Lock set to ${percentage}%.` : 'Random UwU Lock disabled.')],
-            flags: [MessageFlags.Ephemeral]
-        });
+        return replyPrivately(interaction, embeds.success('UwU Roulette', percentage ? `Random UwU Lock set to ${percentage}%.` : 'Random UwU Lock disabled.'));
     }
 
     const target = interaction.options.getUser('member');
@@ -554,32 +535,20 @@ async function handleUwuLock(interaction, subcommand) {
 
     if (subcommand === 'add') {
         if (target.bot || target.id === interaction.guild.ownerId || target.id === interaction.client.user.id) {
-            return interaction.reply({
-                embeds: [embeds.error('Invalid Target', 'Owners, ByteBot, and bots cannot be targeted.')],
-                flags: [MessageFlags.Ephemeral]
-            });
+            return replyPrivately(interaction, embeds.error('Invalid Target', 'Owners, ByteBot, and bots cannot be targeted.'));
         }
 
         if (getUwuLockState(interaction.guild.id, target.id)?.state === 'protected') {
-            return interaction.reply({
-                embeds: [embeds.error('Member Protected', 'Remove UwU protection before targeting this member.')],
-                flags: [MessageFlags.Ephemeral]
-            });
+            return replyPrivately(interaction, embeds.error('Member Protected', 'Remove UwU protection before targeting this member.'));
         }
 
         setUwuLockState(interaction.guild.id, target.id, 'target');
-        return interaction.reply({
-            embeds: [embeds.success('UwU Lock Added', `<@${target.id}> is now targeted by UwU Lock.`)],
-            flags: [MessageFlags.Ephemeral]
-        });
+        return replyPrivately(interaction, embeds.success('UwU Lock Added', `<@${target.id}> is now targeted by UwU Lock.`));
     }
 
     if (subcommand === 'remove') {
         removeUwuLockState(interaction.guild.id, target.id, 'target');
-        return interaction.reply({
-            embeds: [embeds.success('UwU Lock Removed', `<@${target.id}> is no longer targeted.`)],
-            flags: [MessageFlags.Ephemeral]
-        });
+        return replyPrivately(interaction, embeds.success('UwU Lock Removed', `<@${target.id}> is no longer targeted.`));
     }
 
     const protectAction = interaction.options.getString('action');
@@ -589,32 +558,20 @@ async function handleUwuLock(interaction, subcommand) {
 
     if (subcommand === 'protect' && protectAction === 'add') {
         if (!target) {
-            return interaction.reply({
-                embeds: [embeds.error('Member Required', 'Choose a member to protect.')],
-                flags: [MessageFlags.Ephemeral]
-            });
+            return replyPrivately(interaction, embeds.error('Member Required', 'Choose a member to protect.'));
         }
 
         setUwuLockState(interaction.guild.id, target.id, 'protected');
-        return interaction.reply({
-            embeds: [embeds.success('UwU Protection Added', `<@${target.id}> is protected from UwU Lock.`)],
-            flags: [MessageFlags.Ephemeral]
-        });
+        return replyPrivately(interaction, embeds.success('UwU Protection Added', `<@${target.id}> is protected from UwU Lock.`));
     }
 
     if (subcommand === 'protect' && protectAction === 'remove') {
         if (!target) {
-            return interaction.reply({
-                embeds: [embeds.error('Member Required', 'Choose a member to unprotect.')],
-                flags: [MessageFlags.Ephemeral]
-            });
+            return replyPrivately(interaction, embeds.error('Member Required', 'Choose a member to unprotect.'));
         }
 
         removeUwuLockState(interaction.guild.id, target.id, 'protected');
-        return interaction.reply({
-            embeds: [embeds.success('UwU Protection Removed', `<@${target.id}> can now be targeted.`)],
-            flags: [MessageFlags.Ephemeral]
-        });
+        return replyPrivately(interaction, embeds.success('UwU Protection Removed', `<@${target.id}> can now be targeted.`));
     }
 }
 
@@ -624,18 +581,18 @@ function replyUwuList(interaction, state) {
     const title = protectedList ? 'UwU-Protected Members' : 'UwU Lock Targets';
     const empty = protectedList ? 'No members are protected.' : 'No members are targeted.';
     const lines = [];
+    let length = 0;
     for (const member of members) {
         const line = `<@${member.userId}>`;
-        if ([...lines, line, `… ${members.length - lines.length - 1} more.`].join('\n').length > 4000) break;
+        const more = `… ${members.length - lines.length - 1} more.`;
+        length += line.length + 1;
+        if (length + more.length > 4000) break;
         lines.push(line);
     }
     const omitted = members.length - lines.length;
     const description = lines.length ? `${lines.join('\n')}${omitted ? `\n… ${omitted} more.` : ''}` : empty;
 
-    return interaction.reply({
-        embeds: [embeds.brand(title, description)],
-        flags: [MessageFlags.Ephemeral]
-    });
+    return replyPrivately(interaction, embeds.brand(title, description));
 }
 
 /**
@@ -680,7 +637,7 @@ async function handleJoke(interaction) {
     await interaction.deferReply();
 
     try {
-        const response = await axios.get('https://official-joke-api.appspot.com/random_joke', {
+        const response = await require('axios').get('https://official-joke-api.appspot.com/random_joke', {
             timeout: 5000,
             maxContentLength: 32768,
             maxRedirects: 0

@@ -47,12 +47,12 @@ describe('Ownership Reclaim - VoiceStateUpdate Logic', () => {
         expect(voiceStateContent).toMatch(reclaimConditionRegex);
     });
 
-    test('should set reclaimRequestPending to true when sending prompt', () => {
+    test('should atomically set reclaimRequestPending to true before sending prompt', () => {
         expect(voiceStateContent).toContain('reclaimRequestPending: true');
 
-        // Should update the database after sending the prompt
-        const updateRegex = /db\.update\(bytepods\)[\s\S]*?\.set\(\{\s*reclaimRequestPending:\s*true/;
+        const updateRegex = /db\.update\(bytepods\)\.set\(\{\s*reclaimRequestPending:\s*true\s*\}\)\s*\.where\(and\(eligible,[\s\S]*?eq\(bytepods\.reclaimRequestPending, false\)[\s\S]*?\.run\(\)/;
         expect(voiceStateContent).toMatch(updateRegex);
+        expect(voiceStateContent).toMatch(/if \(claimed\.changes\) \{\s*reclaimReservationsSinceBoot\.add\(joinedChannelId\);\s*try \{\s*await channel\.send\(/);
     });
 
     test('should backfill originalOwnerId for old pods', () => {
@@ -168,12 +168,13 @@ describe('Ownership Reclaim - Error Handling', () => {
 
     test('should handle errors when sending reclaim prompt', () => {
         const reclaimPromptSection = voiceStateContent.match(
-            /Send reclaim prompt in channel([\s\S]*?)Case 3:/
+            /!podData\.reclaimRequestPending([\s\S]*?)Case 3:/
         );
 
         expect(reclaimPromptSection).toBeTruthy();
         expect(reclaimPromptSection[0]).toContain('try {');
-        expect(reclaimPromptSection[0]).toContain('} catch (e)');
+        expect(reclaimPromptSection[0]).toContain('} catch (error)');
+        expect(reclaimPromptSection[0]).toContain('reclaimRequestPending: false');
         expect(reclaimPromptSection[0]).toContain('Failed to send reclaim prompt');
     });
 

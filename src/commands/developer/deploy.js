@@ -26,6 +26,20 @@ module.exports = {
         // Check for existing registrations to detect duplicates
         const existing = await checkExistingRegistrations(interaction.guild.id);
 
+        if (existing.timedOut) {
+            const errorEmbed = embeds.error(
+                'Deployment Failed',
+                'Could not check existing commands: Discord API timed out after 30 seconds.\n\n' +
+                '**Common Issues:**\n' +
+                '• Discord API is down\n' +
+                '• Network connectivity issues'
+            )
+                .setFooter({ text: 'Check console logs for more details' });
+
+            await interaction.editReply({ embeds: [errorEmbed] });
+            return;
+        }
+
         // Warn about potential duplicates
         if (existing.hasDuplicates) {
             const duplicateWarning = embeds.warn(

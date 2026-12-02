@@ -1,4 +1,3 @@
-const axios = require('axios');
 const { randomInt, randomUUID } = require('crypto');
 const {
     ActionRowBuilder,
@@ -59,7 +58,7 @@ class FunService {
     constructor({
         sqlite,
         now = Date.now,
-        http = axios,
+        http,
         randomInt: draw = randomInt,
         randomUUID: uuid = randomUUID,
         setTimeout: schedule = setTimeout,
@@ -91,6 +90,7 @@ class FunService {
             `),
             unprotect: sqlite.prepare('DELETE FROM snipe_protections WHERE user_id = ?'),
             roleplayDisabled: sqlite.prepare('SELECT 1 FROM roleplay_disabled WHERE guild_id = ? AND action = ?'),
+            disabledRoleplayActions: sqlite.prepare('SELECT action FROM roleplay_disabled WHERE guild_id = ?').pluck(),
             disableRoleplay: sqlite.prepare(`
                 INSERT INTO roleplay_disabled (guild_id, action, updated_by, updated_at) VALUES (?, ?, ?, ?)
                 ON CONFLICT(guild_id, action) DO UPDATE SET updated_by = excluded.updated_by, updated_at = excluded.updated_at
@@ -182,7 +182,6 @@ class FunService {
     }
 
     toggleRoleplay(guildId, action, actorId) {
-        this._assertRoleplayAction(action);
         const enabled = this.isRoleplayEnabled(guildId, action);
         if (enabled) this.statements.disableRoleplay.run(guildId, action, actorId, this.now());
         else this.statements.enableRoleplay.run(guildId, action);
@@ -190,7 +189,8 @@ class FunService {
     }
 
     listRoleplay(guildId) {
-        return ROLEPLAY_ACTIONS.map(action => ({ action, enabled: this.isRoleplayEnabled(guildId, action) }));
+        const disabled = new Set(this.statements.disabledRoleplayActions.all(guildId));
+        return ROLEPLAY_ACTIONS.map(action => ({ action, enabled: !disabled.has(action) }));
     }
 
     recordRoleplay(guildId, actorId, targetId, action) {
@@ -212,6 +212,7 @@ class FunService {
 
     async fetchRoleplay(action) {
         this._assertRoleplayAction(action);
+        this.http ??= require('axios'); // Lazy: keeps axios off the startup path.
         const response = await this.http.get(`https://nekos.best/api/v2/${action}?amount=1`, {
             timeout: 5000,
             maxContentLength: 65536,

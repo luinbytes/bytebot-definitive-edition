@@ -119,6 +119,25 @@ describe('ticket platform', () => {
         expect(service.markDeleted(ticket.id, 'staff1').status).toBe('deleted');
     });
 
+    test('refreshes the deadline only for an active guild ticket with inactivity enabled', async () => {
+        const reserved = service.reserveTicket({ guildId: 'guild1', openerId: 'user1' });
+        const ticket = service.attachChannel(reserved.id, 'channel1');
+        const message = { guild: { id: 'guild1' }, channel: { id: 'channel1' } };
+        await service.handleMessage(message);
+        expect(service.getTicket(ticket.id).inactivityDeadline).toBeNull();
+
+        service.updateConfig('guild1', { inactivityHours: 2 });
+        await service.handleMessage({ ...message, guild: { id: 'guild2' } });
+        expect(service.getTicket(ticket.id).inactivityDeadline).toBeNull();
+        await service.handleMessage(message);
+        expect(service.getTicket(ticket.id).inactivityDeadline).toBe(7201000);
+
+        service.close(ticket.id, 'staff');
+        service.updateConfig('guild1', { inactivityHours: 3 });
+        await service.handleMessage(message);
+        expect(service.getTicket(ticket.id).inactivityDeadline).toBe(7201000);
+    });
+
     test('transcripts escape user content and preserve ticket metadata', () => {
         const html = service.renderTranscript({
             ticket: { number: 7, openerId: 'user1', topicName: 'Billing & refunds' },

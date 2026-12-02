@@ -10,6 +10,10 @@ const SETUP_PERMISSIONS = [
     PermissionFlagsBits.ManageRoles,
     PermissionFlagsBits.MoveMembers
 ];
+const CHANNEL_OVERWRITES = new Map([
+    ['lock', { Connect: false }], ['unlock', { Connect: null }],
+    ['hide', { ViewChannel: false }], ['reveal', { ViewChannel: null }]
+]);
 const OWNER_ACTIONS = new Set([
     'bitrate', 'region', 'status', 'limit', 'rename', 'lock', 'unlock', 'hide',
     'reveal', 'claim', 'information', 'delete', 'drag', 'permit', 'reject'
@@ -408,14 +412,14 @@ class VoiceMasterService {
     }
 
     source(guildId, channelId) {
-        return this.sqlite.prepare(`SELECT source.*, config.name_template, config.default_role_id,
+        this.sourceStatement ??= this.sqlite.prepare(`SELECT source.*, config.name_template, config.default_role_id,
             config.default_bitrate, config.default_region, config.send_interface,
             config.temporary_enabled, config.join_role_id, config.generation AS config_generation
             FROM voice_master_sources source
             JOIN voice_master_configs config ON config.guild_id = source.guild_id
             WHERE source.guild_id = ? AND source.channel_id = ?
-            AND source.state = 'active' AND config.state = 'active'`)
-            .get(guildId, channelId) || null;
+            AND source.state = 'active' AND config.state = 'active'`);
+        return this.sourceStatement.get(guildId, channelId) || null;
     }
 
     reserveCreation(guildId, sourceChannelId, memberId) {
@@ -465,18 +469,21 @@ class VoiceMasterService {
     async handleVoiceState(oldState, newState) {
         const member = newState.member;
         const guild = newState.guild;
-        if (!member || member.user?.bot || !guild) return false;
+        const { channelId } = newState;
+        if (!member || member.user?.bot || !guild || oldState.channelId === channelId) return false;
         let handled = false;
-        if (oldState.channelId && oldState.channelId !== newState.channelId) {
-            await this.removeJoinRoleAfterExit(guild, member, oldState.channelId, newState.channelId);
-            handled = await this.handleOwnedLeave(guild, oldState.channelId, member.id);
+        if (oldState.channelId) {
+            const owned = await this.removeJoinRoleAfterExit(guild, member, oldState.channelId, channelId);
+            if (owned) handled = await this.handleOwnedLeave(guild, oldState.channelId, member.id);
         }
-        if (newState.channelId && oldState.channelId !== newState.channelId) {
-            await this.handleOwnerReturn(guild, member, newState.channelId);
-            await this.addJoinRole(guild, member, newState.channelId);
+        if (!channelId) return handled;
+        const joined = this.joinedPod(guild.id, channelId);
+        this.handleOwnerReturn(guild, member, channelId, joined);
+        if (joined?.state === 'active' && joined.join_role_id) {
+            await this.grantJoinRole(guild, member, channelId, joined.join_role_id);
         }
-        const source = this.source(guild.id, newState.channelId);
-        if (!source || !source.temporary_enabled || oldState.channelId === newState.channelId) return handled;
+        const source = this.source(guild.id, channelId);
+        if (!source?.temporary_enabled) return handled;
 
         let reservation = this.reserveCreation(guild.id, source.channel_id, member.id);
         if (!reservation.acquired) {
@@ -506,16 +513,10 @@ class VoiceMasterService {
                     allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect]
                 });
             }
-            permissionOverwrites.push({
-                id: member.id,
-                allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect,
-                    PermissionFlagsBits.ManageChannels, PermissionFlagsBits.MoveMembers]
-            });
-            permissionOverwrites.push({
-                id: guild.members.me.id,
-                allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect,
-                    PermissionFlagsBits.ManageChannels, PermissionFlagsBits.MoveMembers]
-            });
+            for (const id of [member.id, guild.members.me.id]) {
+                permissionOverwrites.push({ id, allow: [PermissionFlagsBits.ViewChannel,
+                    PermissionFlagsBits.Connect, PermissionFlagsBits.ManageChannels, PermissionFlagsBits.MoveMembers] });
+            }
             const category = await this.fetchChannel(guild, source.category_id);
             if (!category || category.type !== ChannelType.GuildCategory) throw new Error('The VoiceMaster category is missing.');
             if ((category.children?.cache?.size || 0) >= 50) throw new Error('The VoiceMaster category already has Discord’s maximum of 50 channels.');
@@ -598,10 +599,9 @@ class VoiceMasterService {
     }
 
     async handleOwnedLeave(guild, channelId, memberId) {
-        const initial = this.sqlite.prepare(`SELECT * FROM bytepods
+        const initial = this.sqlite.prepare(`SELECT owner_id FROM bytepods
             WHERE guild_id = ? AND channel_id = ? AND source_channel_id IS NOT NULL
-            AND state = 'active' AND bot_owned = 1`)
-            .get(guild.id, channelId);
+            AND state = 'active' AND bot_owned = 1`).get(guild.id, channelId);
         if (!initial) return false;
         await this.delay(1000);
         const channel = guild.channels.cache.get(channelId)
@@ -652,19 +652,15 @@ class VoiceMasterService {
     }
 
     async performRemoveJoinRoleAfterExit(guild, member, oldChannelId, newChannelId) {
-        const oldOwned = this.sqlite.prepare(`SELECT 1 FROM bytepods
-            WHERE guild_id = ? AND channel_id = ? AND source_channel_id IS NOT NULL AND bot_owned = 1`)
-            .get(guild.id, oldChannelId);
-        if (!oldOwned) return;
-        const grant = this.sqlite.prepare(`SELECT * FROM voice_master_join_roles
-            WHERE guild_id = ? AND channel_id = ? AND member_id = ?`).get(guild.id, oldChannelId, member.id);
-        if (!grant) return;
-        const nextOwned = newChannelId && this.sqlite.prepare(`SELECT 1 FROM bytepods
-            WHERE guild_id = ? AND channel_id = ? AND source_channel_id IS NOT NULL
-            AND state = 'active' AND bot_owned = 1`)
-            .get(guild.id, newChannelId);
-        const nextRole = nextOwned && this.config(guild.id)?.join_role_id;
-        if (nextRole === grant.role_id) {
+        this.leavingPodStatement ??= this.sqlite.prepare(`SELECT grant.role_id, grant.state, grant.added_by_bot
+            FROM bytepods pod LEFT JOIN voice_master_join_roles grant
+                ON grant.guild_id = pod.guild_id AND grant.channel_id = pod.channel_id AND grant.member_id = ?
+            WHERE pod.guild_id = ? AND pod.channel_id = ? AND pod.source_channel_id IS NOT NULL AND pod.bot_owned = 1`);
+        const grant = this.leavingPodStatement.get(member.id, guild.id, oldChannelId);
+        if (!grant) return false;
+        if (!grant.role_id) return true;
+        const nextPod = newChannelId && this.joinedPod(guild.id, newChannelId);
+        if (nextPod?.state === 'active' && nextPod.join_role_id === grant.role_id) {
             this.sqlite.transaction(() => {
                 this.sqlite.prepare(`DELETE FROM voice_master_join_roles
                     WHERE guild_id = ? AND channel_id = ? AND member_id = ?`)
@@ -678,24 +674,29 @@ class VoiceMasterService {
                     .run(guild.id, newChannelId, member.id, grant.role_id,
                         grant.state, grant.added_by_bot, this.now());
             })();
-            return;
+            return true;
         }
         try {
             if (grant.added_by_bot) await member.roles.remove(grant.role_id, 'VoiceMaster channel left');
         } catch (error) {
             logger.warn(`VoiceMaster join role removal failed for ${member.id}: ${error.message}`);
-            return;
+            return true;
         }
         this.sqlite.prepare(`DELETE FROM voice_master_join_roles
             WHERE guild_id = ? AND channel_id = ? AND member_id = ?`).run(guild.id, oldChannelId, member.id);
+        return true;
     }
 
-    async handleOwnerReturn(guild, member, channelId) {
-        const pod = this.sqlite.prepare(`SELECT * FROM bytepods
-            WHERE guild_id = ? AND channel_id = ? AND owner_id = ? AND bot_owned = 1
-            AND source_channel_id IS NOT NULL
-            AND state IN ('active','claiming')`).get(guild.id, channelId, member.id);
-        if (!pod?.owner_left_at) return;
+    joinedPod(guildId, channelId) {
+        this.joinedPodStatement ??= this.sqlite.prepare(`SELECT pod.owner_id, pod.state, pod.owner_left_at, pod.generation, config.join_role_id
+            FROM bytepods pod LEFT JOIN voice_master_configs config ON config.guild_id = pod.guild_id
+            WHERE pod.guild_id = ? AND pod.channel_id = ? AND pod.bot_owned = 1
+            AND pod.source_channel_id IS NOT NULL AND pod.state IN ('active','claiming')`);
+        return this.joinedPodStatement.get(guildId, channelId) || null;
+    }
+
+    handleOwnerReturn(guild, member, channelId, pod = this.joinedPod(guild.id, channelId)) {
+        if (!pod?.owner_left_at || pod.owner_id !== member.id) return;
         if (pod.state === 'claiming') {
             this.sqlite.prepare(`UPDATE bytepods SET state = 'claim_cancelled', generation = generation + 1
                 WHERE guild_id = ? AND channel_id = ? AND owner_id = ? AND state = 'claiming' AND generation = ?`)
@@ -705,14 +706,6 @@ class VoiceMasterService {
                 WHERE guild_id = ? AND channel_id = ? AND owner_id = ? AND state = 'active' AND generation = ?`)
                 .run(guild.id, channelId, member.id, pod.generation);
         }
-    }
-
-    async addJoinRole(guild, member, channelId) {
-        const pod = this.sqlite.prepare(`SELECT 1 FROM bytepods
-            WHERE guild_id = ? AND channel_id = ? AND source_channel_id IS NOT NULL
-            AND state = 'active' AND bot_owned = 1`).get(guild.id, channelId);
-        const config = pod && this.config(guild.id);
-        if (config?.join_role_id) await this.grantJoinRole(guild, member, channelId, config.join_role_id);
     }
 
     grantJoinRole(guild, member, channelId, roleId) {
@@ -879,22 +872,14 @@ class VoiceMasterService {
     async executeOwnerAction(interaction, action) {
         try {
             const { channel, pod } = this.ownerContext(interaction, action === 'claim');
+            const overwrite = CHANNEL_OVERWRITES.get(action);
             switch (action) {
             case 'lock':
-                this.requireChannelPermissions(interaction.guild, channel, [PermissionFlagsBits.ManageRoles]);
-                await channel.permissionOverwrites.edit(interaction.guild.id, { Connect: false });
-                break;
             case 'unlock':
-                this.requireChannelPermissions(interaction.guild, channel, [PermissionFlagsBits.ManageRoles]);
-                await channel.permissionOverwrites.edit(interaction.guild.id, { Connect: null });
-                break;
             case 'hide':
-                this.requireChannelPermissions(interaction.guild, channel, [PermissionFlagsBits.ManageRoles]);
-                await channel.permissionOverwrites.edit(interaction.guild.id, { ViewChannel: false });
-                break;
             case 'reveal':
                 this.requireChannelPermissions(interaction.guild, channel, [PermissionFlagsBits.ManageRoles]);
-                await channel.permissionOverwrites.edit(interaction.guild.id, { ViewChannel: null });
+                await channel.permissionOverwrites.edit(interaction.guild.id, overwrite);
                 break;
             case 'limit': {
                 const limit = interaction.options.getInteger('limit');

@@ -1,105 +1,20 @@
 const { Events, ChannelType, PermissionFlagsBits } = require('discord.js');
 const { db } = require('../database');
-const { guilds, bytepods, bytepodUserSettings, bytepodActiveSessions, bytepodVoiceStats, bytepodSessionHistory } = require('../database/schema');
-const { eq, and, isNull } = require('drizzle-orm');
+const { guilds, bytepods, bytepodUserSettings, bytepodActiveSessions, bytepodSessionHistory } = require('../database/schema');
+const { eq, and, or, isNull, sql } = require('drizzle-orm');
 const logger = require('../utils/logger');
 const embeds = require('../utils/embeds');
 const { checkBotPermissions } = require('../utils/permissionCheck');
-const { getControlPanel } = require('../components/bytepodControls');
+const { getReclaimRow } = require('../components/bytepodControls');
+const { transferPodPermissions } = require('../utils/voice/bytepodPermissions');
+const { finalizeVoiceSession } = require('../utils/voice/voiceSessionFinalize');
+const {
+    OWNERSHIP_TRANSFER_RETRY_DELAYS_MS, withPodLock, scheduleOwnerReconcile, reclaimReservationsSinceBoot
+} = require('../utils/voice/bytepodOwnershipState');
 const { dbLog } = require('../utils/dbLogger');
 const { createSummaryEmbed } = require('../utils/bytepodSummaryUtil');
 const { getRandomPodName } = require('../utils/podNameGenerator');
 const { MAX_PRESETS, listPresets } = require('../utils/bytepodPresets');
-
-// Helper to get pod state (lock status, whitelist, etc.)
-function getPodState(channel) {
-    const { PermissionFlagsBits } = require('discord.js');
-    const isLocked = channel.permissionOverwrites.cache.get(channel.guild.id)?.deny.has(PermissionFlagsBits.Connect);
-    const limit = channel.userLimit;
-
-    const whitelist = [];
-    const coOwners = [];
-
-    channel.permissionOverwrites.cache.forEach((overwrite) => {
-        if (overwrite.type !== 1) return; // Member only
-
-        // Co-Owner: ManageChannels
-        if (overwrite.allow.has(PermissionFlagsBits.ManageChannels)) {
-            coOwners.push(overwrite.id);
-        }
-
-        // Whitelist: Connect = true
-        if (overwrite.allow.has(PermissionFlagsBits.Connect)) {
-            if (!coOwners.includes(overwrite.id)) {
-                whitelist.push(overwrite.id);
-            }
-        }
-    });
-
-    return { isLocked, limit, whitelist, coOwners };
-}
-
-// Helper to finalize a voice session and update stats
-async function finalizeVoiceSession(session, client) {
-    const durationSeconds = Math.floor((Date.now() - session.startTime) / 1000);
-
-    // Delete active session
-    await dbLog.delete('bytepodActiveSessions',
-        () => db.delete(bytepodActiveSessions)
-            .where(eq(bytepodActiveSessions.id, session.id)),
-        { sessionId: session.id, userId: session.userId, guildId: session.guildId }
-    );
-
-    // Upsert aggregate stats
-    const existing = await dbLog.select('bytepodVoiceStats',
-        () => db.select().from(bytepodVoiceStats)
-            .where(and(
-                eq(bytepodVoiceStats.userId, session.userId),
-                eq(bytepodVoiceStats.guildId, session.guildId)
-            )).get(),
-        { userId: session.userId, guildId: session.guildId }
-    );
-
-    if (existing) {
-        await dbLog.update('bytepodVoiceStats',
-            () => db.update(bytepodVoiceStats)
-                .set({
-                    totalSeconds: existing.totalSeconds + durationSeconds,
-                    sessionCount: existing.sessionCount + 1
-                })
-                .where(eq(bytepodVoiceStats.id, existing.id)),
-            { userId: session.userId, guildId: session.guildId, durationSeconds }
-        );
-    } else {
-        await dbLog.insert('bytepodVoiceStats',
-            () => db.insert(bytepodVoiceStats).values({
-                userId: session.userId,
-                guildId: session.guildId,
-                totalSeconds: durationSeconds,
-                sessionCount: 1
-            }),
-            { userId: session.userId, guildId: session.guildId, durationSeconds }
-        );
-    }
-
-    // Track activity streak (convert seconds to minutes)
-    const durationMinutes = Math.floor(durationSeconds / 60);
-    if (durationMinutes > 0 && client.activityStreakService && !client.levelAnalyticsService) {
-        try {
-            await client.activityStreakService.recordActivity(
-                session.userId,
-                session.guildId,
-                'voice',
-                durationMinutes
-            );
-        } catch (error) {
-            logger.error('Activity streak tracking error:', error);
-            // Don't crash on tracking errors, just log
-        }
-    }
-
-    return durationSeconds;
-}
 
 // --- OWNERSHIP TRANSFER SYSTEM ---
 // In-memory map to track pending ownership transfers: channelId -> timeoutId
@@ -114,134 +29,150 @@ const pendingPodCreations = new Set();
 // podId -> { peakUsers: number, currentUsers: number, visitors: Set<string> }
 const podStatsTracker = new Map();
 
+function selectPodSessions(podId, operation) {
+    return dbLog.select('bytepodActiveSessions',
+        () => db.select().from(bytepodActiveSessions).where(eq(bytepodActiveSessions.podId, podId)),
+        { podId, operation }
+    );
+}
+
+// Announce that the owner is back. Only settleOwnerPresence's caller that cleared ownerLeftAt
+// sends it, so exactly one path announces each return. Never rejects.
+async function announceOwnerReturned(channel, ownerId) {
+    try {
+        await channel.send({
+            embeds: [embeds.success('Owner Returned', `<@${ownerId}> has returned. Ownership transfer cancelled.`)]
+        });
+    } catch (e) { }
+}
+
+function cancelOwnershipTransfer(channelId) {
+    clearTimeout(pendingOwnershipTransfers.get(channelId));
+    pendingOwnershipTransfers.delete(channelId);
+}
+
 /**
- * Transfer ownership of a BytePod to a new member
+ * Make a hub pod's ownerLeftAt and transfer timer match who is in the channel right now. Fully
+ * synchronous (better-sqlite3), so no other handler can interleave between the read and the writes.
+ * Owner present with a pending departure: cancel it and return the owner's id (the caller announces).
+ * Owner absent from an occupied pod: a new departure (none recorded, or leaverId is the owner) starts a
+ * full grace period; a recorded departure with no timer is re-armed once a non-bot member can take over.
  */
-async function transferOwnership(channel, podData, newOwnerId, client) {
-    const guild = channel.guild;
+function syncOwnerPresence(guild, channel, leaverId = null) {
+    if (!channel) return null;
+    // Indexed pod lookup first: channel.members scans every cached voice state in the guild.
+    const pod = db.select().from(bytepods)
+        .where(and(eq(bytepods.channelId, channel.id), isNull(bytepods.sourceChannelId))).get();
+    if (!pod) return null;
+    const members = channel.members;
+    if (!members) return null;
+    const samePod = eq(bytepods.channelId, channel.id);
+    if (members.has(pod.ownerId)) {
+        if (!pod.ownerLeftAt) return null;
+        // Write before cancelling: if the write fails, the timer still settles this departure.
+        db.update(bytepods).set({ ownerLeftAt: null }).where(samePod).run();
+        cancelOwnershipTransfer(channel.id);
+        logger.info(`BytePod owner ${pod.ownerId} is back in ${channel.id}, ownership transfer cancelled`);
+        return pod.ownerId;
+    }
+    const ownerLeaving = leaverId === pod.ownerId;
+    // Even into an empty pod: a guest joining before the cleanup must not inherit an older departure.
+    if (members.size === 0 && !ownerLeaving) return null;
+    let ownerLeftAt = pod.ownerLeftAt;
+    if (!ownerLeftAt || ownerLeaving) {
+        // The owner leaving is always a new departure, even over a marker a failed clear left behind.
+        ownerLeftAt = Date.now();
+        db.update(bytepods).set({ ownerLeftAt }).where(samePod).run();
+        logger.info(`BytePod owner ${pod.ownerId} is absent from ${channel.id}, scheduling ownership transfer in 5 minutes`);
+    } else if (pendingOwnershipTransfers.has(channel.id) || !members.find(m => !m.user.bot)) {
+        return null;
+    }
+    // A re-armed departure keeps its time: the owner has been gone that long already.
+    scheduleOwnershipTransfer(guild, channel.id, ownerLeftAt + OWNERSHIP_TRANSFER_DELAY_MS - Date.now(), 0,
+        { ownerId: pod.ownerId, ownerLeftAt });
+    return null;
+}
+
+// Departure marker to commit with a new owner: none while they are in the pod or the pod is empty.
+function departureFor(channel, ownerId) {
+    const members = channel.members;
+    return members.has(ownerId) || members.size === 0 ? null : Date.now();
+}
+
+// After committing ownerId with departureFor's marker: time that departure, or drop the old owner's timer.
+function armOwnerDeparture(guild, channelId, ownerId, ownerLeftAt) {
+    if (ownerLeftAt) scheduleOwnershipTransfer(guild, channelId, undefined, 0, { ownerId, ownerLeftAt });
+    else cancelOwnershipTransfer(channelId);
+}
+
+// syncOwnerPresence plus the "Owner Returned" announcement when this call cancelled a departure.
+async function settleOwnerPresence(guild, channel) {
+    const ownerId = syncOwnerPresence(guild, channel);
+    if (ownerId) await announceOwnerReturned(channel, ownerId);
+}
+
+// Startup: settle presence, then make sure a recorded departure has its timer, using the fresh row.
+async function resumeOwnershipTransfer(guild, channel) {
+    await settleOwnerPresence(guild, channel);
+    // No await between this read and the schedule, so a voice event cannot slip in between.
+    const pod = db.select().from(bytepods)
+        .where(and(eq(bytepods.channelId, channel.id), isNull(bytepods.sourceChannelId))).get();
+    if (!pod?.ownerLeftAt || pendingOwnershipTransfers.has(channel.id)) return;
+    scheduleOwnershipTransfer(guild, channel.id, pod.ownerLeftAt + OWNERSHIP_TRANSFER_DELAY_MS - Date.now(), 0,
+        { ownerId: pod.ownerId, ownerLeftAt: pod.ownerLeftAt });
+}
+
+/**
+ * Transfer ownership of a BytePod to a new member.
+ * Resolves true when done or nothing is left to do, false when the transfer failed and may be retried.
+ */
+async function transferOwnership(guild, channel, podData, newOwnerId) {
     const oldOwnerId = podData.ownerId;
+    let newOwnerLeft = false;
 
     try {
-        logger.debug(`[Transfer] Step 1: Capturing current pod configuration`);
-        // Capture current whitelist and co-owners BEFORE making any changes
-        const currentState = getPodState(channel);
-        const whitelistUsers = currentState.whitelist.filter(id => id !== oldOwnerId && id !== newOwnerId);
-        const coOwnerUsers = currentState.coOwners.filter(id => id !== oldOwnerId && id !== newOwnerId);
-        const isLocked = currentState.isLocked;
-        const userLimit = currentState.limit;
-        
-        // Also check if old owner had Connect permission (they should, but preserve it explicitly)
-        const oldOwnerOverwrite = channel.permissionOverwrites.cache.get(oldOwnerId);
-        const oldOwnerHadConnect = oldOwnerOverwrite?.allow.has(PermissionFlagsBits.Connect) ?? false;
-
-        logger.debug(`[Transfer] Preserving whitelist: ${whitelistUsers.length} users, co-owners: ${coOwnerUsers.length} users, locked: ${isLocked}, limit: ${userLimit}`);
-
-        logger.debug(`[Transfer] Step 2: Updating database for ${channel.id}`);
-        // Update database (keep originalOwnerId unchanged - creator can always reclaim)
-        await dbLog.update('bytepods',
-            () => db.update(bytepods)
-                .set({
-                    ownerId: newOwnerId,
-                    ownerLeftAt: null,
-                    reclaimRequestPending: false // Clear any pending reclaim requests
-                })
-                .where(eq(bytepods.channelId, channel.id)),
-            { podId: channel.id, oldOwnerId, newOwnerId, operation: 'transferOwnership' }
-        );
-
-        logger.debug(`[Transfer] Step 3: Removing old owner management permissions`);
-        // Remove ManageChannels and MoveMembers from old owner, but preserve Connect if they had it
-        try {
-            if (oldOwnerHadConnect) {
-                // Preserve Connect permission for old owner (they stay whitelisted)
-                await channel.permissionOverwrites.edit(oldOwnerId, {
-                    Connect: true,
-                    ManageChannels: null,
-                    MoveMembers: null
-                });
-            } else {
-                // Remove all permissions
-                await channel.permissionOverwrites.edit(oldOwnerId, {
-                    ManageChannels: null,
-                    MoveMembers: null
-                });
+        // Decide at the last moment: no await between these checks and the compare-and-set write.
+        const committed = await transferPodPermissions(channel, oldOwnerId, newOwnerId, async () => {
+            if (channel.members.has(oldOwnerId)) return false;
+            if (!channel.members.has(newOwnerId)) {
+                newOwnerLeft = true;
+                return false;
             }
-        } catch (e) {
-            // Old owner may have left the server entirely
-            logger.debug(`[Transfer] Old owner permission edit failed: ${e.message}`);
+            return (await dbLog.update('bytepods',
+                // Keep originalOwnerId so the creator can still reclaim; a legacy pod's outgoing owner is its creator.
+                () => db.update(bytepods)
+                    .set({
+                        ownerId: newOwnerId, ownerLeftAt: null, reclaimRequestPending: false,
+                        originalOwnerId: sql`coalesce(${bytepods.originalOwnerId}, ${oldOwnerId})`
+                    })
+                    .where(and(eq(bytepods.channelId, channel.id), eq(bytepods.ownerId, oldOwnerId),
+                        eq(bytepods.ownerLeftAt, podData.ownerLeftAt)))
+                    .run(),
+                { podId: channel.id, oldOwnerId, newOwnerId, operation: 'transferOwnership' }
+            )).changes > 0;
+        }, () => scheduleOwnerReconcile(channel));
+        if (!committed) {
+            if (newOwnerLeft) return false;
+            logger.info(`BytePod ${channel.id} ownership changed during transfer from ${oldOwnerId}; transfer aborted`);
+            await settleOwnerPresence(guild, channel);
+            return true;
         }
 
-        logger.debug(`[Transfer] Step 4: Granting new owner permissions`);
-        // Grant full permissions to new owner
-        await channel.permissionOverwrites.edit(newOwnerId, {
-            Connect: true,
-            ManageChannels: true,
-            MoveMembers: true
-        });
-
-        logger.debug(`[Transfer] Step 5: Preserving whitelist entries`);
-        // Re-apply whitelist to ensure all whitelisted users retain access
-        for (const userId of whitelistUsers) {
-            try {
-                await channel.permissionOverwrites.edit(userId, { Connect: true });
-            } catch (e) {
-                logger.warn(`[Transfer] Failed to preserve whitelist for ${userId}: ${e.message}`);
-            }
-        }
-
-        logger.debug(`[Transfer] Step 6: Preserving co-owner entries`);
-        // Re-apply co-owner permissions
-        for (const userId of coOwnerUsers) {
-            try {
-                await channel.permissionOverwrites.edit(userId, {
-                    Connect: true,
-                    ManageChannels: true,
-                    MoveMembers: true
-                });
-            } catch (e) {
-                logger.warn(`[Transfer] Failed to preserve co-owner permissions for ${userId}: ${e.message}`);
-            }
-        }
-
-        logger.debug(`[Transfer] Step 7: Preserving lock state and user limit`);
-        // Preserve lock state (@everyone overwrite)
-        try {
-            await channel.permissionOverwrites.edit(guild.id, {
-                Connect: isLocked ? false : null
-            });
-        } catch (e) {
-            logger.warn(`[Transfer] Failed to preserve lock state: ${e.message}`);
-        }
-
-        // Preserve user limit
-        try {
-            await channel.setUserLimit(userLimit);
-        } catch (e) {
-            logger.warn(`[Transfer] Failed to preserve user limit: ${e.message}`);
-        }
-
-        logger.debug(`[Transfer] Step 8: Fetching new owner user`);
-        // Notify the channel
-        const newOwner = await client.users.fetch(newOwnerId).catch(() => null);
         const embed = embeds.info('Ownership Transferred',
             `<@${oldOwnerId}> left the channel. <@${newOwnerId}> is now the owner of this BytePod.`
         );
 
-        logger.debug(`[Transfer] Step 9: Sending notification embed`);
         await channel.send({
             embeds: [embed],
             content: `<@${newOwnerId}>, you are now the owner! Run \`/pod panel\` to access controls.`
         });
         logger.info(`BytePod ownership transferred: ${channel.id} from ${oldOwnerId} to ${newOwnerId}`);
-        logger.debug(`[Transfer] Complete!`);
-
+        return true;
     } catch (error) {
-        logger.error(`[Transfer] ERROR at step: ${error.message}`);
-
         // Handle channel deletion race condition
         if (error.code === 10003) {
             logger.info(`Channel ${channel.id} was deleted during ownership transfer, skipping`);
-            return;
+            return true;
         }
 
         logger.errorContext('Failed to transfer BytePod ownership', error, {
@@ -249,50 +180,67 @@ async function transferOwnership(channel, podData, newOwnerId, client) {
             oldOwnerId,
             newOwnerId
         });
+        return false;
     }
 }
 
-function scheduleOwnershipTransfer(guild, channelId, delayMs = OWNERSHIP_TRANSFER_DELAY_MS) {
+// `attempt` counts retries already made. `pin` ({ ownerId, ownerLeftAt }) ties the timer to one
+// departure; a tick acts only while the row still matches it. Without a pin the row at fire time is adopted.
+function scheduleOwnershipTransfer(guild, channelId, delayMs = OWNERSHIP_TRANSFER_DELAY_MS, attempt = 0, pin = null) {
     const existingTimeout = pendingOwnershipTransfers.get(channelId);
     if (existingTimeout) clearTimeout(existingTimeout);
 
+    // The entry stays while the attempt runs, so joins see it as pending instead of re-arming it.
     const timeoutId = setTimeout(async () => {
-        pendingOwnershipTransfers.delete(channelId);
-
+        let retryPin = pin;
+        let done = false;
         try {
-            logger.debug(`[Transfer Timeout] Checking pod ${channelId} for transfer`);
-            const currentPodData = await dbLog.select('bytepods',
-                () => db.select().from(bytepods).where(eq(bytepods.channelId, channelId)).get(),
-                { podId: channelId, operation: 'transferTimeoutCheck' }
-            );
-            if (!currentPodData?.ownerLeftAt) return;
-
-            const currentChannel = await guild.channels.fetch(channelId).catch(() => null);
-            if (!currentChannel || currentChannel.members.size === 0) return;
-
-            if (currentChannel.members.has(currentPodData.ownerId)) {
-                await dbLog.update('bytepods',
-                    () => db.update(bytepods)
-                        .set({ ownerLeftAt: null })
-                        .where(eq(bytepods.channelId, channelId)),
-                    { podId: channelId, operation: 'cancelTransferOwnerReturned' }
+            // One transfer per pod at a time, shared with the reclaim accept button.
+            done = await withPodLock(channelId, async () => {
+                logger.debug(`[Transfer Timeout] Checking pod ${channelId} for transfer`);
+                const currentPodData = await dbLog.select('bytepods',
+                    () => db.select().from(bytepods).where(eq(bytepods.channelId, channelId)).get(),
+                    { podId: channelId, operation: 'transferTimeoutCheck' }
                 );
-                return;
-            }
+                if (!currentPodData?.ownerLeftAt) return true;
+                if (pin && (currentPodData.ownerId !== pin.ownerId || currentPodData.ownerLeftAt !== pin.ownerLeftAt)) return true;
+                retryPin = { ownerId: currentPodData.ownerId, ownerLeftAt: currentPodData.ownerLeftAt };
 
-            const newOwner = currentChannel.members.find(member => !member.user.bot);
-            if (newOwner) {
-                await transferOwnership(currentChannel, currentPodData, newOwner.id, guild.client);
-            } else {
-                await dbLog.update('bytepods',
-                    () => db.update(bytepods)
-                        .set({ ownerLeftAt: null })
-                        .where(eq(bytepods.channelId, channelId)),
-                    { podId: channelId, operation: 'cancelTransferNoEligibleOwner' }
-                );
-            }
+                let currentChannel;
+                try {
+                    currentChannel = await guild.channels.fetch(channelId);
+                } catch (error) {
+                    // Only Unknown Channel is final; anything else is retried.
+                    if (error.code === 10003) return true;
+                    throw error;
+                }
+                if (!currentChannel) return true;
+                // Voice events may have settled this departure while the fetch was pending.
+                const fresh = db.select().from(bytepods).where(eq(bytepods.channelId, channelId)).get();
+                if (fresh?.ownerId !== retryPin.ownerId || fresh.ownerLeftAt !== retryPin.ownerLeftAt) return true;
+
+                if (currentChannel.members.has(currentPodData.ownerId)) {
+                    await settleOwnerPresence(guild, currentChannel);
+                    return true;
+                }
+
+                const newOwner = currentChannel.members.find(member => !member.user.bot);
+                if (newOwner) return transferOwnership(guild, currentChannel, currentPodData, newOwner.id);
+                // Nobody eligible: keep the departure so the next non-bot join re-arms it (syncOwnerPresence).
+                return true;
+            });
         } catch (error) {
             logger.errorContext('Ownership transfer timeout failed', error, { channelId });
+        }
+        // Cancelled or superseded by a newer departure while running: that one owns the pod now.
+        if (pendingOwnershipTransfers.get(channelId) !== timeoutId) return;
+        const retryDelay = done ? undefined : OWNERSHIP_TRANSFER_RETRY_DELAYS_MS[attempt];
+        if (retryDelay === undefined) {
+            pendingOwnershipTransfers.delete(channelId);
+            if (!done) logger.warn(`BytePod ${channelId} ownership transfer failed after ${attempt + 1} attempts, giving up`);
+        } else {
+            logger.info(`BytePod ${channelId} ownership transfer failed, retrying in ${retryDelay}ms (retry ${attempt + 1}/${OWNERSHIP_TRANSFER_RETRY_DELAYS_MS.length})`);
+            scheduleOwnershipTransfer(guild, channelId, retryDelay, attempt + 1, retryPin);
         }
     }, Math.max(0, delayMs));
 
@@ -303,9 +251,26 @@ function scheduleOwnershipTransfer(guild, channelId, delayMs = OWNERSHIP_TRANSFE
 module.exports = {
     name: Events.VoiceStateUpdate,
     scheduleOwnershipTransfer,
+    syncOwnerPresence,
+    settleOwnerPresence,
+    departureFor,
+    armOwnerDeparture,
+    resumeOwnershipTransfer,
     async execute(oldState, newState) {
         const member = newState.member;
         const guild = newState.guild;
+
+        // Record owner presence for both channels before any await, so transfers see it at once.
+        if (oldState.channelId !== newState.channelId) {
+            for (const [channel, leaverId] of [[oldState.channel, member?.id], [newState.channel, null]]) {
+                try {
+                    const ownerId = syncOwnerPresence(guild, channel, leaverId);
+                    if (ownerId) announceOwnerReturned(channel, ownerId);
+                } catch (error) {
+                    logger.errorContext('BytePod owner presence sync failed', error, { channelId: channel?.id });
+                }
+            }
+        }
 
         newState.client.musicService?.handleVoiceStateUpdate(oldState, newState);
         await newState.client.voiceMasterService?.handleVoiceState(oldState, newState).catch(error => {
@@ -320,9 +285,10 @@ module.exports = {
         try {
             const activity = await newState.client.levelAnalyticsService?.reconcileVoiceState(oldState, newState);
             for (const userId of activity?.roleReconcileUserIds || []) {
-                const member = newState.guild.members.cache.get(userId)
-                    || await newState.guild.members.fetch(userId).catch(() => null);
-                if (member) await newState.client.levelAnalyticsService.reconcileMemberRoles(member);
+                const roleMember = userId === member.id ? member : (
+                    guild.members.cache.get(userId) || await guild.members.fetch(userId).catch(() => null)
+                );
+                if (roleMember) await newState.client.levelAnalyticsService.reconcileMemberRoles(roleMember);
             }
             if (activity?.settledSeconds > 0) {
                 await newState.client.activityStreakService?.recordCommittedActivity(member.id, guild.id);
@@ -379,19 +345,6 @@ module.exports = {
                     return;
                 }
 
-                // Fetch User Settings
-                const userSettings = await dbLog.select('bytepodUserSettings',
-                    () => db.select().from(bytepodUserSettings).where(and(
-                        eq(bytepodUserSettings.userId, member.id),
-                        eq(bytepodUserSettings.guildId, guild.id)
-                    )).get(),
-                    { userId: member.id, guildId: guild.id }
-                );
-                const autoLock = userSettings?.autoLock || false;
-
-                // Determine Category
-                const categoryId = guildData.voiceHubCategoryId || newState.channel.parentId;
-
                 // Late duplicate join-hub events can arrive after the user was moved
                 // by an earlier create flow. Re-check before creating anything.
                 const currentVoice = guild.voiceStates.cache.get(member.id);
@@ -421,7 +374,7 @@ module.exports = {
                     }
 
                     logger.info(`Cleaning up stale BytePod row ${existingOwnedPod.channelId} for ${member.user.tag} before creating a new pod`);
-                    pendingOwnershipTransfers.delete(existingOwnedPod.channelId);
+                    cancelOwnershipTransfer(existingOwnedPod.channelId);
                     podStatsTracker.delete(existingOwnedPod.channelId);
                     await dbLog.delete('bytepodActiveSessions',
                         () => db.delete(bytepodActiveSessions).where(eq(bytepodActiveSessions.podId, existingOwnedPod.channelId)),
@@ -433,7 +386,22 @@ module.exports = {
                     );
                 }
 
+                // Fetch User Settings
+                const userSettings = await dbLog.select('bytepodUserSettings',
+                    () => db.select().from(bytepodUserSettings).where(and(
+                        eq(bytepodUserSettings.userId, member.id),
+                        eq(bytepodUserSettings.guildId, guild.id)
+                    )).get(),
+                    { userId: member.id, guildId: guild.id }
+                );
+                const autoLock = userSettings?.autoLock || false;
+
                 // Create Channel
+                if (guild.voiceStates.cache.get(member.id)?.channelId !== hubId) {
+                    logger.debug(`BytePod creation skipped for ${member.user.tag}: no longer in hub after settings lookup`);
+                    return;
+                }
+                const categoryId = guildData.voiceHubCategoryId || newState.channel.parentId;
                 const nameStyle = userSettings?.podNameStyle || 'username';
                 const channelName = (nameStyle === 'random'
                     ? getRandomPodName()
@@ -517,18 +485,30 @@ module.exports = {
                     () => listPresets(member.id, guild.id, MAX_PRESETS + 1),
                     { userId: member.id, guildId: guild.id }
                 );
-                for (const preset of presets.slice(0, MAX_PRESETS)) {
-                    try {
-                        const targetMember = await guild.members.fetch(preset.targetUserId).catch(() => null);
-                        const targetUser = targetMember ? targetMember.user : await guild.client.users.fetch(preset.targetUserId).catch(() => null);
-
-                        if (targetUser) {
-                            await newChannel.permissionOverwrites.edit(targetUser, { Connect: true });
-                        } else {
-                            logger.warn(`Could not find user ${preset.targetUserId} for whitelist preset.`);
+                const presetIds = presets.slice(0, MAX_PRESETS).map(preset => preset.targetUserId);
+                // Resolve members concurrently in bounded batches and apply overwrites in preset order.
+                const batchSize = 10;
+                for (let start = 0; start < presetIds.length; start += batchSize) {
+                    const targets = presetIds.slice(start, start + batchSize).map(async id => {
+                        try {
+                            const target = guild.members.cache.get(id)
+                                || await guild.members.fetch(id).catch(() => null);
+                            const user = target?.user || await guild.client.users.fetch(id).catch(() => null);
+                            if (!user) logger.warn(`Could not find user ${id} for whitelist preset.`);
+                            return { id, user };
+                        } catch (error) {
+                            logger.error(`Failed to resolve whitelist preset for ${id}: ${error}`);
+                            return { id, user: null };
                         }
-                    } catch (e) {
-                        logger.error(`Failed to apply whitelist preset for ${preset.targetUserId}: ${e}`);
+                    });
+                    for (const target of targets) {
+                        const { id, user } = await target;
+                        if (!user) continue;
+                        try {
+                            await newChannel.permissionOverwrites.edit(user, { Connect: true });
+                        } catch (error) {
+                            logger.error(`Failed to apply whitelist preset for ${id}: ${error}`);
+                        }
                     }
                 }
 
@@ -604,69 +584,54 @@ module.exports = {
                 logger.debug(`[Voice State] User ${member.id} joined BytePod ${joinedChannelId} (owner: ${podData.ownerId}, originalOwner: ${podData.originalOwnerId})`);
                 const channel = newState.channel;
 
-                // Case 1: Owner returned during grace period - cancel transfer
-                if (podData.ownerId === member.id && podData.ownerLeftAt) {
-                    logger.info(`BytePod owner ${member.id} returned to ${joinedChannelId}, cancelling ownership transfer`);
-
-                    // Cancel pending timeout
-                    if (pendingOwnershipTransfers.has(joinedChannelId)) {
-                        clearTimeout(pendingOwnershipTransfers.get(joinedChannelId));
-                        pendingOwnershipTransfers.delete(joinedChannelId);
-                    }
-
-                    // Clear ownerLeftAt in DB
-                    await dbLog.update('bytepods',
-                        () => db.update(bytepods)
-                            .set({ ownerLeftAt: null })
-                            .where(eq(bytepods.channelId, joinedChannelId)),
-                        { podId: joinedChannelId, userId: member.id, operation: 'ownerReturned' }
-                    );
-
-                    // Notify channel
-                    try {
-                        await channel.send({
-                            embeds: [embeds.success('Owner Returned', `<@${member.id}> has returned. Ownership transfer cancelled.`)]
-                        });
-                    } catch (e) { }
-                }
-
                 // Case 2: Original owner rejoins AFTER ownership was transferred
                 // (They are originalOwnerId but NOT ownerId, and transfer already happened)
-                else if (
+                if (
                     podData.originalOwnerId === member.id &&
                     podData.ownerId !== member.id &&
                     !podData.ownerLeftAt && // Transfer already completed (not in grace period)
                     !podData.reclaimRequestPending // No pending request already
                 ) {
-                    // Send reclaim prompt in channel
-                    const { ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
-
-                    const reclaimRow = new ActionRowBuilder().addComponents(
-                        new ButtonBuilder()
-                            .setCustomId(`bytepod_reclaim_request_${joinedChannelId}_${member.id}`)
-                            .setLabel('Request Ownership Back')
-                            .setStyle(ButtonStyle.Primary)
-                            .setEmoji('👑')
+                    // Reserve the prompt before sending so concurrent joins can only send one.
+                    const eligible = and(
+                        eq(bytepods.channelId, joinedChannelId),
+                        eq(bytepods.originalOwnerId, member.id),
+                        eq(bytepods.ownerId, podData.ownerId),
+                        or(isNull(bytepods.ownerLeftAt), eq(bytepods.ownerLeftAt, 0))
                     );
-
                     try {
-                        await channel.send({
-                            content: `<@${member.id}>`,
-                            embeds: [embeds.info('Welcome Back!', `You originally created this BytePod. Would you like to request ownership back from <@${podData.ownerId}>?`)],
-                            components: [reclaimRow]
-                        });
-
-                        // Mark request as pending to prevent duplicate prompts
-                        await dbLog.update('bytepods',
-                            () => db.update(bytepods)
-                                .set({ reclaimRequestPending: true })
-                                .where(eq(bytepods.channelId, joinedChannelId)),
+                        const claimed = await dbLog.update('bytepods',
+                            () => db.update(bytepods).set({ reclaimRequestPending: true })
+                                .where(and(eligible, or(isNull(bytepods.reclaimRequestPending),
+                                    eq(bytepods.reclaimRequestPending, false)))).run(),
                             { podId: joinedChannelId, userId: member.id, operation: 'reclaimRequest' }
                         );
-
-                        logger.info(`Sent ownership reclaim prompt to ${member.id} for pod ${joinedChannelId}`);
-                    } catch (e) {
-                        logger.error(`Failed to send reclaim prompt: ${e.message}`);
+                        if (claimed.changes) {
+                            reclaimReservationsSinceBoot.add(joinedChannelId);
+                            try {
+                                await channel.send({
+                                    content: `<@${member.id}>`,
+                                    embeds: [embeds.info('Welcome Back!', `You originally created this BytePod. Would you like to request ownership back from <@${podData.ownerId}>?`)],
+                                    components: [getReclaimRow(joinedChannelId, member.id)]
+                                });
+                            } catch (error) {
+                                // Release our undelivered reservation even if the owner has since left or returned.
+                                await dbLog.update('bytepods',
+                                    () => db.update(bytepods).set({ reclaimRequestPending: false }).where(and(
+                                        eq(bytepods.channelId, joinedChannelId),
+                                        eq(bytepods.originalOwnerId, member.id),
+                                        eq(bytepods.ownerId, podData.ownerId),
+                                        eq(bytepods.reclaimRequestPending, true)
+                                    )),
+                                    { podId: joinedChannelId, userId: member.id, operation: 'reclaimPromptFailed' }
+                                );
+                                reclaimReservationsSinceBoot.delete(joinedChannelId);
+                                throw error;
+                            }
+                            logger.info(`Sent ownership reclaim prompt to ${member.id} for pod ${joinedChannelId}`);
+                        }
+                    } catch (error) {
+                        logger.error(`Failed to send reclaim prompt: ${error.message}`);
                     }
                 }
                 // Case 3: Backfill originalOwnerId for old pods that don't have it set
@@ -675,33 +640,21 @@ module.exports = {
                     await dbLog.update('bytepods',
                         () => db.update(bytepods)
                             .set({ originalOwnerId: member.id })
-                            .where(eq(bytepods.channelId, joinedChannelId)),
+                            .where(and(eq(bytepods.channelId, joinedChannelId), isNull(bytepods.originalOwnerId))),
                         { podId: joinedChannelId, userId: member.id, operation: 'backfillOriginalOwner' }
                     );
                     logger.info(`Backfilled originalOwnerId for pod ${joinedChannelId}`);
                 }
 
-                // Start voice session for this user
-                const existingSession = await dbLog.select('bytepodActiveSessions',
-                    () => db.select().from(bytepodActiveSessions)
-                        .where(and(
-                            eq(bytepodActiveSessions.podId, joinedChannelId),
-                            eq(bytepodActiveSessions.userId, member.id)
-                        )).get(),
-                    { podId: joinedChannelId, userId: member.id }
+                // Start a session only if one does not already exist for this user and pod.
+                await dbLog.insert('bytepodActiveSessions',
+                    () => db.run(sql`INSERT INTO ${bytepodActiveSessions} (pod_id, user_id, guild_id, start_time)
+                        SELECT ${joinedChannelId}, ${member.id}, ${guild.id}, ${Date.now()}
+                        WHERE NOT EXISTS (SELECT 1 FROM ${bytepodActiveSessions}
+                            WHERE ${bytepodActiveSessions.podId} = ${joinedChannelId}
+                            AND ${bytepodActiveSessions.userId} = ${member.id})`),
+                    { podId: joinedChannelId, userId: member.id, guildId: guild.id }
                 );
-
-                if (!existingSession) {
-                    await dbLog.insert('bytepodActiveSessions',
-                        () => db.insert(bytepodActiveSessions).values({
-                            podId: joinedChannelId,
-                            userId: member.id,
-                            guildId: guild.id,
-                            startTime: Date.now()
-                        }),
-                        { podId: joinedChannelId, userId: member.id, guildId: guild.id }
-                    );
-                }
 
                 // Update stats tracker
                 let stats = podStatsTracker.get(joinedChannelId);
@@ -803,12 +756,7 @@ module.exports = {
                     podStatsTracker.delete(leftChannelId);
 
                     // Finalize any remaining sessions and clean up
-                    const remainingSessions = await dbLog.select('bytepodActiveSessions',
-                        () => db.select().from(bytepodActiveSessions)
-                            .where(eq(bytepodActiveSessions.podId, leftChannelId)),
-                        { podId: leftChannelId, operation: 'orphanCleanup' }
-                    );
-                    for (const s of remainingSessions) {
+                    for (const s of await selectPodSessions(leftChannelId, 'orphanCleanup')) {
                         await finalizeVoiceSession(s, newState.client);
                     }
 
@@ -827,17 +775,11 @@ module.exports = {
 
                     // --- GENERATE SESSION SUMMARY ---
                     try {
-                        // Get all sessions for this pod
-                        const sessions = await dbLog.select('bytepodActiveSessions',
-                            () => db.select().from(bytepodActiveSessions)
-                                .where(eq(bytepodActiveSessions.podId, leftChannelId)),
-                            { podId: leftChannelId }
-                        );
-
                         // Get stats from tracker or reconstruct
                         let stats = podStatsTracker.get(leftChannelId);
                         if (!stats) {
                             // Bot restart fallback: can't recover past durations, use active sessions for what's left
+                            const sessions = await selectPodSessions(leftChannelId, 'summaryFallback');
                             const activeDurations = new Map();
                             const visitorIds = new Set();
                             for (const s of sessions) {
@@ -927,12 +869,7 @@ module.exports = {
 
                     try {
                         // Finalize any remaining sessions
-                        const remainingSessions = await dbLog.select('bytepodActiveSessions',
-                            () => db.select().from(bytepodActiveSessions)
-                                .where(eq(bytepodActiveSessions.podId, leftChannelId)),
-                            { podId: leftChannelId, operation: 'finalCleanup' }
-                        );
-                        for (const s of remainingSessions) {
+                        for (const s of await selectPodSessions(leftChannelId, 'finalCleanup')) {
                             await finalizeVoiceSession(s, newState.client);
                         }
 
@@ -959,34 +896,6 @@ module.exports = {
                             logger.error(`Failed to cleanup BytePod ${leftChannelId}: ${error}`);
                         }
                     }
-                } else if (channel && channel.members.size > 0 && podData.ownerId === member.id) {
-                    // --- OWNER LEFT BUT OTHERS REMAIN: SCHEDULE TRANSFER ---
-
-                    // Defensive check: Verify owner is actually absent (Discord sometimes sends false leave events)
-                    const freshChannel = await guild.channels.fetch(leftChannelId).catch(() => null);
-                    if (!freshChannel) {
-                        logger.debug(`Channel ${leftChannelId} no longer exists, skipping transfer logic`);
-                        return;
-                    }
-
-                    if (freshChannel.members.has(member.id)) {
-                        logger.warn(`[FALSE LEAVE] Owner ${member.id} appears to still be in channel ${leftChannelId} despite leave event. Skipping transfer.`);
-                        logger.debug(`[FALSE LEAVE] Channel members: ${Array.from(freshChannel.members.keys()).join(', ')}`);
-                        return;
-                    }
-
-                    logger.info(`BytePod owner ${member.id} left channel ${leftChannelId} (verified absent), scheduling ownership transfer in 5 minutes`);
-                    logger.debug(`Remaining members: ${Array.from(freshChannel.members.keys()).join(', ')}`);
-
-                    // Mark owner as left in DB
-                    await dbLog.update('bytepods',
-                        () => db.update(bytepods)
-                            .set({ ownerLeftAt: Date.now() })
-                            .where(eq(bytepods.channelId, leftChannelId)),
-                        { podId: leftChannelId, userId: member.id, operation: 'ownerLeft' }
-                    );
-
-                    scheduleOwnershipTransfer(guild, leftChannelId);
                 }
             }
         }

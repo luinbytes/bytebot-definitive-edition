@@ -31,10 +31,6 @@ function timestamp() {
     return new Date().toLocaleString();
 }
 
-function timestampISO() {
-    return new Date().toISOString();
-}
-
 function getLogFileName() {
     const date = new Date().toISOString().split('T')[0]; // YYYY-MM-DD
     return path.join(logDir, `bytebot-${date}.log`);
@@ -115,44 +111,23 @@ function formatError(err) {
     return lines.join('\n');
 }
 
+function log(level, color, message, module) {
+    if (config.logging?.console) {
+        const moduleTag = module ? chalk.cyan(`[${module}]`) + ' ' : '';
+        console.log(`${chalk.gray(`[${timestamp()}]`)} ${color(`[${level}]`)} ${moduleTag}${message}`);
+    }
+    writeToFile(level, message, module);
+}
+
 const logger = {
-    info: (msg, module = null) => {
-        const moduleTag = module ? chalk.cyan(`[${module}]`) + ' ' : '';
-        if (config.logging?.console) {
-            console.log(`${chalk.gray(`[${timestamp()}]`)} ${chalk.blue('[INFO]')} ${moduleTag}${msg}`);
-        }
-        writeToFile('INFO', msg, module);
-    },
-    success: (msg, module = null) => {
-        const moduleTag = module ? chalk.cyan(`[${module}]`) + ' ' : '';
-        if (config.logging?.console) {
-            console.log(`${chalk.gray(`[${timestamp()}]`)} ${chalk.green('[SUCCESS]')} ${moduleTag}${msg}`);
-        }
-        writeToFile('SUCCESS', msg, module);
-    },
-    warn: (msg, module = null) => {
-        const moduleTag = module ? chalk.cyan(`[${module}]`) + ' ' : '';
-        if (config.logging?.console) {
-            console.log(`${chalk.gray(`[${timestamp()}]`)} ${chalk.yellow('[WARN]')} ${moduleTag}${msg}`);
-        }
-        writeToFile('WARN', msg, module);
-    },
+    info: log.bind(null, 'INFO', chalk.blue),
+    success: log.bind(null, 'SUCCESS', chalk.green),
+    warn: log.bind(null, 'WARN', chalk.yellow),
     error: (msg, module = null) => {
-        const moduleTag = module ? chalk.cyan(`[${module}]`) + ' ' : '';
         // If it's an Error object, format it nicely with full details
-        const formatted = msg instanceof Error ? formatError(msg) : msg;
-        if (config.logging?.console) {
-            console.log(`${chalk.gray(`[${timestamp()}]`)} ${chalk.red('[ERROR]')} ${moduleTag}${formatted}`);
-        }
-        writeToFile('ERROR', formatted, module);
+        log('ERROR', chalk.red, msg instanceof Error ? formatError(msg) : msg, module);
     },
-    debug: (msg, module = null) => {
-        const moduleTag = module ? chalk.cyan(`[${module}]`) + ' ' : '';
-        if (config.logging?.console) {
-            console.log(`${chalk.gray(`[${timestamp()}]`)} ${chalk.magenta('[DEBUG]')} ${moduleTag}${msg}`);
-        }
-        writeToFile('DEBUG', msg, module);
-    },
+    debug: log.bind(null, 'DEBUG', chalk.magenta),
 
     /**
      * Log an error with additional context

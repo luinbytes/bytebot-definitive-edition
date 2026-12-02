@@ -316,10 +316,8 @@ module.exports = {
 
         switch (legacyInteraction.options.getSubcommand()) {
             case 'ban':
-                await handleBan(legacyInteraction);
-                break;
             case 'kick':
-                await handleKick(legacyInteraction);
+                await handleRemoval(legacyInteraction, subcommand);
                 break;
             case 'timeout':
                 await handleTimeout(legacyInteraction);
@@ -1034,9 +1032,9 @@ async function handleCase(interaction, subcommand) {
 }
 
 /**
- * Handle /mod ban
+ * Handle /mod ban and kick
  */
-async function handleBan(interaction) {
+async function handleRemoval(interaction, action) {
     const target = interaction.options.getMember('target');
     const reason = interaction.options.getString('reason') ?? 'No reason provided';
 
@@ -1053,9 +1051,10 @@ async function handleBan(interaction) {
         });
     }
 
-    if (!target.bannable) {
+    const ban = action === 'ban';
+    if (!(ban ? target.bannable : target.kickable)) {
         return interaction.editReply({
-            embeds: [embeds.error('Error', 'I cannot ban this user. They might have a higher role than me.')]
+            embeds: [embeds.error('Error', `I cannot ${action} this user. They might have a higher role than me.`)]
         });
     }
 
@@ -1063,59 +1062,16 @@ async function handleBan(interaction) {
         const moderationCase = await executeMemberAction({
             guild: interaction.guild,
             executor: interaction.member,
-            action: 'BAN',
+            action: action.toUpperCase(),
             reason,
             target
         });
 
         await interaction.editReply({
-            embeds: [embeds.success('Member Banned', caseDescription(moderationCase))]
+            embeds: [embeds.success(ban ? 'Member Banned' : 'Member Kicked', caseDescription(moderationCase))]
         });
     } catch (error) {
-        await handleCommandError(error, interaction, 'banning member');
-    }
-}
-
-/**
- * Handle /mod kick
- */
-async function handleKick(interaction) {
-    const target = interaction.options.getMember('target');
-    const reason = interaction.options.getString('reason') ?? 'No reason provided';
-
-    if (!target) {
-        return interaction.editReply({
-            embeds: [embeds.error('Error', 'Target member not found.')]
-        });
-    }
-
-    const hierarchy = validateHierarchy(interaction.member, target);
-    if (!hierarchy.valid) {
-        return interaction.editReply({
-            embeds: [embeds.error('Cannot Moderate', hierarchy.error)]
-        });
-    }
-
-    if (!target.kickable) {
-        return interaction.editReply({
-            embeds: [embeds.error('Error', 'I cannot kick this user. They might have a higher role than me.')]
-        });
-    }
-
-    try {
-        const moderationCase = await executeMemberAction({
-            guild: interaction.guild,
-            executor: interaction.member,
-            target,
-            action: 'KICK',
-            reason
-        });
-
-        await interaction.editReply({
-            embeds: [embeds.success('Member Kicked', caseDescription(moderationCase))]
-        });
-    } catch (error) {
-        await handleCommandError(error, interaction, 'kicking member');
+        await handleCommandError(error, interaction, ban ? 'banning member' : 'kicking member');
     }
 }
 

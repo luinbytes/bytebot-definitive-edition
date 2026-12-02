@@ -74,14 +74,8 @@ async function handlePaginationInteraction({ message, interaction, renderPage, t
         }
 
         // Render new page
-        const newEmbed = await renderPage(currentPage);
-        const newButtons = createPaginationButtons(currentPage, totalPages, customIdPrefix);
-
-        await buttonInteraction.update({
-            embeds: [newEmbed],
-            components: [newButtons],
-            allowedMentions: { parse: [] }
-        });
+        const embed = await renderPage(currentPage);
+        await buttonInteraction.update(pagePayload(embed, [createPaginationButtons(currentPage, totalPages, customIdPrefix)]));
     });
 
     collector.on('end', () => {
@@ -106,6 +100,10 @@ function paginateArray(items, pageSize) {
     return pages;
 }
 
+function pagePayload(embed, components) {
+    return { embeds: [embed], components, allowedMentions: { parse: [] } };
+}
+
 /**
  * Create and send a paginated message (convenience function)
  * Combines rendering, button creation, and collector setup
@@ -125,9 +123,7 @@ async function sendPaginatedMessage({ interaction, renderPage, totalPages, custo
     // Only show buttons if there are multiple pages
     const components = totalPages > 1 ? [createPaginationButtons(initialPage, totalPages, customIdPrefix)] : [];
 
-    const message = deferred
-        ? await interaction.editReply({ embeds: [firstEmbed], components, allowedMentions: { parse: [] } })
-        : await interaction.reply({ embeds: [firstEmbed], components, allowedMentions: { parse: [] } });
+    const message = await interaction[deferred ? 'editReply' : 'reply'](pagePayload(firstEmbed, components));
 
     // Set up collector if multiple pages
     if (totalPages > 1) {

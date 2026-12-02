@@ -1,5 +1,5 @@
 const { PermissionFlagsBits } = require('discord.js');
-const { and, desc, eq, inArray } = require('drizzle-orm');
+const { and, desc, eq, inArray, placeholder } = require('drizzle-orm');
 const { db } = require('../database');
 const {
     guilds,
@@ -66,12 +66,7 @@ function hasAnyPermission(member, permissions) {
     return permissions.some(permission => member.permissions?.has(permission));
 }
 
-async function getConfigByChannel(channelId) {
-    return db.select()
-        .from(honeypotConfig)
-        .where(and(eq(honeypotConfig.channelId, channelId), eq(honeypotConfig.enabled, true)))
-        .get();
-}
+let getConfigByChannel;
 
 async function isExempt(message) {
     const { guild, member, author } = message;
@@ -227,7 +222,11 @@ async function updateShameBoard(guild, config) {
 async function handleHoneypotMessage(message) {
     if (!message.guild || message.author?.bot || message.system || message.webhookId) return false;
 
-    const config = await getConfigByChannel(message.channelId);
+    if (!message.channelId) return false;
+    getConfigByChannel ??= db.select().from(honeypotConfig)
+        .where(and(eq(honeypotConfig.channelId, placeholder('channelId')), eq(honeypotConfig.enabled, true)))
+        .prepare();
+    const config = getConfigByChannel.get({ channelId: message.channelId });
     if (!config) return false;
 
     const snippet = sanitizeSnippet(message.content);
@@ -276,8 +275,6 @@ module.exports = {
     CHANNEL_TOPIC,
     DELETE_MESSAGE_SECONDS,
     REQUIRED_BOT_PERMISSIONS,
-    SUCCESS_STATUSES,
-    buildAttachmentSummary,
     buildBanReason,
     buildShameBoardEmbed,
     buildWarningEmbed,

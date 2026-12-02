@@ -5,7 +5,6 @@ const mockDbLog = {
     delete: jest.fn()
 };
 const mockRecordActivity = jest.fn();
-const mockScheduleOwnershipTransfer = jest.fn();
 const mockRecoverPendingIncidents = jest.fn().mockResolvedValue({ recovered: 0, remaining: 0, retryAfterMs: null, failures: [] });
 const mockAnalyticsInstances = [];
 
@@ -31,9 +30,6 @@ jest.mock('../src/services/activityStreakService', () => jest.fn().mockImplement
     cleanupOrphanedRoles: jest.fn().mockResolvedValue(undefined),
     recordActivity: mockRecordActivity
 })));
-jest.mock('../src/events/voiceStateUpdate', () => ({
-    scheduleOwnershipTransfer: mockScheduleOwnershipTransfer
-}));
 jest.mock('../src/services/antinukeService', () => ({
     recoverPendingIncidents: mockRecoverPendingIncidents
 }));
@@ -175,33 +171,6 @@ describe('ready event recovery', () => {
 
         expect(mockRecordActivity).not.toHaveBeenCalled();
     });
-
-    test('resumes a pending BytePod ownership transfer', async () => {
-        const ownerLeftAt = Date.now() - 60000;
-        const pod = {
-            channelId: 'pod-1', guildId: 'guild-1', ownerId: 'owner-1', ownerLeftAt
-        };
-        mockDbLog.select.mockImplementation(async (table) => {
-            if (table === 'bytepodActiveSessions') return [];
-            if (table === 'bytepods') return [pod];
-            return null;
-        });
-        const channel = {
-            members: new Map([['member-1', { id: 'member-1' }]]),
-            delete: jest.fn()
-        };
-        const guild = { channels: { fetch: jest.fn().mockResolvedValue(channel) } };
-        const client = makeClient(jest.fn().mockResolvedValue(guild));
-
-        await ready.execute(client);
-
-        expect(mockScheduleOwnershipTransfer).toHaveBeenCalledWith(
-            guild,
-            'pod-1',
-            expect.any(Number)
-        );
-        expect(mockScheduleOwnershipTransfer.mock.calls[0][2]).toBeLessThanOrEqual(240000);
-    });
 });
 
 describe('independent service startup recovery', () => {
@@ -217,6 +186,7 @@ describe('independent service startup recovery', () => {
         await database.runMigrations();
         Object.assign(require('../src/database'), database);
         mockDbLog.select.mockResolvedValue([]);
+        mockDbLog.update.mockResolvedValue(undefined);
         mockRecoverPendingIncidents.mockResolvedValue({ recovered: 0, remaining: 0, retryAfterMs: null, failures: [] });
         client = makeClient(jest.fn());
         client.user.id = 'bot';
@@ -237,6 +207,32 @@ describe('independent service startup recovery', () => {
         delete process.env.DATABASE_URL;
         jest.clearAllTimers();
         jest.useRealTimers();
+    });
+
+    test('resumes a pending BytePod ownership transfer', async () => {
+        const { PermissionsBitField } = require('discord.js');
+        database.sqlite.exec(`INSERT INTO bytepods (channel_id, guild_id, owner_id, owner_left_at)
+            VALUES ('pod-1', 'guild-1', 'owner-1', ${Date.now() - 60000})`);
+        mockDbLog.select.mockImplementation(async (table, fn) => (table === 'bytepods' ? fn() : []));
+        mockDbLog.update.mockImplementation(async (_table, fn) => fn());
+        const members = new Map([['member-1', { id: 'member-1', user: { bot: false } }]]);
+        members.find = fn => [...members.values()].find(fn);
+        const owner = { id: 'owner-1', type: 1, deny: new PermissionsBitField(), allow: new PermissionsBitField(['Connect', 'ManageChannels', 'MoveMembers']) };
+        const channel = {
+            id: 'pod-1', guild: { id: 'guild-1' }, userLimit: 0, members,
+            send: jest.fn().mockResolvedValue(undefined), delete: jest.fn(),
+            permissionOverwrites: { cache: new Map([['owner-1', owner]]), edit: jest.fn().mockResolvedValue(undefined) }
+        };
+        const guild = { id: 'guild-1', channels: { fetch: jest.fn().mockResolvedValue(channel) } };
+        client = makeClient(jest.fn().mockResolvedValue(guild));
+        const owners = () => database.sqlite.prepare('SELECT owner_id AS o FROM bytepods').get().o;
+
+        await require('../src/events/ready').execute(client);
+        client.stopReadyTasks();
+        await jest.advanceTimersByTimeAsync(4 * 60 * 1000 - 1);
+        expect(owners()).toBe('owner-1');
+        await jest.advanceTimersByTimeAsync(1);
+        expect(owners()).toBe('member-1');
     });
 
     function expiredGiveaway() {

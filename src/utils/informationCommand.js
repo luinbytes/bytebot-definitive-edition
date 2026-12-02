@@ -79,11 +79,10 @@ async function executeServerLookup(interaction, client) {
     const group = interaction.options.getSubcommandGroup(false);
     const action = interaction.options.getSubcommand();
     if (group === 'role') {
-        const fallback = interaction.member?.roles?.cache
+        const role = interaction.options.getRole('role') || interaction.member?.roles?.cache
             ?.filter(role => role.id !== interaction.guild.id)
             ?.sort((left, right) => right.position - left.position)
             ?.first?.();
-        const role = interaction.options.getRole('role') || fallback;
         if (!role) throw new UserFacingError('Provide a role to view.');
         if (action === 'members') {
             const total = role.members.size;

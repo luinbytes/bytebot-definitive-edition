@@ -81,6 +81,33 @@ describe('giveaway platform', () => {
         expect(() => service.enter(giveaway.id, member('missing', []))).toThrow('required role');
     });
 
+    test('rechecks current eligibility at draw time while preserving entry weights and exclusion order', () => {
+        const giveaway = service.reserveGiveaway({ guildId: 'guild1', channelId: 'channel1', hostId: 'admin',
+            duration: '10s', winnerCount: 2, prize: 'Nitro', requiredRoleId: 'required', minLevel: 5, maxLevel: 10 });
+        service.attachMessage(giveaway.id, 'message1');
+        const member = (id, roles = ['required']) => ({ id, user: { bot: false }, roles: { cache: new Map(roles.map(role => [role, {}])) } });
+        service.setRoleLimit('guild1', 'weighted', 3, 'admin');
+        for (const id of ['a', 'b', 'c', 'd', 'e', 'f', 'g']) {
+            service.setMemberLevel('guild1', id, 5);
+            service.enter(giveaway.id, member(id));
+        }
+        service.enter(giveaway.id, member('g', ['required', 'weighted']));
+        service.toggleBlacklist('guild1', 'blocked', 'admin');
+        service.setMemberLevel('guild1', 'd', 4);
+        service.setMemberLevel('guild1', 'e', 11);
+        const members = [member('b', ['blocked']), member('c', []), member('d'), member('e'), member('f'), member('g')];
+        expect(service.candidates(giveaway, members, ['a'])).toEqual({
+            candidates: [{ userId: 'f', entries: 1 }, { userId: 'g', entries: 2 }],
+            exclusions: [
+                { userId: 'a', reason: 'previous_winner' },
+                { userId: 'b', reason: 'One of your roles is blacklisted from giveaways.' },
+                { userId: 'c', reason: 'You need the required role to enter this giveaway.' },
+                { userId: 'd', reason: 'You need to be at least level 5 to enter.' },
+                { userId: 'e', reason: 'You must be at or below level 10 to enter.' }
+            ]
+        });
+    });
+
     test('creates one immutable first winner round and unique weighted winners', () => {
         const giveaway = service.reserveGiveaway({ guildId: 'guild1', channelId: 'channel1', hostId: 'admin',
             duration: '10s', winnerCount: 2, prize: 'Nitro' });

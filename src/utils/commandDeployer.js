@@ -1,58 +1,8 @@
 const { REST, Routes } = require('discord.js');
-const path = require('path');
 const logger = require('./logger');
-const { glob } = require('glob');
-const crypto = require('crypto');
-const fs = require('fs');
-const { shouldRegisterCommand } = require('./commandRegistration');
-
-const COMMAND_CACHE_FILE = '.command-cache.json';
-
-/**
- * Load all commands from the commands directory
- * @returns {Promise<{commands: Array, hash: string}>}
- */
-async function loadCommands() {
-    const commands = [];
-
-    // Load Slash Commands
-    const commandFiles = await glob('src/commands/**/!(context-menus)/*.js');
-
-    for (const file of commandFiles) {
-        const filePath = path.resolve(file);
-        // Clear require cache to get latest version
-        delete require.cache[filePath];
-        const command = require(filePath);
-
-        if ('data' in command && 'execute' in command && shouldRegisterCommand(command)) {
-            commands.push(command.data.toJSON());
-        }
-    }
-
-    // Load Context Menus
-    const contextMenuFiles = await glob('src/commands/context-menus/*.js');
-
-    for (const file of contextMenuFiles) {
-        const filePath = path.resolve(file);
-        // Clear require cache to get latest version
-        delete require.cache[filePath];
-        const menu = require(filePath);
-
-        if ('data' in menu && 'execute' in menu) {
-            commands.push(menu.data.toJSON());
-        }
-    }
-
-    // Sort commands by name to ensure consistent hash
-    const sortedCommands = commands.slice().sort((a, b) => a.name.localeCompare(b.name));
-
-    // Calculate hash of all commands
-    const commandHash = crypto.createHash('sha256')
-        .update(JSON.stringify(sortedCommands))
-        .digest('hex');
-
-    return { commands, hash: commandHash };
-}
+const {
+    loadCommandDefinitions: loadCommands, registerCommands, withRequestTimeout, writeCommandCache
+} = require('./commandRegistration');
 
 /**
  * Deploy commands to Discord
@@ -85,24 +35,16 @@ async function deployCommands(scope = 'guild', guildId = null) {
         logger.info(`Deploying ${commands.length} commands ${scopeDescription}...`);
 
         // Deploy with timeout
-        const registrationPromise = rest.put(route, { body: commands });
-        const timeoutPromise = new Promise((_, reject) =>
-            setTimeout(() => reject(new Error('TIMEOUT')), 30000)
-        );
-
-        const data = await Promise.race([registrationPromise, timeoutPromise]);
+        const data = await registerCommands(rest, route, commands);
 
         // Update cache
-        const cachePath = path.resolve(COMMAND_CACHE_FILE);
-        fs.writeFileSync(COMMAND_CACHE_FILE, JSON.stringify({
-            hash,
-            timestamp: Date.now(),
+        await writeCommandCache(hash, {
             lastDeployment: {
                 scope,
                 guildId: scope === 'guild' ? guildId : null,
                 count: data.length
             }
-        }));
+        });
 
         logger.success(`Successfully deployed ${data.length} commands ${scopeDescription}`);
         logger.debug(`Cache updated with hash: ${hash.substring(0, 12)}...`);
@@ -129,26 +71,16 @@ async function deployCommands(scope = 'guild', guildId = null) {
     }
 }
 
-/**
- * Get cached command hash
- * @returns {string|null}
- */
-function getCachedHash() {
-    try {
-        if (fs.existsSync(COMMAND_CACHE_FILE)) {
-            const cache = JSON.parse(fs.readFileSync(COMMAND_CACHE_FILE, 'utf8'));
-            return cache.hash;
-        }
-    } catch (err) {
-        logger.debug(`Could not load command cache: ${err.message}`);
-    }
-    return null;
+// Other GET errors stay non-fatal (counted as 0); only a timeout stops /deploy.
+function timedOutResult() {
+    logger.error('Timed out after 30 seconds checking existing commands');
+    return { global: 0, guild: 0, hasDuplicates: false, timedOut: true };
 }
 
 /**
  * Check for existing command registrations and detect duplicates
  * @param {string} guildId - Guild ID to check (optional)
- * @returns {Promise<{global: number, guild: number, hasDuplicates: boolean}>}
+ * @returns {Promise<{global: number, guild: number, hasDuplicates: boolean, timedOut?: boolean}>}
  */
 async function checkExistingRegistrations(guildId = null) {
     try {
@@ -157,11 +89,12 @@ async function checkExistingRegistrations(guildId = null) {
         // Check global commands
         let globalCount = 0;
         try {
-            const globalCommands = await rest.get(
-                Routes.applicationCommands(process.env.CLIENT_ID)
-            );
+            const globalCommands = await withRequestTimeout(signal => rest.get(
+                Routes.applicationCommands(process.env.CLIENT_ID), { signal }
+            ));
             globalCount = globalCommands.length;
         } catch (err) {
+            if (err.message === 'TIMEOUT') return timedOutResult();
             logger.debug(`Could not fetch global commands: ${err.message}`);
         }
 
@@ -169,11 +102,12 @@ async function checkExistingRegistrations(guildId = null) {
         let guildCount = 0;
         if (guildId) {
             try {
-                const guildCommands = await rest.get(
-                    Routes.applicationGuildCommands(process.env.CLIENT_ID, guildId)
-                );
+                const guildCommands = await withRequestTimeout(signal => rest.get(
+                    Routes.applicationGuildCommands(process.env.CLIENT_ID, guildId), { signal }
+                ));
                 guildCount = guildCommands.length;
             } catch (err) {
+                if (err.message === 'TIMEOUT') return timedOutResult();
                 logger.debug(`Could not fetch guild commands: ${err.message}`);
             }
         }
@@ -190,6 +124,5 @@ async function checkExistingRegistrations(guildId = null) {
 module.exports = {
     loadCommands,
     deployCommands,
-    getCachedHash,
     checkExistingRegistrations
 };

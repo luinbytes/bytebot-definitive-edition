@@ -5,7 +5,7 @@ const {
 } = require('discord.js');
 const crypto = require('crypto');
 const config = require('../utils/config');
-const { and, eq } = require('drizzle-orm');
+const { and, count, eq } = require('drizzle-orm');
 const { db } = require('../database');
 const { automationRules } = require('../database/schema');
 const { parseEmbedScript, renderTemplate } = require('./lifecycleMessageService');
@@ -90,12 +90,12 @@ function nodes(source) {
     return result;
 }
 
-function validateLegacy(script) {
+function validateLegacy(directives) {
     let embeds = 0;
     let fields = 0;
     let total = 0;
     const limits = { title: 256, description: 4096, footer: 2048, author: 256 };
-    for (const node of nodes(script)) {
+    for (const node of directives) {
         if (node.name === 'content' && node.value.length > 2000) throw new Error('Message content cannot exceed 2000 characters.');
         if (node.name === 'embed') {
             embeds += 1;
@@ -140,8 +140,7 @@ function optionsFor(value) {
     return { parts, options };
 }
 
-function buttonFor(value, context) {
-    const { parts, options } = optionsFor(value);
+function buttonFor({ parts, options }, context) {
     const url = options.url || parts.find(part => /^https?:\/\//i.test(part));
     const unsupportedUrl = !url && parts.find(part => /^[a-z][a-z\d+.-]*:\/\//i.test(part));
     if (unsupportedUrl) httpUrl(unsupportedUrl);
@@ -206,7 +205,7 @@ function selectFor(value) {
 
 function componentFor(node, context) {
     if (node.name === 'text') return new TextDisplayBuilder().setContent(node.value);
-    if (node.name === 'button') return buttonFor(node.value, context);
+    if (node.name === 'button') return buttonFor(optionsFor(node.value), context);
     if (node.name === 'separator') {
         const separator = new SeparatorBuilder();
         if (/large|spacing\s*:\s*2/i.test(node.value)) separator.setSpacing(SeparatorSpacingSize.Large);
@@ -224,7 +223,7 @@ function componentFor(node, context) {
         if (!children.length || children.length > 5 || children.some(child => child.name !== 'button')) {
             throw new Error('Action rows require 1-5 buttons or one display select.');
         }
-        return new ActionRowBuilder().addComponents(...children.map(child => buttonFor(child.value, context)));
+        return new ActionRowBuilder().addComponents(...children.map(child => buttonFor(optionsFor(child.value), context)));
     }
     if (node.name === 'section') {
         const { children } = splitChildren(node.value);
@@ -286,16 +285,22 @@ function renderComponents(script, context) {
 
 function renderLegacy(script, context) {
     const directives = nodes(script);
-    const isCustomButton = node => {
-        if (node.name !== 'button') return false;
-        const { parts, options } = optionsFor(node.value);
-        return Boolean(options.custom || options.custom_id || options.id)
-            && !options.url && !parts.some(part => /^https?:\/\//i.test(part));
-    };
-    const customButtons = directives.filter(isCustomButton).map(node => buttonFor(node.value, context));
-    const template = directives.filter(node => !isCustomButton(node))
-        .map(node => `{${node.name}${node.value ? `: ${node.value}` : ''}}`).join('$v');
-    const payload = parseEmbedScript(template);
+    validateLegacy(directives);
+    const customButtons = [];
+    const template = [];
+    for (const { name, value } of directives) {
+        if (name === 'button') {
+            const parsed = optionsFor(value);
+            const { parts, options } = parsed;
+            if ((options.custom || options.custom_id || options.id)
+                && !options.url && !parts.some(part => /^https?:\/\//i.test(part))) {
+                customButtons.push(buttonFor(parsed, context));
+                continue;
+            }
+        }
+        template.push(`{${name}${value ? `: ${value}` : ''}}`);
+    }
+    const payload = parseEmbedScript(template.join('$v'));
     for (const button of customButtons) {
         let row = payload.components.at(-1);
         if (!row || row.components.length === 5) {
@@ -317,7 +322,6 @@ function renderScript(script, context) {
     const source = lifecycleMember ? renderTemplate(script, lifecycleMember, context.channel, context.variables) : script;
     const rendered = renderVariables(source, context);
     if (/^\s*\{cv2(?::)?\}/i.test(rendered)) return renderComponents(rendered, context);
-    if (/\{embed\}/i.test(rendered)) validateLegacy(rendered);
     let payload;
     if (/\{embed\}/i.test(rendered)) payload = renderLegacy(rendered, context);
     else if (/^\s*\{content\s*:/i.test(rendered)) {
@@ -329,10 +333,10 @@ function renderScript(script, context) {
         if (rendered.length > 2000) throw new Error('Message content cannot exceed 2000 characters.');
         payload = { content: rendered };
     }
-    if (payload.embeds?.length && context?.embedColors?.information) {
-        payload.embeds = payload.embeds.map(embed => embed.data?.color == null
-            ? EmbedBuilder.from(embed).setColor(context.embedColors.information)
-            : embed);
+    if (payload.embeds?.some(embed => embed.data?.color == null)) {
+        const color = context?.embedColors?.information;
+        if (color) payload.embeds = payload.embeds.map(embed => embed.data?.color == null
+            ? EmbedBuilder.from(embed).setColor(color) : embed);
     }
     return { ...payload, allowedMentions: SAFE_MENTIONS };
 }
@@ -369,6 +373,29 @@ function expandCustomScripts(source, lookup) {
 
 function configOf(rule) {
     try { return JSON.parse(rule?.config || '{}'); } catch { return {}; }
+}
+
+function ruleScope(guildId, kind) {
+    return and(eq(automationRules.guildId, guildId), eq(automationRules.kind, kind));
+}
+
+function findRule(tx, scope, key) {
+    return tx.select().from(automationRules).where(and(scope, eq(automationRules.key, key))).get();
+}
+
+function renameRule(guildId, kind, name, newName, label, checkOwner) {
+    const oldKey = normalizedName(name);
+    const nextKey = normalizedName(newName);
+    const scope = ruleScope(guildId, kind);
+    return db.transaction(tx => {
+        const existing = findRule(tx, scope, oldKey);
+        if (!existing) throw new Error(`${label} ${oldKey} was not found.`);
+        checkOwner?.(existing);
+        if (findRule(tx, scope, nextKey)) throw new Error(`${label} ${nextKey} already exists.`);
+        tx.insert(automationRules).values({ ...existing, id: undefined, key: nextKey, updatedAt: Date.now() }).run();
+        tx.delete(automationRules).where(eq(automationRules.id, existing.id)).run();
+        return { ...existing, key: nextKey };
+    });
 }
 
 function messageToScript(message) {
@@ -415,10 +442,16 @@ class RichContentService {
     }
 
     render(script, context = {}) {
+        const service = this;
         const guildId = context.guild?.id;
+        let customScripts;
         return renderScript(script, { ...context,
-            customScripts: guildId ? this.customNames(guildId) : new Set(),
-            embedColors: guildId ? this.getEmbedColors(guildId) : {}
+            get customScripts() {
+                if (guildId) return customScripts ??= service.customNames(guildId);
+            },
+            get embedColors() {
+                if (guildId) return service.getEmbedColors(guildId);
+            }
         });
     }
 
@@ -482,21 +515,8 @@ class RichContentService {
     }
 
     async renameTag(actorId, name, newName) {
-        const oldKey = normalizedName(name);
-        const nextKey = normalizedName(newName);
-        return db.transaction(tx => {
-            const existing = tx.select().from(automationRules).where(and(
-                eq(automationRules.guildId, 'global'), eq(automationRules.kind, 'tag'), eq(automationRules.key, oldKey)
-            )).get();
-            if (!existing) throw new Error(`Tag ${oldKey} was not found.`);
+        return renameRule('global', 'tag', name, newName, 'Tag', existing => {
             if (existing.createdBy !== actorId && !config.developers.includes(actorId)) throw new Error('You do not have permission to rename this tag.');
-            const collision = tx.select({ id: automationRules.id }).from(automationRules).where(and(
-                eq(automationRules.guildId, 'global'), eq(automationRules.kind, 'tag'), eq(automationRules.key, nextKey)
-            )).get();
-            if (collision) throw new Error(`Tag ${nextKey} already exists.`);
-            tx.insert(automationRules).values({ ...existing, id: undefined, key: nextKey, updatedAt: Date.now() }).run();
-            tx.delete(automationRules).where(eq(automationRules.id, existing.id)).run();
-            return { ...existing, key: nextKey };
         });
     }
 
@@ -517,12 +537,12 @@ class RichContentService {
     async saveCustom(guildId, authorId, name, script) {
         const key = normalizedName(name);
         if (!String(script || '').trim()) throw new Error('Custom script content cannot be empty.');
+        const scope = ruleScope(guildId, 'custom-script');
         return db.transaction(tx => {
-            const rules = tx.select().from(automationRules).where(and(
-                eq(automationRules.guildId, guildId), eq(automationRules.kind, 'custom-script')
-            )).all();
-            const existing = rules.find(rule => rule.key === key);
-            if (!existing && rules.length >= 100) throw new Error('This server has reached the 100-script limit.');
+            const existing = findRule(tx, scope, key);
+            if (!existing && tx.select({ total: count() }).from(automationRules).where(scope).get().total >= 100) {
+                throw new Error('This server has reached the 100-script limit.');
+            }
             const now = Date.now();
             const config = JSON.stringify({ script: String(script), useCount: configOf(existing).useCount || 0 });
             if (existing) {
@@ -538,9 +558,7 @@ class RichContentService {
     useCustom(guildId, name) {
         const key = normalizedName(name);
         return db.transaction(tx => {
-            const existing = tx.select().from(automationRules).where(and(
-                eq(automationRules.guildId, guildId), eq(automationRules.kind, 'custom-script'), eq(automationRules.key, key)
-            )).get();
+            const existing = findRule(tx, ruleScope(guildId, 'custom-script'), key);
             if (!existing) return null;
             const config = configOf(existing);
             return tx.update(automationRules).set({
@@ -562,20 +580,7 @@ class RichContentService {
     }
 
     renameCustom(guildId, name, newName) {
-        const oldKey = normalizedName(name);
-        const nextKey = normalizedName(newName);
-        return db.transaction(tx => {
-            const existing = tx.select().from(automationRules).where(and(
-                eq(automationRules.guildId, guildId), eq(automationRules.kind, 'custom-script'), eq(automationRules.key, oldKey)
-            )).get();
-            if (!existing) throw new Error(`Custom script ${oldKey} was not found.`);
-            if (tx.select({ id: automationRules.id }).from(automationRules).where(and(
-                eq(automationRules.guildId, guildId), eq(automationRules.kind, 'custom-script'), eq(automationRules.key, nextKey)
-            )).get()) throw new Error(`Custom script ${nextKey} already exists.`);
-            tx.insert(automationRules).values({ ...existing, id: undefined, key: nextKey, updatedAt: Date.now() }).run();
-            tx.delete(automationRules).where(eq(automationRules.id, existing.id)).run();
-            return { ...existing, key: nextKey };
-        });
+        return renameRule(guildId, 'custom-script', name, newName, 'Custom script');
     }
 
     async handleCustomButton(interaction) {
@@ -642,21 +647,7 @@ class RichContentService {
     }
 
     renameEmbed(ownerId, name, newName) {
-        const scope = `user:${ownerId}`;
-        const oldKey = normalizedName(name);
-        const nextKey = normalizedName(newName);
-        return db.transaction(tx => {
-            const existing = tx.select().from(automationRules).where(and(
-                eq(automationRules.guildId, scope), eq(automationRules.kind, 'saved-embed'), eq(automationRules.key, oldKey)
-            )).get();
-            if (!existing) throw new Error(`Saved embed ${oldKey} was not found.`);
-            if (tx.select({ id: automationRules.id }).from(automationRules).where(and(
-                eq(automationRules.guildId, scope), eq(automationRules.kind, 'saved-embed'), eq(automationRules.key, nextKey)
-            )).get()) throw new Error(`Saved embed ${nextKey} already exists.`);
-            tx.insert(automationRules).values({ ...existing, id: undefined, key: nextKey, updatedAt: Date.now() }).run();
-            tx.delete(automationRules).where(eq(automationRules.id, existing.id)).run();
-            return { ...existing, key: nextKey };
-        });
+        return renameRule(`user:${ownerId}`, 'saved-embed', name, newName, 'Saved embed');
     }
 
     async publishEmbed(ownerId, name, category, description = '') {
@@ -664,12 +655,11 @@ class RichContentService {
         const saved = await this.getEmbed(ownerId, key);
         if (!saved) throw new Error(`Saved embed ${key} was not found.`);
         const publishedKey = `${ownerId}:${key}`;
+        const scope = ruleScope('global', 'published-embed');
         return db.transaction(tx => {
-            const rules = tx.select().from(automationRules).where(and(
-                eq(automationRules.guildId, 'global'), eq(automationRules.kind, 'published-embed')
-            )).all();
-            const existing = rules.find(rule => rule.key === publishedKey);
-            if (!existing && rules.filter(rule => rule.createdBy === ownerId).length >= 10) {
+            const existing = findRule(tx, scope, publishedKey);
+            if (!existing && tx.select({ total: count() }).from(automationRules)
+                .where(and(scope, eq(automationRules.createdBy, ownerId))).get().total >= 10) {
                 throw new Error('You have reached the 10-published limit.');
             }
             const now = Date.now();
@@ -773,18 +763,12 @@ class RichContentService {
         return rule;
     }
 
-    addPaginationPage(message, script, actorId) {
+    addPaginationPage(message, script) {
         const payload = this.render(script, { guild: message.guild, channel: message.channel });
         if (!payload.embeds?.length || payload.flags === MessageFlags.IsComponentsV2) throw new Error('Pagination pages must be embed scripts.');
-        return db.transaction(tx => {
-            const rule = tx.select().from(automationRules).where(and(
-                eq(automationRules.guildId, message.guild.id), eq(automationRules.kind, 'pagination'), eq(automationRules.key, message.id)
-            )).get();
-            if (!rule) throw new Error('That message is not set up for pagination.');
-            const config = configOf(rule);
+        return this.changePaginationPages(message, config => {
             if (config.pages.length >= 10) throw new Error('Pagination supports at most 10 pages.');
             config.pages.push(String(script));
-            tx.update(automationRules).set({ config: JSON.stringify(config), updatedAt: Date.now() }).where(eq(automationRules.id, rule.id)).run();
             return config.pages.length;
         });
     }
@@ -809,14 +793,15 @@ class RichContentService {
 
     changePaginationPages(message, mutate) {
         return db.transaction(tx => {
-            const rule = tx.select().from(automationRules).where(and(
-                eq(automationRules.guildId, message.guild.id), eq(automationRules.kind, 'pagination'), eq(automationRules.key, message.id)
-            )).get();
+            const rule = findRule(tx, ruleScope(message.guild.id, 'pagination'), message.id);
             if (!rule) throw new Error('That message is not set up for pagination.');
             const config = configOf(rule);
-            mutate(config);
-            return tx.update(automationRules).set({ config: JSON.stringify(config), updatedAt: Date.now() })
-                .where(eq(automationRules.id, rule.id)).returning().get();
+            const result = mutate(config);
+            const update = tx.update(automationRules).set({ config: JSON.stringify(config), updatedAt: Date.now() })
+                .where(eq(automationRules.id, rule.id));
+            if (result === undefined) return update.returning().get();
+            update.run();
+            return result;
         });
     }
 

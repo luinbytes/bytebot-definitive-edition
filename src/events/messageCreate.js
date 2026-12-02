@@ -57,10 +57,12 @@ module.exports = {
             logger.error('UwU Lock handler error:', error);
         }
 
-        try {
-            await handleAfkMessage(message, clearedAfk);
-        } catch (error) {
-            logger.error('AFK handler error:', error);
+        if (clearedAfk !== null || message.mentions?.users?.size || message.mentions?.repliedUser) {
+            try {
+                await handleAfkMessage(message, clearedAfk);
+            } catch (error) {
+                logger.error('AFK handler error:', error);
+            }
         }
 
         if (client.funService) {

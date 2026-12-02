@@ -1,6 +1,4 @@
 const crypto = require('crypto');
-const axios = require('axios');
-const sharp = require('sharp');
 const {
     ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, MessageFlags,
     ModalBuilder, PermissionFlagsBits, StringSelectMenuBuilder, StringSelectMenuOptionBuilder,
@@ -660,6 +658,7 @@ class CommunityUtilityService {
         try {
             const url = new URL(message.author.displayAvatarURL({ extension: 'png', size: 128 }));
             if (url.hostname !== 'cdn.discordapp.com') throw new Error('Unexpected avatar host');
+            const axios = require('axios');
             const response = await axios.get(url.href, { responseType: 'arraybuffer', timeout: 3000, maxContentLength: 2_000_000 });
             avatar = Buffer.from(response.data).toString('base64');
         } catch { /* neutral avatar below */ }
@@ -668,6 +667,7 @@ class CommunityUtilityService {
             ? `<clipPath id="avatar"><circle cx="112" cy="104" r="56"/></clipPath><image href="data:image/png;base64,${avatar}" x="56" y="48" width="112" height="112" clip-path="url(#avatar)" preserveAspectRatio="xMidYMid slice"/>`
             : '<circle cx="112" cy="104" r="56" fill="#64748b"/><circle cx="112" cy="92" r="18" fill="#cbd5e1"/><path d="M78 137c8-28 60-28 68 0" fill="#cbd5e1"/>';
         const svg = `<svg width="1200" height="${height}" xmlns="http://www.w3.org/2000/svg"><rect width="1200" height="${height}" rx="28" fill="#111827"/>${avatarMarkup}<text x="190" y="96" font-size="40" font-weight="700" fill="#f8fafc">${escapeXml(message.member?.displayName || message.author.displayName || message.author.username)}</text><text x="190" y="140" font-size="25" fill="#94a3b8">${escapeXml(new Date(message.createdTimestamp).toISOString())}</text>${body}</svg>`;
+        const sharp = require('sharp');
         return new AttachmentBuilder(await sharp(Buffer.from(svg)).png().toBuffer(), { name: `quote-${message.id}.png` });
     }
 

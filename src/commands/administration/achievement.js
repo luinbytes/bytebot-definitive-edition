@@ -1,6 +1,6 @@
 const { SlashCommandBuilder, PermissionFlagsBits, MessageFlags, ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder } = require('discord.js');
 const { db } = require('../../database');
-const { achievementRoleConfig, achievementRoles, customAchievements, guilds } = require('../../database/schema');
+const { achievementRoleConfig, achievementRoles, activityAchievements, customAchievements, guilds } = require('../../database/schema');
 const { eq, and } = require('drizzle-orm');
 const embeds = require('../../utils/embeds');
 const { handleCommandError } = require('../../utils/errorHandlerUtil');
@@ -116,10 +116,8 @@ module.exports = {
             await handleAward(interaction, client);
         } else if (subcommand === 'remove') {
             await handleRemove(interaction, client);
-        } else if (subcommand === 'disable') {
-            await handleDisable(interaction);
-        } else if (subcommand === 'enable') {
-            await handleEnable(interaction);
+        } else if (subcommand === 'disable' || subcommand === 'enable') {
+            await handleToggle(interaction, subcommand === 'enable');
         }
     },
 
@@ -148,10 +146,10 @@ module.exports = {
                     if (targetUser) {
                         const userAchievements = await dbLog.select('activityAchievements',
                             () => db.select()
-                                .from(require('../../database/schema').activityAchievements)
+                                .from(activityAchievements)
                                 .where(and(
-                                    eq(require('../../database/schema').activityAchievements.userId, targetUser.id),
-                                    eq(require('../../database/schema').activityAchievements.guildId, interaction.guild.id)
+                                    eq(activityAchievements.userId, targetUser.id),
+                                    eq(activityAchievements.guildId, interaction.guild.id)
                                 )),
                             { userId: targetUser.id, guildId: interaction.guild.id }
                         );
@@ -164,9 +162,9 @@ module.exports = {
                 }
 
                 // Filter by user input
+                const search = focusedOption.value.toLowerCase();
                 const filtered = allAchievements
                     .filter(ach => {
-                        const search = focusedOption.value.toLowerCase();
                         return ach.title.toLowerCase().includes(search) ||
                                ach.achievementId?.toLowerCase().includes(search) ||
                                ach.id?.toLowerCase().includes(search) ||
@@ -640,127 +638,67 @@ async function handleRemove(interaction, client) {
 }
 
 /**
- * Handle disable subcommand - disable achievement system for this server
+ * Handle enable and disable subcommands for this server
  */
-async function handleDisable(interaction) {
+async function handleToggle(interaction, enabled) {
+    const action = enabled ? 'enable' : 'disable';
+    const status = enabled ? 'enabled' : 'disabled';
+    const label = enabled ? 'Enabled' : 'Disabled';
+
     try {
         await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
 
-        // Check current status
+        const guildId = interaction.guild.id;
         const guild = await dbLog.select('guilds',
             () => db.select()
                 .from(guilds)
-                .where(eq(guilds.id, interaction.guild.id))
+                .where(eq(guilds.id, guildId))
                 .get(),
-            { guildId: interaction.guild.id }
+            { guildId }
         );
 
-        // Check if already disabled
-        if (guild && guild.achievementsEnabled === false) {
+        // A missing guild record is enabled by default.
+        if ((guild?.achievementsEnabled !== false) === enabled) {
             return interaction.editReply({
-                embeds: [embeds.warn(
-                    'Already Disabled',
-                    'The achievement system is already disabled for this server.'
-                )]
+                embeds: [embeds.warn(`Already ${label}`, `The achievement system is already ${status} for this server.`)]
             });
         }
 
-        // Disable achievements
         if (guild) {
-            // Update existing guild record
             await dbLog.update('guilds',
-                () => db.update(guilds)
-                    .set({ achievementsEnabled: false })
-                    .where(eq(guilds.id, interaction.guild.id)),
-                { guildId: interaction.guild.id, operation: 'disable achievements' }
+                () => db.update(guilds).set({ achievementsEnabled: enabled }).where(eq(guilds.id, guildId)),
+                { guildId, operation: `${action} achievements` }
             );
         } else {
-            // Create new guild record with achievements disabled
             await dbLog.insert('guilds',
-                () => db.insert(guilds).values({
-                    id: interaction.guild.id,
-                    achievementsEnabled: false
-                }),
-                { guildId: interaction.guild.id }
+                () => db.insert(guilds).values({ id: guildId, achievementsEnabled: enabled }),
+                { guildId }
             );
         }
 
         const embed = embeds.success(
-            '❌ Achievement System Disabled',
-            'The achievement system has been disabled for this server.'
+            `${enabled ? '✅' : '❌'} Achievement System ${label}`,
+            `The achievement system has been ${status} for this server.`
         );
 
-        embed.setDescription(
-            '**What this means:**\n' +
-            '• No new achievements will be tracked or awarded\n' +
-            '• Existing achievements are preserved\n' +
-            '• Achievement roles remain on users\n' +
-            '• Users can still view their achievements via `/me streak view`\n\n' +
-            'Use `/achievement enable` to re-enable the system.'
-        );
-
-        await interaction.editReply({ embeds: [embed] });
-
-        logger.success(`Achievement system disabled in ${interaction.guild.name} by ${interaction.user.tag}`);
-
-    } catch (error) {
-        await handleCommandError(error, interaction, 'disabling achievement system');
-    }
-}
-
-/**
- * Handle enable subcommand - enable achievement system for this server
- */
-async function handleEnable(interaction) {
-    try {
-        await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
-
-        // Check current status
-        const guild = await dbLog.select('guilds',
-            () => db.select()
-                .from(guilds)
-                .where(eq(guilds.id, interaction.guild.id))
-                .get(),
-            { guildId: interaction.guild.id }
-        );
-
-        // Check if already enabled (or never disabled)
-        if (!guild || guild.achievementsEnabled !== false) {
-            return interaction.editReply({
-                embeds: [embeds.warn(
-                    'Already Enabled',
-                    'The achievement system is already enabled for this server.'
-                )]
-            });
-        }
-
-        // Enable achievements
-        await dbLog.update('guilds',
-            () => db.update(guilds)
-                .set({ achievementsEnabled: true })
-                .where(eq(guilds.id, interaction.guild.id)),
-            { guildId: interaction.guild.id, operation: 'enable achievements' }
-        );
-
-        const embed = embeds.success(
-            '✅ Achievement System Enabled',
-            'The achievement system has been enabled for this server.'
-        );
-
-        embed.setDescription(
-            '**What this means:**\n' +
-            '• Achievement tracking is now active\n' +
+        embed.setDescription('**What this means:**\n' + (enabled
+            ? '• Achievement tracking is now active\n' +
             '• Users will earn achievements for activity\n' +
             '• Missed achievements will be backfilled on bot restart\n' +
             '• DM notifications will be sent (if enabled)\n\n' +
             'Use `/achievement setup` to configure role rewards.'
-        );
+            : '• No new achievements will be tracked or awarded\n' +
+            '• Existing achievements are preserved\n' +
+            '• Achievement roles remain on users\n' +
+            '• Users can still view their achievements via `/me streak view`\n\n' +
+            'Use `/achievement enable` to re-enable the system.'
+        ));
 
         await interaction.editReply({ embeds: [embed] });
 
-        logger.success(`Achievement system enabled in ${interaction.guild.name} by ${interaction.user.tag}`);
+        logger.success(`Achievement system ${status} in ${interaction.guild.name} by ${interaction.user.tag}`);
 
     } catch (error) {
-        await handleCommandError(error, interaction, 'enabling achievement system');
+        await handleCommandError(error, interaction, enabled ? 'enabling achievement system' : 'disabling achievement system');
     }
 }
