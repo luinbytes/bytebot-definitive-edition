@@ -131,4 +131,69 @@ describe('command cache / deploy', () => {
         expect(logger.error).toHaveBeenCalledWith('✗ Guild7 (g7): TIMEOUT');
         expect(logger.info).toHaveBeenCalledWith('\nDeployment complete: 0 succeeded, 8 failed');
     });
+
+    describe('--deploy-all: hung requests', () => {
+        const setup = count => {
+            jest.useFakeTimers();
+            process.argv = [...argv, '--deploy-all'];
+            const guilds = Array.from({ length: count }, (_, i) => [`g${i}`, { id: `g${i}`, name: `Guild${i}` }]);
+            let ready;
+            const client = { guilds: { cache: new Map(guilds) }, once: (_, cb) => { ready = cb; } };
+            const stats = { outstanding: 0, max: 0, aborted: 0 };
+            return { client, stats, start: async () => { await commandHandler(client); return ready; } };
+        };
+
+        test('PUTs that honor abort: all guilds TIMEOUT, outstanding <= 4, deploy resolves', async () => {
+            const { stats, start } = setup(8);
+            mockPut.mockImplementation((route, { signal }) => new Promise((_, reject) => {
+                stats.max = Math.max(stats.max, ++stats.outstanding);
+                signal.addEventListener('abort', () => { stats.outstanding--; stats.aborted++; reject(new Error('aborted')); });
+            }));
+
+            const done = (await start())();
+            await jest.advanceTimersByTimeAsync(200000);
+            await done;
+
+            expect(mockPut).toHaveBeenCalledTimes(8);
+            expect(stats.aborted).toBe(8);
+            expect(stats.max).toBeLessThanOrEqual(4);
+            for (let i = 0; i < 8; i++) expect(logger.error).toHaveBeenCalledWith(`✗ Guild${i} (g${i}): TIMEOUT`);
+            expect(logger.warn).not.toHaveBeenCalled();
+            expect(logger.info).toHaveBeenCalledWith('\nDeployment complete: 0 succeeded, 8 failed');
+        });
+
+        test('PUTs that ignore abort: slot freed after grace with a warn, deploy resolves', async () => {
+            const { start } = setup(5);
+            mockPut.mockImplementation(() => new Promise(() => {}));
+
+            const done = (await start())();
+            await jest.advanceTimersByTimeAsync(64000);
+            expect(mockPut).toHaveBeenCalledTimes(4); // still held until 60s abort + 5s grace
+            await jest.advanceTimersByTimeAsync(2000);
+            expect(mockPut).toHaveBeenCalledTimes(5);
+            await jest.advanceTimersByTimeAsync(100000);
+            await done;
+
+            expect(logger.warn).toHaveBeenCalledTimes(5);
+            expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Abandoned hung request for Guild0 (g0)'));
+            expect(logger.error).toHaveBeenCalledWith('✗ Guild4 (g4): TIMEOUT');
+            expect(logger.info).toHaveBeenCalledWith('\nDeployment complete: 0 succeeded, 5 failed');
+        });
+
+        test('deploy deadline: unstarted guilds are SKIPPED and the summary still prints', async () => {
+            const { start } = setup(60); // deadline 900s; ignoring abort => a wave every 65s, wave 15 would start at 910s
+            mockPut.mockImplementation(() => new Promise(() => {}));
+
+            const done = (await start())();
+            await jest.advanceTimersByTimeAsync(1000000);
+            await done;
+
+            expect(mockPut).toHaveBeenCalledTimes(56);
+            for (let i = 56; i < 60; i++) {
+                expect(logger.error).toHaveBeenCalledWith(`✗ Guild${i} (g${i}): SKIPPED (deploy deadline)`);
+            }
+            expect(logger.error).toHaveBeenCalledTimes(60);
+            expect(logger.info).toHaveBeenCalledWith('\nDeployment complete: 0 succeeded, 60 failed');
+        });
+    });
 });
