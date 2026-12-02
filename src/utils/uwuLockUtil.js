@@ -157,25 +157,25 @@ async function handleUwuLockMessage(message) {
     if (!webhookChannel || !message.deletable) return false;
     if (!sourcePermissions?.has(PermissionFlagsBits.ManageMessages)) return false;
     if (!webhookPermissions?.has(PermissionFlagsBits.ManageWebhooks)) return false;
-    // Another process may have changed the row since the cache loaded; confirm before replaying.
-    const refreshState = () => {
+    // Another process may have changed the row since the cache loaded; confirm right before replaying.
+    const stillEligible = () => {
         const fresh = getUwuLockState(message.guild.id, message.author.id)?.state;
         if (fresh) members.set(message.author.id, fresh);
         else members.delete(message.author.id);
-        return fresh;
+        if (fresh === 'protected') return false;
+        if (fresh === 'target' || !cachedTarget) return true;
+        // A cached target whose row is gone is an ordinary member again: roulette decides, as before.
+        return Boolean(percentage) && rouletteSelected(message, percentage);
     };
-    if (state === 'target') {
-        state = refreshState();
-        if (state === 'protected') return false;
-    }
-    if (state !== 'target') {
-        if (!percentage || !rouletteSelected(message, percentage)) return false;
-        if (refreshState() === 'protected') return false;
-    }
+    // Ordinary members pass roulette up front so the cache fast path needs no DB read.
+    const cachedTarget = state === 'target';
+    if (!cachedTarget && (!percentage || !rouletteSelected(message, percentage))) return false;
 
     let replay;
     try {
         const webhook = await getReplayWebhook(webhookChannel, message.client.user.id);
+        // No await between this read and webhook.send, so the webhook lookup cannot race a protect.
+        if (!stillEligible()) return false;
         const payload = {
             content: uwuifyText(message.content),
             username: (message.member?.displayName || message.author.username).slice(0, 80),

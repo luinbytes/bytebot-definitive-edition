@@ -178,6 +178,51 @@ describe('UwU Lock message replay', () => {
         expect(protectedMember.message.delete).not.toHaveBeenCalled();
     });
 
+    test('skips replay and delete when the target is protected during the webhook lookup', async () => {
+        const { message, webhook } = createMessage();
+        const lookup = message.channel.fetchWebhooks;
+        message.channel.fetchWebhooks = jest.fn().mockImplementation(async () => {
+            database.sqlite.prepare("UPDATE uwu_lock_members SET state = 'protected' WHERE user_id = 'user1'").run();
+            return lookup();
+        });
+
+        await messageCreate.execute(message, {});
+
+        expect(message.channel.fetchWebhooks).toHaveBeenCalledTimes(1);
+        expect(webhook.send).not.toHaveBeenCalled();
+        expect(message.delete).not.toHaveBeenCalled();
+    });
+
+    test('skips replay and delete when a roulette pick is protected during the webhook lookup', async () => {
+        const { setUwuRoulette, removeUwuLockState } = require('../src/utils/uwuLockUtil');
+        removeUwuLockState('guild1', 'user1', 'target');
+        setUwuRoulette('guild1', 100);
+        const { message, webhook } = createMessage();
+        const lookup = message.channel.fetchWebhooks;
+        message.channel.fetchWebhooks = jest.fn().mockImplementation(async () => {
+            database.sqlite.prepare(`
+                INSERT INTO uwu_lock_members (guild_id, user_id, state) VALUES ('guild1', 'user1', 'protected')
+            `).run();
+            return lookup();
+        });
+
+        await messageCreate.execute(message, {});
+
+        expect(webhook.send).not.toHaveBeenCalled();
+        expect(message.delete).not.toHaveBeenCalled();
+    });
+
+    test('a cached target whose row was removed falls back to roulette', async () => {
+        const { setUwuRoulette } = require('../src/utils/uwuLockUtil');
+        await messageCreate.execute(createMessage().message, {});
+        database.sqlite.prepare('DELETE FROM uwu_lock_members').run();
+        setUwuRoulette('guild1', 100);
+        const replayed = createMessage();
+        await messageCreate.execute(replayed.message, {});
+        expect(replayed.webhook.send).toHaveBeenCalledTimes(1);
+        expect(replayed.message.delete).toHaveBeenCalledTimes(1);
+    });
+
     test('deletes the replay when deleting the original fails', async () => {
         const { message, replay } = createMessage();
         message.delete.mockRejectedValue(new Error('delete failed'));
