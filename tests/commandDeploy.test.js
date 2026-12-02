@@ -33,6 +33,7 @@ describe('command cache / deploy', () => {
         tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cmd-cache-'));
         process.chdir(tmp);
         mockPut.mockReset();
+        Object.values(logger).forEach(fn => fn.mockClear());
         process.env.DISCORD_TOKEN = 't';
         process.env.CLIENT_ID = 'c';
         process.env.GUILD_ID = 'g';
@@ -97,5 +98,37 @@ describe('command cache / deploy', () => {
         await done;
 
         expect(logger.error).toHaveBeenCalledWith('✗ Guild0 (g0): TIMEOUT');
+    });
+
+    test('--deploy-all: timed-out PUTs keep their slot, so outstanding requests never exceed 4', async () => {
+        jest.useFakeTimers();
+        process.argv = [...argv, '--deploy-all'];
+        const guilds = Array.from({ length: 8 }, (_, i) => [`g${i}`, { id: `g${i}`, name: `Guild${i}` }]);
+        let ready;
+        const client = { guilds: { cache: new Map(guilds) }, once: (_, cb) => { ready = cb; } };
+        let outstanding = 0;
+        let maxOutstanding = 0;
+        mockPut.mockImplementation(() => {
+            maxOutstanding = Math.max(maxOutstanding, ++outstanding);
+            return new Promise(resolve => setTimeout(() => { outstanding--; resolve([{}]); }, 60000));
+        });
+
+        await commandHandler(client);
+        const done = ready();
+        await jest.advanceTimersByTimeAsync(31000);
+        const loggedAt31s = logger.error.mock.calls.map(([m]) => m);
+        const putsAt31s = mockPut.mock.calls.length;
+
+        await jest.advanceTimersByTimeAsync(100000);
+        await done;
+
+        expect(maxOutstanding).toBeLessThanOrEqual(4);
+        // First wave is reported as timed out at 30s, and no new PUT starts while those requests are still running.
+        expect(putsAt31s).toBe(4);
+        expect(loggedAt31s).toEqual([0, 1, 2, 3].map(i => `✗ Guild${i} (g${i}): TIMEOUT`));
+        expect(mockPut).toHaveBeenCalledTimes(8);
+        expect(logger.error).toHaveBeenCalledTimes(8);
+        expect(logger.error).toHaveBeenCalledWith('✗ Guild7 (g7): TIMEOUT');
+        expect(logger.info).toHaveBeenCalledWith('\nDeployment complete: 0 succeeded, 8 failed');
     });
 });
