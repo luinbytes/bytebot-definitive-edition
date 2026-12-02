@@ -9,6 +9,7 @@ const { getControlPanel, getRenameModal, getLimitModal, getReclaimRow } = requir
 const { upsert } = require('../../utils/dbUtil');
 const { countPresets, listPresets, addPreset } = require('../../utils/bytepodPresets');
 const { sendPaginatedMessage } = require('../../utils/paginationUtil');
+const { formatDurationSeconds } = require('../../utils/timeParser');
 const { getPodState, OWNER_PERMISSIONS, transferPodPermissions } = require('../../utils/voice/bytepodPermissions');
 const { withPodLock, scheduleOwnerReconcile } = require('../../utils/voice/bytepodOwnershipState');
 
@@ -23,20 +24,6 @@ const MEMBER_MENUS = new Map([
         action: 'kick', placeholder: 'Select user to kick', prompt: 'Select user to kick:', maxUsers: 1
     }]
 ]);
-
-// Helper to format seconds into human-readable time
-function formatDuration(totalSeconds) {
-    const hours = Math.floor(totalSeconds / 3600);
-    const minutes = Math.floor((totalSeconds % 3600) / 60);
-    const seconds = totalSeconds % 60;
-
-    const parts = [];
-    if (hours > 0) parts.push(`${hours}h`);
-    if (minutes > 0) parts.push(`${minutes}m`);
-    if (seconds > 0 || parts.length === 0) parts.push(`${seconds}s`);
-
-    return parts.join(' ');
-}
 
 module.exports = {
     register: false,
@@ -287,9 +274,9 @@ module.exports = {
             const avgSeconds = Math.floor(stats.totalSeconds / stats.sessionCount);
             const embed = embeds.brand(`${target.username}'s BytePod Stats`, 'Voice activity in this server:')
                 .addFields(
-                    { name: '⏱️ Total Time', value: formatDuration(stats.totalSeconds), inline: true },
+                    { name: '⏱️ Total Time', value: formatDurationSeconds(stats.totalSeconds), inline: true },
                     { name: '📊 Sessions', value: stats.sessionCount.toString(), inline: true },
-                    { name: '📈 Avg Session', value: formatDuration(avgSeconds), inline: true }
+                    { name: '📈 Avg Session', value: formatDurationSeconds(avgSeconds), inline: true }
                 );
 
             return interaction.editReply({ embeds: [embed] });
@@ -318,7 +305,7 @@ module.exports = {
                 const rank = medals[i] || `**${i + 1}.**`;
                 const user = await interaction.client.users.fetch(stat.userId).catch(() => null);
                 const username = user ? user.username : `Unknown (${stat.userId})`;
-                const time = formatDuration(stat.totalSeconds);
+                const time = formatDurationSeconds(stat.totalSeconds);
                 lines.push(`${rank} **${username}** — ${time} (${stat.sessionCount} sessions)`);
             }
 
