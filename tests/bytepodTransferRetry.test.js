@@ -4,7 +4,7 @@ const mockTransfer = jest.fn();
 jest.mock('../src/database', () => ({
     db: {
         select: () => ({ from: () => ({ where: () => ({ get: () => mockPod.current }) }) }),
-        update: () => ({ set: patch => ({ where: () => { Object.assign(mockPod.current || {}, patch); } }) })
+        update: () => ({ set: patch => ({ where: () => { Object.assign(mockPod.current || {}, patch); return { run: () => ({ changes: 1 }) }; } }) })
     }
 }));
 jest.mock('../src/utils/dbLogger', () => ({
@@ -43,7 +43,7 @@ test('failure then success on retry', async () => {
     const { guild } = setup();
     mockTransfer
         .mockRejectedValueOnce(new Error('Missing Permissions'))
-        .mockImplementationOnce(async (_c, _o, newId, update) => { await update(); });
+        .mockImplementationOnce(async (_c, _o, newId, update) => update());
 
     scheduleOwnershipTransfer(guild, 'c1', 0);
     await advance(0);

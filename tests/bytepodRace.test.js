@@ -191,13 +191,14 @@ test('BytePod transfer preserves access without rewriting an unchanged overwrite
         }
     };
 
-    await transferPodPermissions(channel, 'old', 'new', async () => {});
+    await transferPodPermissions(channel, 'old', 'new', async () => true);
 
     const ownerPermissions = { Connect: true, ManageChannels: true, MoveMembers: true };
+    const member = { type: 1 };
     expect(edit.mock.calls).toEqual([
-        ['old', { Connect: true, ManageChannels: null, MoveMembers: null }],
-        ['new', ownerPermissions],
-        ['coowner', ownerPermissions],
+        ['old', { Connect: true, ManageChannels: null, MoveMembers: null }, member],
+        ['new', ownerPermissions, member],
+        ['coowner', ownerPermissions, member],
         ['guild', { Connect: null }]
     ]);
     expect(channel.setUserLimit).not.toHaveBeenCalled();

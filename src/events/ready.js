@@ -1,10 +1,11 @@
-const { Events, ActivityType } = require('discord.js');
+const { Events, ActivityType, PermissionFlagsBits } = require('discord.js');
 const logger = require('../utils/logger');
 const { db, sqlite } = require('../database');
 const { bytepodActiveSessions, bytepodVoiceStats, bytepods } = require('../database/schema');
 const { eq, and, isNull } = require('drizzle-orm');
 const { dbLog } = require('../utils/dbLogger');
 const { scheduleOwnershipTransfer } = require('./voiceStateUpdate');
+const { reclaimReservationsSinceBoot } = require('../utils/voice/bytepodOwnershipState');
 const { reconcileForcedNicknamesWithRetry } = require('../services/roleModerationService');
 const { recoverPendingIncidents } = require('../services/antinukeService');
 const { recoverLockdowns, recoverPendingIncidents: recoverPendingAntiraidIncidents } = require('../services/antiraidService');
@@ -365,11 +366,17 @@ module.exports = {
                                 const recent = await channel.messages.fetch({ limit: 100 });
                                 const delivered = recent.some(m => m.author?.id === client.user.id
                                     && m.components?.some(row => row.components?.some(c => prefix.test(c.customId ?? ''))));
-                                if (!delivered) {
+                                // A short page we were allowed to read proves absence; a full or unreadable one does not.
+                                const absent = !delivered && recent.size < 100 && channel.permissionsFor(client.user)
+                                    ?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory]);
+                                // Reservations made by this process may still have their prompt in flight.
+                                if (absent && !reclaimReservationsSinceBoot.has(pod.channelId)) {
                                     await dbLog.update('bytepods',
                                         () => db.update(bytepods).set({ reclaimRequestPending: false }).where(and(
                                             eq(bytepods.channelId, pod.channelId),
-                                            eq(bytepods.reclaimRequestPending, true)
+                                            eq(bytepods.reclaimRequestPending, true),
+                                            eq(bytepods.ownerId, pod.ownerId),
+                                            pod.originalOwnerId == null ? isNull(bytepods.originalOwnerId) : eq(bytepods.originalOwnerId, pod.originalOwnerId)
                                         )),
                                         { podId: pod.channelId, guildId: pod.guildId, operation: 'staleReclaimReservation' }
                                     );
