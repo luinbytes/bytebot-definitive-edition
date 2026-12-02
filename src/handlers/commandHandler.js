@@ -150,27 +150,33 @@ async function deployToAllGuilds(client, commands, commandHash) {
 
     // Bound concurrency while Discord's REST client handles per-route rate limits.
     // Each guild's 30s timeout starts only once it holds a slot, not while it waits in the queue.
+    // A worker holds its slot until its PUT settles, so a timed-out guild is reported at 30s
+    // while the late request still counts against the concurrency bound.
     const concurrency = 4;
-    const results = new Array(guilds.length);
     let next = 0;
-    await Promise.all(Array.from({ length: Math.min(concurrency, guilds.length) }, async () => {
+    const reports = guilds.map(() => Promise.withResolvers());
+    const worker = async () => {
         while (next < guilds.length) {
             const index = next++;
-            results[index] = await registerCommands(
-                rest, Routes.applicationGuildCommands(process.env.CLIENT_ID, guilds[index].id), commands
-            ).then(() => ({ status: 'fulfilled' }), reason => ({ status: 'rejected', reason }));
+            const guild = guilds[index];
+            let request;
+            const tracked = { put: (...args) => (request = rest.put(...args)) };
+            await registerCommands(
+                tracked, Routes.applicationGuildCommands(process.env.CLIENT_ID, guild.id), commands
+            ).then(() => {
+                successCount++;
+                logger.success(`✓ ${guild.name} (${guild.id})`);
+            }, reason => {
+                failCount++;
+                logger.error(`✗ ${guild.name} (${guild.id}): ${reason.message}`);
+            });
+            reports[index].resolve();
+            await Promise.resolve(request).catch(() => {});
         }
-    }));
-    results.forEach((result, index) => {
-        const guild = guilds[index];
-        if (result.status === 'fulfilled') {
-            successCount++;
-            logger.success(`✓ ${guild.name} (${guild.id})`);
-        } else {
-            failCount++;
-            logger.error(`✗ ${guild.name} (${guild.id}): ${result.reason.message}`);
-        }
-    });
+    };
+    for (let i = 0; i < Math.min(concurrency, guilds.length); i++) worker();
+    // Wait for every guild's result, not for lingering timed-out requests (workers keep draining the queue).
+    await Promise.all(reports.map(r => r.promise));
 
     logger.info(`\nDeployment complete: ${successCount} succeeded, ${failCount} failed`);
 

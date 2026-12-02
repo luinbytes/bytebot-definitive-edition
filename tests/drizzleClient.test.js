@@ -35,4 +35,20 @@ describe('drizzleClient wrapper via exported db', () => {
         })).toThrow('rollback');
         expect(db.select().from(items).where(eq(items.id, 4)).get()).toBeUndefined();
     });
+
+    test('same SQL returns the right row shape in either mode, in either order', () => {
+        db.insert(items).values({ id: 10, name: 'x' }).run();
+        const query = () => sql`SELECT id, name FROM drizzle_client_items WHERE id = ${10}`;
+
+        // Object mode first, then array mode, then object mode again on the shared cached statement.
+        expect(db.all(query())).toEqual([{ id: 10, name: 'x' }]);
+        expect(db.values(query())).toEqual([[10, 'x']]);
+        expect(db.get(query())).toEqual({ id: 10, name: 'x' });
+
+        // Array mode first, then object mode.
+        const other = () => sql`SELECT id, name FROM drizzle_client_items WHERE id = ${10} AND 1 = ${1}`;
+        expect(db.values(other())).toEqual([[10, 'x']]);
+        expect(db.all(other())).toEqual([{ id: 10, name: 'x' }]);
+        expect(db.values(other())).toEqual([[10, 'x']]);
+    });
 });
