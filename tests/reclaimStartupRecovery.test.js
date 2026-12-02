@@ -150,7 +150,8 @@ describe('stale BytePod reclaim reservations on startup', () => {
         channel.messages.fetch.mockRejectedValue(new Error('Missing Access'));
         await require('../src/events/ready').execute(client);
         expect(pending()).toBe(1);
-        expect(mockScheduleOwnershipTransfer).toHaveBeenCalledWith(expect.anything(), 'pod', expect.any(Number));
+        expect(mockScheduleOwnershipTransfer).toHaveBeenCalledWith(expect.anything(), 'pod', expect.any(Number),
+            0, { ownerId: 'owner', ownerLeftAt: expect.any(Number) });
     });
 
     test('keeps the reservation when a full page of messages has no prompt', async () => {
@@ -190,6 +191,44 @@ describe('stale BytePod reclaim reservations on startup', () => {
         await require('../src/events/ready').execute(client);
         expect(send).toHaveBeenCalledTimes(1);
         expect(pending()).toBe(1);
+        expect(require('../src/utils/voice/bytepodOwnershipState').reclaimReservationsSinceBoot.size).toBe(0);
+    });
+
+    test('reservations made after startup recovery are not remembered', async () => {
+        startupClient(collection([]));
+        await require('../src/events/ready').execute(client);
+        expect(pending()).toBe(0);
+
+        database.sqlite.exec("INSERT INTO guilds (id, voice_hub_channel_id) VALUES ('guild', 'hub')");
+        mockDbLog.select.mockImplementation(async (_table, fn) => fn());
+        const creator = { id: 'creator', user: { bot: false } };
+        await jest.requireActual('../src/events/voiceStateUpdate').execute({ channelId: null }, {
+            member: creator, channelId: 'pod', client: {},
+            guild: { id: 'guild', channels: { cache: new Map([['hub', {}]]) } },
+            channel: { members: new Map([['creator', creator]]), send: jest.fn().mockResolvedValue(undefined) }
+        });
+        expect(pending()).toBe(1);
+        expect(require('../src/utils/voice/bytepodOwnershipState').reclaimReservationsSinceBoot.size).toBe(0);
+    });
+
+    test('grants the DB owner its missing owner permissions on startup', async () => {
+        startupClient(collection([]));
+        channel.permissionOverwrites = { cache: new Map(), edit: jest.fn().mockResolvedValue(undefined) };
+        await require('../src/events/ready').execute(client);
+        expect(channel.permissionOverwrites.edit).toHaveBeenCalledWith('owner',
+            { Connect: true, ManageChannels: true, MoveMembers: true }, { type: 1 });
+    });
+
+    test('leaves a complete owner grant alone on startup', async () => {
+        const { PermissionFlagsBits, PermissionsBitField } = require('discord.js');
+        startupClient(collection([]));
+        channel.permissionOverwrites = {
+            cache: new Map([['owner', { id: 'owner', type: 1, deny: new PermissionsBitField(),
+                allow: new PermissionsBitField([PermissionFlagsBits.Connect, PermissionFlagsBits.ManageChannels, PermissionFlagsBits.MoveMembers]) }]]),
+            edit: jest.fn()
+        };
+        await require('../src/events/ready').execute(client);
+        expect(channel.permissionOverwrites.edit).not.toHaveBeenCalled();
     });
 
     test('keeps the reservation when the pod owner changed while recovery was checking', async () => {

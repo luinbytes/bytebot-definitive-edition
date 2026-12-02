@@ -153,6 +153,7 @@ async function deployToAllGuilds(client, commands, commandHash) {
     const rest = new REST().setToken(process.env.DISCORD_TOKEN);
     let successCount = 0;
     let failCount = 0;
+    const deployed = new Set();
 
     // Bound concurrency while Discord's REST client handles per-route rate limits.
     // Each guild's 30s timeout starts only once it holds a slot, not while it waits in the queue.
@@ -169,7 +170,11 @@ async function deployToAllGuilds(client, commands, commandHash) {
             const guild = guilds[index];
             let request;
             const controller = new AbortController();
-            const tracked = { put: (route, options) => (request = rest.put(route, { ...options, signal: controller.signal })) };
+            // Honor a caller's own signal alongside the per-guild abort.
+            const tracked = { put: (route, options) => (request = rest.put(route, {
+                ...options,
+                signal: options?.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
+            })) };
             let abandon;
             const abandoned = new Promise(resolve => { abandon = resolve; });
             let graceTimer;
@@ -185,6 +190,7 @@ async function deployToAllGuilds(client, commands, commandHash) {
                     tracked, Routes.applicationGuildCommands(process.env.CLIENT_ID, guild.id), commands
                 ).then(() => {
                     successCount++;
+                    deployed.add(guild.id);
                     logger.success(`✓ ${guild.name} (${guild.id})`);
                 }, reason => {
                     failCount++;
@@ -215,6 +221,12 @@ async function deployToAllGuilds(client, commands, commandHash) {
     }
 
     logger.info(`\nDeployment complete: ${successCount} succeeded, ${failCount} failed`);
+
+    // The cache marks GUILD_ID as current; an undeployed GUILD_ID must redeploy on the next start.
+    if (process.env.GUILD_ID && !deployed.has(process.env.GUILD_ID)) {
+        logger.warn(`Command cache not updated: GUILD_ID ${process.env.GUILD_ID} was not deployed`);
+        return;
+    }
 
     // Cache the command hash
     const cachePath = path.resolve(COMMAND_CACHE_FILE);

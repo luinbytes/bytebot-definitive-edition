@@ -17,11 +17,12 @@ jest.mock('../src/utils/commandRegistration', () => ({
     ...jest.requireActual('../src/utils/commandRegistration'),
     loadCommandDefinitions: jest.fn(async () => ({ commands: [{ name: 'ping' }], hash: 'current-hash' })),
     writeCommandCache: jest.fn(async () => {}),
+    registerCommands: jest.fn((...args) => jest.requireActual('../src/utils/commandRegistration').registerCommands(...args)),
 }));
 
 const logger = require('../src/utils/logger');
 const commandHandler = require('../src/handlers/commandHandler');
-const { readCommandCache } = require('../src/utils/commandRegistration');
+const { readCommandCache, writeCommandCache, registerCommands } = require('../src/utils/commandRegistration');
 
 describe('command cache / deploy', () => {
     const cwd = process.cwd();
@@ -33,6 +34,7 @@ describe('command cache / deploy', () => {
         tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cmd-cache-'));
         process.chdir(tmp);
         mockPut.mockReset();
+        writeCommandCache.mockClear();
         Object.values(logger).forEach(fn => fn.mockClear());
         process.env.DISCORD_TOKEN = 't';
         process.env.CLIENT_ID = 'c';
@@ -134,6 +136,8 @@ describe('command cache / deploy', () => {
 
     describe('--deploy-all: hung requests', () => {
         const setup = count => {
+            // No home guild among these, so the cache-skip warn stays out of the warn counts below.
+            delete process.env.GUILD_ID;
             jest.useFakeTimers();
             process.argv = [...argv, '--deploy-all'];
             const guilds = Array.from({ length: count }, (_, i) => [`g${i}`, { id: `g${i}`, name: `Guild${i}` }]);
@@ -194,6 +198,62 @@ describe('command cache / deploy', () => {
             }
             expect(logger.error).toHaveBeenCalledTimes(60);
             expect(logger.info).toHaveBeenCalledWith('\nDeployment complete: 0 succeeded, 60 failed');
+        });
+    });
+
+    describe('--deploy-all: command cache', () => {
+        const run = async (count, put) => {
+            jest.useFakeTimers();
+            process.argv = [...argv, '--deploy-all'];
+            const guilds = Array.from({ length: count }, (_, i) => [`g${i}`, { id: `g${i}`, name: `Guild${i}` }]);
+            guilds.push(['g', { id: 'g', name: 'Home' }]);
+            let ready;
+            const client = { guilds: { cache: new Map(guilds) }, once: (_, cb) => { ready = cb; } };
+            mockPut.mockImplementation(put);
+            await commandHandler(client);
+            const done = ready();
+            await jest.advanceTimersByTimeAsync(1000000);
+            await done;
+        };
+
+        test('GUILD_ID failing to deploy leaves the cache untouched', async () => {
+            await run(2, async route => { if (route === '/guild/g') throw new Error('Missing Access'); return [{}]; });
+            expect(writeCommandCache).not.toHaveBeenCalled();
+            expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Command cache not updated'));
+        });
+
+        test('GUILD_ID skipped by the deploy deadline leaves the cache untouched', async () => {
+            process.env.GUILD_ID = 'g59';
+            jest.useFakeTimers();
+            process.argv = [...argv, '--deploy-all'];
+            const guilds = Array.from({ length: 60 }, (_, i) => [`g${i}`, { id: `g${i}`, name: `Guild${i}` }]);
+            let ready;
+            const client = { guilds: { cache: new Map(guilds) }, once: (_, cb) => { ready = cb; } };
+            mockPut.mockImplementation(() => new Promise(() => {}));
+            await commandHandler(client);
+            const done = ready();
+            await jest.advanceTimersByTimeAsync(1000000);
+            await done;
+            expect(logger.error).toHaveBeenCalledWith('✗ Guild59 (g59): SKIPPED (deploy deadline)');
+            expect(writeCommandCache).not.toHaveBeenCalled();
+        });
+
+        test('GUILD_ID deployed with another guild failing still caches the hash', async () => {
+            await run(1, async route => { if (route === '/guild/g0') throw new Error('Missing Access'); return [{}]; });
+            expect(writeCommandCache).toHaveBeenCalledTimes(1);
+            expect(writeCommandCache).toHaveBeenCalledWith('current-hash');
+        });
+
+        test('a signal passed to the wrapped put is honored', async () => {
+            const caller = new AbortController();
+            registerCommands.mockImplementationOnce(rest => rest.put('/guild/g', { body: [], signal: caller.signal }));
+            let received;
+            await run(0, (_route, { signal }) => {
+                received = signal;
+                caller.abort();
+                return Promise.resolve([{}]);
+            });
+            expect(received.aborted).toBe(true);
         });
     });
 });

@@ -65,28 +65,30 @@ test('revoke rejected twice: aborts, new owner not granted, DB owner unchanged',
     expect(managers()).toEqual(['old']);
 });
 
-test('DB update failure after the grant takes the grant back and restores the old owner', async () => {
+test('DB update failure: the old owner is granted back and the new owner never is', async () => {
     const { channel, edit, del, managers } = makePod();
     const updateOwner = jest.fn().mockRejectedValue(new Error('db down'));
 
     await expect(transferPodPermissions(channel, 'old', 'new', updateOwner)).rejects.toThrow('db down');
 
-    expect(edit.mock.calls).toEqual([['old', OLD_REVOKE, MEMBER], ['new', OWNER, MEMBER], ['old', OWNER, MEMBER]]);
-    expect(del).toHaveBeenCalledWith('new');
+    expect(edit.mock.calls).toEqual([['old', OLD_REVOKE, MEMBER], ['old', OWNER, MEMBER]]);
+    expect(del).not.toHaveBeenCalled();
     expect(managers()).toEqual(['old']);
 });
 
-test('grant failure: DB not touched, old owner restored', async () => {
+test('grant failure after the commit keeps the transfer and reports drift', async () => {
     const { channel, managers } = makePod((id, perms) => id === 'new' && perms.ManageChannels === true);
     const updateOwner = jest.fn().mockResolvedValue(true);
+    const onDrift = jest.fn();
 
-    await expect(transferPodPermissions(channel, 'old', 'new', updateOwner)).rejects.toThrow('Missing Permissions');
+    await expect(transferPodPermissions(channel, 'old', 'new', updateOwner, onDrift)).resolves.toBe(true);
 
-    expect(updateOwner).not.toHaveBeenCalled();
-    expect(managers()).toEqual(['old']);
+    expect(updateOwner).toHaveBeenCalledTimes(1);
+    expect(managers()).toEqual([]);
+    expect(onDrift).toHaveBeenCalledTimes(1);
 });
 
-test('lost compare-and-set rolls back to the old owner and restores the new owner\'s previous access', async () => {
+test('lost compare-and-set grants the old owner back and never touches the new owner', async () => {
     const { channel, edit, del, managers } = makePod();
     channel.permissionOverwrites.cache.set('new', {
         id: 'new', type: 1, allow: new PermissionsBitField(Connect), deny: new PermissionsBitField()
@@ -95,10 +97,7 @@ test('lost compare-and-set rolls back to the old owner and restores the new owne
     await expect(transferPodPermissions(channel, 'old', 'new', async () => false)).resolves.toBe(false);
 
     expect(del).not.toHaveBeenCalled();
-    expect(edit.mock.calls.slice(2)).toEqual([
-        ['new', { Connect: true, ManageChannels: null, MoveMembers: null }, MEMBER],
-        ['old', OWNER, MEMBER]
-    ]);
+    expect(edit.mock.calls.some(([id]) => id === 'new')).toBe(false);
     expect(managers()).toEqual(['old']);
     expect(channel.permissionOverwrites.cache.get('new').allow.has(Connect)).toBe(true);
 });
