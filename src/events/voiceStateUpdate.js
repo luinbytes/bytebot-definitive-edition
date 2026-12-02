@@ -1,12 +1,13 @@
 const { Events, ChannelType, PermissionFlagsBits } = require('discord.js');
 const { db } = require('../database');
-const { guilds, bytepods, bytepodUserSettings, bytepodActiveSessions, bytepodVoiceStats, bytepodSessionHistory } = require('../database/schema');
+const { guilds, bytepods, bytepodUserSettings, bytepodActiveSessions, bytepodSessionHistory } = require('../database/schema');
 const { eq, and, or, isNull, sql } = require('drizzle-orm');
 const logger = require('../utils/logger');
 const embeds = require('../utils/embeds');
 const { checkBotPermissions } = require('../utils/permissionCheck');
 const { getReclaimRow } = require('../components/bytepodControls');
 const { transferPodPermissions } = require('../utils/voice/bytepodPermissions');
+const { finalizeVoiceSession } = require('../utils/voice/voiceSessionFinalize');
 const {
     OWNERSHIP_TRANSFER_RETRY_DELAYS_MS, withPodLock, scheduleOwnerReconcile, reclaimReservationsSinceBoot
 } = require('../utils/voice/bytepodOwnershipState');
@@ -14,68 +15,6 @@ const { dbLog } = require('../utils/dbLogger');
 const { createSummaryEmbed } = require('../utils/bytepodSummaryUtil');
 const { getRandomPodName } = require('../utils/podNameGenerator');
 const { MAX_PRESETS, listPresets } = require('../utils/bytepodPresets');
-
-// Helper to finalize a voice session and update stats
-async function finalizeVoiceSession(session, client) {
-    const durationSeconds = Math.floor((Date.now() - session.startTime) / 1000);
-
-    // Delete active session
-    await dbLog.delete('bytepodActiveSessions',
-        () => db.delete(bytepodActiveSessions)
-            .where(eq(bytepodActiveSessions.id, session.id)),
-        { sessionId: session.id, userId: session.userId, guildId: session.guildId }
-    );
-
-    // Upsert aggregate stats
-    const existing = await dbLog.select('bytepodVoiceStats',
-        () => db.select().from(bytepodVoiceStats)
-            .where(and(
-                eq(bytepodVoiceStats.userId, session.userId),
-                eq(bytepodVoiceStats.guildId, session.guildId)
-            )).get(),
-        { userId: session.userId, guildId: session.guildId }
-    );
-
-    if (existing) {
-        await dbLog.update('bytepodVoiceStats',
-            () => db.update(bytepodVoiceStats)
-                .set({
-                    totalSeconds: existing.totalSeconds + durationSeconds,
-                    sessionCount: existing.sessionCount + 1
-                })
-                .where(eq(bytepodVoiceStats.id, existing.id)),
-            { userId: session.userId, guildId: session.guildId, durationSeconds }
-        );
-    } else {
-        await dbLog.insert('bytepodVoiceStats',
-            () => db.insert(bytepodVoiceStats).values({
-                userId: session.userId,
-                guildId: session.guildId,
-                totalSeconds: durationSeconds,
-                sessionCount: 1
-            }),
-            { userId: session.userId, guildId: session.guildId, durationSeconds }
-        );
-    }
-
-    // Track activity streak (convert seconds to minutes)
-    const durationMinutes = Math.floor(durationSeconds / 60);
-    if (durationMinutes > 0 && client.activityStreakService && !client.levelAnalyticsService) {
-        try {
-            await client.activityStreakService.recordActivity(
-                session.userId,
-                session.guildId,
-                'voice',
-                durationMinutes
-            );
-        } catch (error) {
-            logger.error('Activity streak tracking error:', error);
-            // Don't crash on tracking errors, just log
-        }
-    }
-
-    return durationSeconds;
-}
 
 // --- OWNERSHIP TRANSFER SYSTEM ---
 // In-memory map to track pending ownership transfers: channelId -> timeoutId
