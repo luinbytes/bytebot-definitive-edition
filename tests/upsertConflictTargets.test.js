@@ -110,78 +110,9 @@ describe('upsert conflict targets', () => {
         expect(unpreparableTargets(database.sqlite)).toEqual([]);
     });
 
-    test('compatibility repair adds every upsert key to a legacy database and merges duplicate rows', async () => {
+
+    function seedLegacy(setup = '') {
         // Old installs whose drizzle migrations failed get every table from the compatibility path.
-        const seed = new Database(process.env.DATABASE_URL);
-        seed.exec(`
-            CREATE TABLE legacy_sentinel (value TEXT NOT NULL);
-            CREATE TABLE __drizzle_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, hash TEXT NOT NULL, created_at NUMERIC);
-            CREATE TABLE activity_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, guild_id TEXT NOT NULL,
-                activity_date TEXT NOT NULL, message_count INTEGER DEFAULT 0 NOT NULL, voice_minutes INTEGER DEFAULT 0 NOT NULL,
-                commands_run INTEGER DEFAULT 0 NOT NULL, first_activity_time INTEGER, last_activity_time INTEGER, active_hours TEXT,
-                unique_commands_used TEXT);
-            INSERT INTO activity_logs (user_id, guild_id, activity_date, message_count, voice_minutes, commands_run,
-                first_activity_time, last_activity_time, active_hours, unique_commands_used) VALUES
-                ('user1', 'guild1', '2026-12-01', 3, 10, 1, 100, 200, '[9,10]', 'not json'),
-                ('user1', 'guild1', '2026-12-01', 4, 5, 2, 50, 300, '[10,11]', '["ping","help"]'),
-                ('user1', 'guild1', '2026-12-02', 7, 0, 0, 400, 400, 'other day', NULL);
-            CREATE TABLE voice_master_access (guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, user_id TEXT NOT NULL,
-                effect TEXT NOT NULL, state TEXT DEFAULT 'active' NOT NULL, generation INTEGER DEFAULT 0 NOT NULL, updated_at INTEGER NOT NULL);
-            INSERT INTO voice_master_access VALUES
-                ('guild1', 'channel1', 'user1', 'permit', 'active', 1, 1),
-                ('guild1', 'channel1', 'user1', 'reject', 'active', 2, 2);
-            CREATE TABLE activity_streaks (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, guild_id TEXT NOT NULL,
-                current_streak INTEGER DEFAULT 0 NOT NULL, longest_streak INTEGER DEFAULT 0 NOT NULL,
-                total_active_days INTEGER DEFAULT 0 NOT NULL, last_activity_date TEXT);
-            INSERT INTO activity_streaks (user_id, guild_id, current_streak, longest_streak, total_active_days, last_activity_date) VALUES
-                ('user1', 'guild1', 9, 30, 40, '2026-11-01'),
-                ('user1', 'guild1', 2, 5, 12, '2026-12-01');
-        `);
-        const record = seed.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)');
-        for (const migration of readMigrationFiles({ migrationsFolder: './drizzle' })) record.run(migration.hash, migration.folderMillis);
-        seed.close();
-
-        database = require('../src/database');
-        await database.runMigrations();
-
-        expect(unpreparableTargets(database.sqlite)).toEqual([]);
-        const sorted = json => JSON.parse(json).sort();
-        expect(database.sqlite.prepare(`
-            SELECT activity_date, message_count, voice_minutes, commands_run, first_activity_time, last_activity_time,
-                active_hours, unique_commands_used
-            FROM activity_logs ORDER BY activity_date
-        `).all().map(row => row.activity_date === '2026-12-01'
-            ? { ...row, active_hours: sorted(row.active_hours), unique_commands_used: sorted(row.unique_commands_used) }
-            : row)).toEqual([
-            // Duplicate days keep the union of every valid JSON array; unparsable values are dropped.
-            { activity_date: '2026-12-01', message_count: 7, voice_minutes: 15, commands_run: 3,
-                first_activity_time: 50, last_activity_time: 300, active_hours: [10, 11, 9], unique_commands_used: ['help', 'ping'] },
-            { activity_date: '2026-12-02', message_count: 7, voice_minutes: 0, commands_run: 0,
-                first_activity_time: 400, last_activity_time: 400, active_hours: 'other day', unique_commands_used: null }
-        ]);
-        expect(database.sqlite.prepare('SELECT effect, generation FROM voice_master_access').all())
-            .toEqual([{ effect: 'reject', generation: 2 }]);
-        expect(database.sqlite.prepare(`
-            SELECT current_streak, longest_streak, total_active_days, last_activity_date FROM activity_streaks
-        `).all()).toEqual([{ current_streak: 2, longest_streak: 30, total_active_days: 40, last_activity_date: '2026-12-01' }]);
-
-        const upsert = database.sqlite.prepare(`
-            INSERT INTO activity_logs (user_id, guild_id, activity_date, message_count) VALUES ('user1', 'guild1', '2026-12-01', 1)
-            ON CONFLICT (user_id, guild_id, activity_date) DO UPDATE SET message_count = message_count + 1
-        `);
-        upsert.run();
-        expect(database.sqlite.prepare(`SELECT COUNT(*) AS rows, SUM(message_count) AS messages FROM activity_logs
-            WHERE activity_date = '2026-12-01'`).get()).toEqual({ rows: 1, messages: 8 });
-
-        // A restart must find the repaired keys and leave them alone.
-        database.sqlite.close();
-        jest.resetModules();
-        database = require('../src/database');
-        await database.runMigrations();
-        expect(unpreparableTargets(database.sqlite)).toEqual([]);
-    });
-
-    async function bootLegacy(setup = '') {
         const seed = new Database(process.env.DATABASE_URL);
         seed.exec(`
             CREATE TABLE legacy_sentinel (value TEXT NOT NULL);
@@ -190,11 +121,62 @@ describe('upsert conflict targets', () => {
         `);
         const record = seed.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)');
         for (const migration of readMigrationFiles({ migrationsFolder: './drizzle' })) record.run(migration.hash, migration.folderMillis);
-        seed.close();
+        return seed;
+    }
+
+    async function boot() {
         database = require('../src/database');
         await database.runMigrations();
         return database.sqlite;
     }
+
+    async function bootLegacy(setup = '') {
+        seedLegacy(setup).close();
+        return boot();
+    }
+
+    async function reboot() {
+        database.sqlite.close();
+        jest.resetModules();
+        return boot();
+    }
+
+    // Warnings must reach the log even with database logging turned off.
+    function captureWarnings() {
+        const config = require('../src/utils/config');
+        config.logging = { ...config.logging, database: false };
+        return jest.spyOn(require('../src/utils/logger'), 'warn').mockImplementation(() => {});
+    }
+    const warned = (warn, text) => warn.mock.calls.some(([message]) => message.includes(text));
+    const skippedKey = (key, groups) => `Unique key ${key} not added (${groups} duplicate key groups`;
+    const keptSettings = 'Kept the legacy bytepod_user_settings table unchanged';
+
+    // Every stored value with its type (quote() keeps integer, real, text and blob apart), in a stable order.
+    function snapshot(sqlite, table, columns = sqlite.prepare(`PRAGMA table_info("${table}")`).all().map(column => column.name)) {
+        const values = columns.map(column => `quote("${column}") AS "${column}"`).join(', ');
+        return { columns, rows: sqlite.prepare(`SELECT ${values} FROM "${table}" ORDER BY ${columns.map((_, i) => i + 1).join(', ')}`).all() };
+    }
+    const indexes = sqlite => sqlite.prepare("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'index' ORDER BY name").all();
+
+    // Boots a legacy database and checks every listed table still holds exactly the rows it was seeded with.
+    async function bootKeepingRows(setup, tables) {
+        const seed = seedLegacy(setup);
+        const before = tables.map(table => snapshot(seed, table));
+        seed.close();
+        const sqlite = await boot();
+        tables.forEach((table, index) => expect(snapshot(sqlite, table, before[index].columns)).toEqual(before[index]));
+        return sqlite;
+    }
+
+    test('a clean legacy database gets every upsert key and keeps it across restarts', async () => {
+        const sqlite = await bootLegacy();
+        expect(unpreparableTargets(sqlite)).toEqual([]);
+        const repaired = indexes(sqlite);
+
+        const restarted = await reboot();
+        expect(indexes(restarted)).toEqual(repaired);
+        expect(unpreparableTargets(restarted)).toEqual([]);
+    });
 
     test('legacy repair gives every table the unique keys schema.js declares', async () => {
         const sqlite = await bootLegacy();
@@ -223,51 +205,97 @@ describe('upsert conflict targets', () => {
         expect(sqlite.prepare(`INSERT OR IGNORE INTO ${table} ${values}`).run().changes).toBe(0);
     });
 
-    test.each([
-        ['0000', `CREATE TABLE bytepod_user_settings (user_id TEXT PRIMARY KEY NOT NULL, auto_lock INTEGER DEFAULT false);
-            INSERT INTO bytepod_user_settings VALUES ('user1', 1);`, []],
-        ['0009', `CREATE TABLE bytepod_user_settings (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, user_id TEXT NOT NULL,
-                guild_id TEXT NOT NULL, auto_lock INTEGER DEFAULT false);
-            CREATE UNIQUE INDEX bytepod_user_settings_user_id_guild_id_unique ON bytepod_user_settings (user_id, guild_id);
-            INSERT INTO bytepod_user_settings (user_id, guild_id, auto_lock) VALUES ('user1', 'guild1', 1);`,
-        [{ user_id: 'user1', guild_id: 'guild1', auto_lock: 1, summary_enabled: 0, pod_name_style: 'username' }]],
-        ['0009 with compatibility columns and duplicates', `CREATE TABLE bytepod_user_settings (id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id TEXT, guild_id TEXT, auto_lock INTEGER, summary_enabled INTEGER, pod_name_style TEXT);
-            INSERT INTO bytepod_user_settings (user_id, guild_id, auto_lock, summary_enabled, pod_name_style) VALUES
-                ('user1', 'guild1', 0, 0, 'username'), ('user1', 'guild1', 1, 1, 'random'), (NULL, 'guild1', 1, 1, 'random');`,
-        [{ user_id: 'user1', guild_id: 'guild1', auto_lock: 1, summary_enabled: 1, pod_name_style: 'random' }]],
-        ['0010', `CREATE TABLE bytepod_user_settings (user_id TEXT NOT NULL, guild_id TEXT NOT NULL, auto_lock INTEGER DEFAULT false,
-                PRIMARY KEY(user_id, guild_id));
-            INSERT INTO bytepod_user_settings VALUES ('user1', 'guild1', 1);`,
-        [{ user_id: 'user1', guild_id: 'guild1', auto_lock: 1, summary_enabled: 0, pod_name_style: 'username' }]]
-    ])('bytepod_user_settings from the %s shape accepts one user\'s settings in two guilds', async (shape, setup, repaired) => {
-        const sqlite = await bootLegacy(setup);
-        const rows = () => sqlite.prepare(`SELECT user_id, guild_id, auto_lock, summary_enabled, pod_name_style
-            FROM bytepod_user_settings ORDER BY guild_id`).all();
-        expect(rows()).toEqual(repaired);
+    test('duplicate rows on a key are kept byte-identical with a warning, and a restart changes nothing', async () => {
+        const tables = ['activity_logs', 'voice_master_access', 'activity_streaks'];
+        let warn = captureWarnings();
+        let sqlite = await bootKeepingRows(`
+            CREATE TABLE activity_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, guild_id TEXT,
+                activity_date TEXT NOT NULL, message_count INTEGER DEFAULT 0 NOT NULL, first_activity_time INTEGER, active_hours TEXT);
+            INSERT INTO activity_logs (user_id, guild_id, activity_date, message_count, first_activity_time, active_hours) VALUES
+                ('user1', 'guild1', '2026-12-01', 3, '"2026-01-02T22:29:33.684Z"', '[9,10]'),
+                ('user1', 'guild1', '2026-12-01', 4, 1780000000, 'not json'),
+                ('user1', 'guild1', '2026-12-02', 7, 2.5, x'00ff'),
+                ('user1', NULL, '2026-12-01', 1, NULL, NULL);
+            CREATE TABLE voice_master_access (guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, user_id TEXT NOT NULL,
+                effect TEXT NOT NULL, generation INTEGER DEFAULT 0 NOT NULL, updated_at INTEGER NOT NULL,
+                PRIMARY KEY (guild_id, channel_id, user_id, effect)) WITHOUT ROWID;
+            INSERT INTO voice_master_access VALUES ('guild1', 'channel1', 'user1', 'reject', 9, 100),
+                ('guild1', 'channel1', 'user1', 'permit', 8, 200), ('guild1', 'channel2', 'user1', 'permit', 1, 1);
+            CREATE TABLE activity_streaks (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, guild_id TEXT NOT NULL,
+                current_streak INTEGER DEFAULT 0 NOT NULL, longest_streak INTEGER DEFAULT 0 NOT NULL);
+            INSERT INTO activity_streaks (user_id, guild_id, current_streak, longest_streak) VALUES
+                ('user1', 'guild1', 9, 30), ('user1', 'guild1', 2, 5), ('user2', 'guild1', 1, 1), ('user2', 'guild1', 1, 1);
+        `, tables);
 
-        const upsert = sqlite.prepare(`INSERT INTO bytepod_user_settings (user_id, guild_id, summary_enabled) VALUES ('user1', ?, 1)
-            ON CONFLICT (user_id, guild_id) DO UPDATE SET summary_enabled = excluded.summary_enabled`);
-        upsert.run('guild1');
-        upsert.run('guild2');
-        expect(rows().map(row => [row.guild_id, row.summary_enabled])).toEqual([['guild1', 1], ['guild2', 1]]);
+        // NULL keys never collide, so only one activity_logs group counts.
+        expect(warned(warn, skippedKey('activity_logs(user_id, guild_id, activity_date)', 1))).toBe(true);
+        expect(warned(warn, skippedKey('voice_master_access(guild_id, channel_id, user_id)', 1))).toBe(true);
+        expect(warned(warn, skippedKey('activity_streaks(user_id, guild_id)', 2))).toBe(true);
+        // The rest of the repair still ran: only upserts on the skipped keys fail.
+        expect(unpreparableTargets(sqlite).filter(target => !/^(activity_logs|voice_master_access|activity_streaks)\(/.test(target)))
+            .toEqual([]);
+        const repaired = indexes(sqlite);
+        const contents = tables.map(table => snapshot(sqlite, table));
+
+        database.sqlite.close();
+        jest.resetModules();
+        warn = captureWarnings();
+        sqlite = await boot();
+        expect(indexes(sqlite)).toEqual(repaired);
+        tables.forEach((table, index) => expect(snapshot(sqlite, table)).toEqual(contents[index]));
+        expect(warned(warn, skippedKey('activity_streaks(user_id, guild_id)', 2))).toBe(true);
     });
 
-    test('merges keep the newest row by generation then updated_at, not by insertion order', async () => {
-        const sqlite = await bootLegacy(`
-            CREATE TABLE voice_master_access (guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, user_id TEXT NOT NULL,
-                effect TEXT NOT NULL, state TEXT DEFAULT 'active' NOT NULL, generation INTEGER DEFAULT 0 NOT NULL, updated_at INTEGER NOT NULL);
-            INSERT INTO voice_master_access VALUES
-                ('guild1', 'channel1', 'user1', 'reject', 'active', 9, 100),
-                ('guild1', 'channel1', 'user1', 'permit', 'pending', 8, 200),
-                ('guild1', 'channel2', 'user1', 'reject', 'active', 5, 300),
-                ('guild1', 'channel2', 'user1', 'permit', 'active', 5, 200);
-        `);
+    test('duplicate hardbans keep both the active and the removing case', async () => {
+        const warn = captureWarnings();
+        await bootKeepingRows(`
+            CREATE TABLE moderation_hardbans (guild_id TEXT NOT NULL, user_id TEXT NOT NULL, case_number INTEGER NOT NULL,
+                reason TEXT, state TEXT NOT NULL, created_at INTEGER NOT NULL);
+            INSERT INTO moderation_hardbans VALUES ('guild1', 'user1', 7, 'raid', 'active', 1),
+                ('guild1', 'user1', 8, NULL, 'removing', 2);
+        `, ['moderation_hardbans']);
 
-        expect(sqlite.prepare('SELECT channel_id, effect, generation FROM voice_master_access ORDER BY channel_id').all()).toEqual([
-            { channel_id: 'channel1', effect: 'reject', generation: 9 },
-            { channel_id: 'channel2', effect: 'reject', generation: 5 }
-        ]);
+        expect(warned(warn, skippedKey('moderation_hardbans(guild_id, user_id)', 1))).toBe(true);
+    });
+
+    test.each([
+        ['an explicit id', `CREATE TABLE birthdays (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, guild_id TEXT NOT NULL,
+                month INTEGER NOT NULL, day INTEGER NOT NULL);
+            INSERT INTO birthdays VALUES (5, 'user1', 'guild1', 1, 2), (9, 'user1', 'guild1', 3, 4), (12, 'user2', 'guild1', 5, 6);`],
+        ['a column shadowing rowid', `CREATE TABLE birthdays (rowid TEXT, user_id TEXT NOT NULL, guild_id TEXT NOT NULL,
+                month INTEGER NOT NULL, day INTEGER NOT NULL);
+            INSERT INTO birthdays VALUES ('b', 'user1', 'guild1', 1, 2), ('a', 'user1', 'guild1', 3, 4), ('a', 'user2', 'guild1', 5, 6);`]
+    ])('duplicate birthdays with %s are all kept', async (_, setup) => {
+        const warn = captureWarnings();
+        await bootKeepingRows(`${setup}
+            CREATE TABLE birthday_cards (birthday_id INTEGER NOT NULL, note TEXT);
+            INSERT INTO birthday_cards VALUES (5, 'first'), (9, 'second');`, ['birthdays', 'birthday_cards']);
+
+        expect(warned(warn, skippedKey('birthdays(user_id, guild_id)', 1))).toBe(true);
+    });
+
+    test('legacy activity logs whose CHECK constraint rejects summed counters boot with duplicates intact', async () => {
+        const warn = captureWarnings();
+        await bootKeepingRows(`
+            CREATE TABLE activity_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, guild_id TEXT NOT NULL,
+                activity_date TEXT NOT NULL, message_count INTEGER DEFAULT 0 NOT NULL CHECK (message_count < 5));
+            INSERT INTO activity_logs (user_id, guild_id, activity_date, message_count) VALUES
+                ('user1', 'guild1', '2026-12-01', 3), ('user1', 'guild1', '2026-12-01', 4);
+        `, ['activity_logs']);
+
+        expect(warned(warn, skippedKey('activity_logs(user_id, guild_id, activity_date)', 1))).toBe(true);
+    });
+
+    test('rows that a partial forced nickname index allows boot with every row kept', async () => {
+        const warn = captureWarnings();
+        const sqlite = await bootKeepingRows(`
+            CREATE TABLE forced_nicknames (guild_id TEXT, user_id TEXT, nickname TEXT, updated_at INTEGER);
+            CREATE UNIQUE INDEX forced_nicknames_partial ON forced_nicknames (guild_id, user_id) WHERE nickname IS NOT NULL;
+            INSERT INTO forced_nicknames VALUES ('guild1', 'user1', NULL, 1), ('guild1', 'user1', NULL, 2), ('guild1', 'user2', 'nick', 3);
+        `, ['forced_nicknames']);
+
+        expect(warned(warn, skippedKey('forced_nicknames(guild_id, user_id)', 1))).toBe(true);
+        expect(sqlite.prepare("SELECT name FROM pragma_index_list('forced_nicknames')").all()).toEqual([{ name: 'forced_nicknames_partial' }]);
     });
 
     test('a partial unique index does not count as the upsert key', async () => {
@@ -292,19 +320,6 @@ describe('upsert conflict targets', () => {
             .toEqual([{ user_id: 'user1', guild_id: 'guild1', state: 'locked' }]);
     });
 
-    test('duplicates in a WITHOUT ROWID table merge by primary key instead of rowid', async () => {
-        const sqlite = await bootLegacy(`
-            CREATE TABLE voice_master_access (guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, user_id TEXT NOT NULL,
-                effect TEXT NOT NULL, state TEXT DEFAULT 'active' NOT NULL, generation INTEGER DEFAULT 0 NOT NULL, updated_at INTEGER NOT NULL,
-                PRIMARY KEY (guild_id, channel_id, user_id, effect)) WITHOUT ROWID;
-            INSERT INTO voice_master_access VALUES
-                ('guild1', 'channel1', 'user1', 'reject', 'active', 9, 100),
-                ('guild1', 'channel1', 'user1', 'permit', 'pending', 8, 200);
-        `);
-
-        expect(sqlite.prepare('SELECT effect, generation FROM voice_master_access').all()).toEqual([{ effect: 'reject', generation: 9 }]);
-    });
-
     test('a nonunique index holding the generated name does not block the unique key', async () => {
         const sqlite = await bootLegacy(`
             CREATE TABLE forced_nicknames (guild_id TEXT, user_id TEXT, nickname TEXT, updated_at INTEGER);
@@ -316,37 +331,9 @@ describe('upsert conflict targets', () => {
             .get()).toEqual({ unique: 0 });
     });
 
-    test('merging large legacy tables stays fast', async () => {
-        // 3,000 duplicate pairs plus one 3,000-row group, all aggregated.
-        const rows = Array.from({ length: 9000 }, (_, index) => index < 6000
-            ? `('user${index % 3000}', 'guild1', '2026-12-01', 1, '[${index % 24}]')`
-            : `('busy', 'guild1', '2026-12-01', 1, '[${index % 24}]')`);
-        const started = Date.now();
-        const sqlite = await bootLegacy(`
-            CREATE TABLE activity_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, guild_id TEXT NOT NULL,
-                activity_date TEXT NOT NULL, message_count INTEGER DEFAULT 0 NOT NULL, active_hours TEXT);
-            INSERT INTO activity_logs (user_id, guild_id, activity_date, message_count, active_hours) VALUES ${rows.join(', ')};
-        `);
-
-        expect(sqlite.prepare('SELECT COUNT(*) AS rows, SUM(message_count) AS messages FROM activity_logs').get())
-            .toEqual({ rows: 3001, messages: 9000 });
-        expect(JSON.parse(sqlite.prepare("SELECT active_hours FROM activity_logs WHERE user_id = 'busy'").get().active_hours))
-            .toHaveLength(24);
-        // About 0.3s with one ranking pass; per-row correlated scans took tens of seconds at this size.
-        expect(Date.now() - started).toBeLessThan(5000);
-    });
-
-    // Duplicate warnings must reach the log even with database logging turned off.
-    function captureWarnings() {
-        const config = require('../src/utils/config');
-        config.logging = { ...config.logging, database: false };
-        return jest.spyOn(require('../src/utils/logger'), 'warn').mockImplementation(() => {});
-    }
-    const warned = (warn, text) => warn.mock.calls.some(([message]) => message.includes(text));
-
     test('duplicate records are kept with their dependents and only that key is skipped', async () => {
         const warn = captureWarnings();
-        const sqlite = await bootLegacy(`
+        const sqlite = await bootKeepingRows(`
             CREATE TABLE economy_gangs (id TEXT PRIMARY KEY, guild_id TEXT NOT NULL, name TEXT NOT NULL, owner_id TEXT NOT NULL,
                 created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
             CREATE TABLE economy_gang_members (guild_id TEXT NOT NULL,
@@ -370,40 +357,24 @@ describe('upsert conflict targets', () => {
             INSERT INTO giveaway_entries VALUES (1, 'user1', 1, 1, 1), (2, 'user2', 1, 2, 2);
             CREATE TABLE honeypot_config (guild_id TEXT PRIMARY KEY, channel_id TEXT, enabled INTEGER DEFAULT 0 NOT NULL);
             INSERT INTO honeypot_config VALUES ('guild1', 'trap', 1), ('guild2', 'trap', 1);
-        `);
+            CREATE TABLE starboard_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL,
+                original_message_id TEXT NOT NULL, original_channel_id TEXT NOT NULL, author_id TEXT NOT NULL,
+                star_count INTEGER DEFAULT 0 NOT NULL, posted_at INTEGER NOT NULL);
+            INSERT INTO starboard_messages (guild_id, original_message_id, original_channel_id, author_id, star_count, posted_at) VALUES
+                ('guild1', 'message1', 'channel1', 'user1', 9, 1), ('guild1', 'message1', 'channel1', 'user1', 2, 2);
+        `, ['economy_gangs', 'economy_gang_members', 'economy_gang_invites', 'giveaways', 'giveaway_entries', 'honeypot_config',
+            'starboard_messages']);
 
-        expect(sqlite.prepare('SELECT g.id, m.user_id FROM economy_gangs g JOIN economy_gang_members m ON m.gang_id = g.id ORDER BY g.id').all())
-            .toEqual([{ id: 'gang1', user_id: 'user1' }, { id: 'gang2', user_id: 'user2' }]);
-        expect(sqlite.prepare('SELECT gang_id FROM economy_gang_invites').get()).toEqual({ gang_id: 'gang1' });
-        expect(sqlite.prepare('SELECT g.prize, e.user_id FROM giveaways g JOIN giveaway_entries e ON e.giveaway_id = g.id ORDER BY g.id').all())
-            .toEqual([{ prize: 'Nitro', user_id: 'user1' }, { prize: 'Badge', user_id: 'user2' }]);
-        expect(sqlite.prepare('SELECT guild_id FROM honeypot_config ORDER BY guild_id').all())
-            .toEqual([{ guild_id: 'guild1' }, { guild_id: 'guild2' }]);
-        expect(warned(warn, 'Kept 1 duplicate rows in economy_gangs(guild_id, name)')).toBe(true);
-        expect(warned(warn, 'Kept 1 duplicate rows in giveaways(message_id)')).toBe(true);
-        expect(warned(warn, 'Kept 1 duplicate rows in honeypot_config(channel_id)')).toBe(true);
-        // The rest of the repair still ran.
+        expect(warned(warn, skippedKey('economy_gangs(guild_id, name)', 1))).toBe(true);
+        expect(warned(warn, skippedKey('giveaways(message_id)', 1))).toBe(true);
+        expect(warned(warn, skippedKey('honeypot_config(channel_id)', 1))).toBe(true);
+        expect(warned(warn, skippedKey('starboard_messages(original_message_id)', 1))).toBe(true);
         expect(databaseUniqueKeys(sqlite, 'activity_logs')).toContain('activity_date,guild_id,user_id');
-    });
-
-    test('a mergeable table that another table references by foreign key keeps its duplicates', async () => {
-        const warn = captureWarnings();
-        const sqlite = await bootLegacy(`
-            CREATE TABLE birthdays (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, guild_id TEXT NOT NULL,
-                month INTEGER NOT NULL, day INTEGER NOT NULL);
-            CREATE TABLE birthday_cards (birthday_id INTEGER NOT NULL REFERENCES birthdays(id) ON DELETE CASCADE, note TEXT);
-            INSERT INTO birthdays (user_id, guild_id, month, day) VALUES ('user1', 'guild1', 1, 2), ('user1', 'guild1', 3, 4);
-            INSERT INTO birthday_cards VALUES (1, 'first'), (2, 'second');
-        `);
-
-        expect(sqlite.prepare('SELECT COUNT(*) AS count FROM birthday_cards').get()).toEqual({ count: 2 });
-        expect(sqlite.prepare('SELECT COUNT(*) AS count FROM birthdays').get()).toEqual({ count: 2 });
-        expect(warned(warn, 'Kept 1 duplicate rows in birthdays(user_id, guild_id)')).toBe(true);
     });
 
     test('duplicate case numbers and a reward role at two levels boot with a warning and keep every row', async () => {
         const warn = captureWarnings();
-        const sqlite = await bootLegacy(`
+        const sqlite = await bootKeepingRows(`
             CREATE TABLE moderation_cases (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL, case_number INTEGER NOT NULL,
                 target_id TEXT NOT NULL, executor_id TEXT NOT NULL, action TEXT NOT NULL, status TEXT NOT NULL,
                 created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
@@ -414,95 +385,105 @@ describe('upsert conflict targets', () => {
             INSERT INTO level_role_rewards VALUES ('guild1', 5, 'role1', 1), ('guild1', 10, 'role1', 2);
             CREATE TABLE tickets (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL, number INTEGER NOT NULL, channel_id TEXT);
             INSERT INTO tickets (guild_id, number, channel_id) VALUES ('guild1', 1, NULL), ('guild1', 2, NULL), ('guild1', 3, 'channel1');
-        `);
+        `, ['moderation_cases', 'level_role_rewards', 'tickets']);
 
-        expect(sqlite.prepare('SELECT target_id FROM moderation_cases ORDER BY id').all()).toEqual([{ target_id: 'user1' }, { target_id: 'user2' }]);
-        expect(sqlite.prepare('SELECT level FROM level_role_rewards ORDER BY level').all()).toEqual([{ level: 5 }, { level: 10 }]);
-        expect(sqlite.prepare('SELECT COUNT(*) AS count FROM tickets').get()).toEqual({ count: 3 });
-        expect(warned(warn, 'Kept 1 duplicate rows in moderation_cases(guild_id, case_number)')).toBe(true);
-        expect(warned(warn, 'Kept 1 duplicate rows in level_role_rewards(guild_id, role_id)')).toBe(true);
+        expect(warned(warn, skippedKey('moderation_cases(guild_id, case_number)', 1))).toBe(true);
+        expect(warned(warn, skippedKey('level_role_rewards(guild_id, role_id)', 1))).toBe(true);
         // Only the original partial channel index; no full channel_id key that NULL-channel tickets could trip.
         expect(sqlite.prepare("SELECT name, partial FROM pragma_index_list('tickets') WHERE name LIKE '%channel%'").all())
             .toEqual([{ name: 'tickets_channel_unique', partial: 1 }]);
     });
 
-    test('survivors and earliest timestamps compare quoted ISO text and numeric timestamps by time', async () => {
-        const sqlite = await bootLegacy(`
-            CREATE TABLE activity_streaks (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, guild_id TEXT NOT NULL,
-                current_streak INTEGER DEFAULT 0 NOT NULL, longest_streak INTEGER DEFAULT 0 NOT NULL,
-                total_active_days INTEGER DEFAULT 0 NOT NULL, created_at INTEGER, updated_at INTEGER);
-            -- 0011 stored quoted ISO text; later writes store Unix seconds (1780000000 is 2026-05-28).
-            INSERT INTO activity_streaks (user_id, guild_id, current_streak, longest_streak, total_active_days, updated_at) VALUES
-                ('user1', 'guild1', 20, 20, 50, 1780000000),
-                ('user1', 'guild1', 1, 5, 10, '"2026-01-02T22:29:33.684Z"');
-            CREATE TABLE activity_achievements (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, guild_id TEXT NOT NULL,
-                achievement_id TEXT NOT NULL, notified INTEGER DEFAULT 0 NOT NULL, points INTEGER DEFAULT 0 NOT NULL, earned_at INTEGER);
-            INSERT INTO activity_achievements (user_id, guild_id, achievement_id, earned_at) VALUES
-                ('user1', 'guild1', 'streak_7', '"2025-12-26T21:14:16.517Z"'),
-                ('user1', 'guild1', 'streak_7', 1780000000);
-        `);
+    const upsertSettings = sqlite => sqlite.prepare(`INSERT INTO bytepod_user_settings (user_id, guild_id, summary_enabled)
+        VALUES ('user1', ?, 1) ON CONFLICT (user_id, guild_id) DO UPDATE SET summary_enabled = excluded.summary_enabled`);
 
-        expect(sqlite.prepare('SELECT current_streak, longest_streak FROM activity_streaks').all())
-            .toEqual([{ current_streak: 20, longest_streak: 20 }]);
-        expect(sqlite.prepare('SELECT earned_at FROM activity_achievements').all())
-            .toEqual([{ earned_at: '"2025-12-26T21:14:16.517Z"' }]);
-    });
-
-    test('a merged starboard message keeps the newest row\'s own star count', async () => {
-        const sqlite = await bootLegacy(`
-            CREATE TABLE starboard_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL,
-                original_message_id TEXT NOT NULL, original_channel_id TEXT NOT NULL, author_id TEXT NOT NULL,
-                star_count INTEGER DEFAULT 0 NOT NULL, posted_at INTEGER NOT NULL);
-            INSERT INTO starboard_messages (guild_id, original_message_id, original_channel_id, author_id, star_count, posted_at) VALUES
-                ('guild1', 'message1', 'channel1', 'user1', 9, 1), ('guild1', 'message1', 'channel1', 'user1', 2, 2);
-        `);
-
-        expect(sqlite.prepare('SELECT star_count FROM starboard_messages').all()).toEqual([{ star_count: 2 }]);
-    });
-
-    test('guild-less BytePod settings keep applying in every known guild without overriding per-guild rows', async () => {
-        const sqlite = await bootLegacy(`
-            CREATE TABLE guilds (id TEXT PRIMARY KEY);
-            INSERT INTO guilds VALUES ('guild1'), ('guild2');
-            CREATE TABLE bytepods (channel_id TEXT PRIMARY KEY, guild_id TEXT NOT NULL, owner_id TEXT NOT NULL);
-            INSERT INTO bytepods VALUES ('pod1', 'guild3', 'user1');
-            CREATE TABLE bytepod_user_settings (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT, guild_id TEXT,
-                auto_lock INTEGER, summary_enabled INTEGER, pod_name_style TEXT);
+    test.each([
+        ['empty 0000', 'CREATE TABLE bytepod_user_settings (user_id TEXT PRIMARY KEY NOT NULL, auto_lock INTEGER DEFAULT false);', []],
+        ['0009', `CREATE TABLE bytepod_user_settings (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, user_id TEXT NOT NULL,
+                guild_id TEXT NOT NULL, auto_lock INTEGER DEFAULT false);
+            CREATE UNIQUE INDEX bytepod_user_settings_user_id_guild_id_unique ON bytepod_user_settings (user_id, guild_id);
+            INSERT INTO bytepod_user_settings (user_id, guild_id, auto_lock) VALUES ('user1', 'guild1', 1);`,
+        [{ user_id: 'user1', guild_id: 'guild1', auto_lock: 1, summary_enabled: 0, pod_name_style: 'username' }]],
+        ['0009 with compatibility columns', `CREATE TABLE bytepod_user_settings (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT, guild_id TEXT, auto_lock INTEGER, summary_enabled INTEGER, pod_name_style TEXT);
             INSERT INTO bytepod_user_settings (user_id, guild_id, auto_lock, summary_enabled, pod_name_style) VALUES
-                ('user1', NULL, 1, 1, 'random'), ('user1', 'guild1', 0, 0, 'username'), ('user2', NULL, 1, 0, 'username');
-        `);
+                ('user1', 'guild1', 1, NULL, 'random');`,
+        [{ user_id: 'user1', guild_id: 'guild1', auto_lock: 1, summary_enabled: null, pod_name_style: 'random' }]],
+        ['0010', `CREATE TABLE bytepod_user_settings (user_id TEXT NOT NULL, guild_id TEXT NOT NULL, auto_lock INTEGER DEFAULT false,
+                PRIMARY KEY(user_id, guild_id));
+            INSERT INTO bytepod_user_settings VALUES ('user1', 'guild1', 1);`,
+        [{ user_id: 'user1', guild_id: 'guild1', auto_lock: 1, summary_enabled: 0, pod_name_style: 'username' }]]
+    ])('bytepod_user_settings from the %s shape accepts one user\'s settings in two guilds', async (shape, setup, repaired) => {
+        const sqlite = await bootLegacy(setup);
+        const rows = () => sqlite.prepare(`SELECT user_id, guild_id, auto_lock, summary_enabled, pod_name_style
+            FROM bytepod_user_settings ORDER BY guild_id`).all();
+        expect(rows()).toEqual(repaired);
 
-        expect(sqlite.prepare(`SELECT user_id, guild_id, auto_lock, summary_enabled, pod_name_style FROM bytepod_user_settings
-            ORDER BY user_id, guild_id`).all()).toEqual([
-            { user_id: 'user1', guild_id: 'guild1', auto_lock: 0, summary_enabled: 0, pod_name_style: 'username' },
-            { user_id: 'user1', guild_id: 'guild2', auto_lock: 1, summary_enabled: 1, pod_name_style: 'random' },
-            { user_id: 'user1', guild_id: 'guild3', auto_lock: 1, summary_enabled: 1, pod_name_style: 'random' },
-            { user_id: 'user2', guild_id: 'guild1', auto_lock: 1, summary_enabled: 0, pod_name_style: 'username' },
-            { user_id: 'user2', guild_id: 'guild2', auto_lock: 1, summary_enabled: 0, pod_name_style: 'username' },
-            { user_id: 'user2', guild_id: 'guild3', auto_lock: 1, summary_enabled: 0, pod_name_style: 'username' }
-        ]);
+        upsertSettings(sqlite).run('guild1');
+        upsertSettings(sqlite).run('guild2');
+        expect(rows().map(row => [row.guild_id, row.summary_enabled])).toEqual([['guild1', 1], ['guild2', 1]]);
     });
 
-    test('a 0000-shape BytePod preference applies in every known guild', async () => {
+    test('a BytePod settings rebuild carries every legacy column except the old id', async () => {
         const sqlite = await bootLegacy(`
-            CREATE TABLE guilds (id TEXT PRIMARY KEY);
-            INSERT INTO guilds VALUES ('guild1'), ('guild2');
+            CREATE TABLE bytepod_user_settings (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, guild_id TEXT NOT NULL,
+                auto_lock INTEGER, updated_at INTEGER);
+            INSERT INTO bytepod_user_settings (user_id, guild_id, auto_lock, updated_at) VALUES ('user1', 'guild1', 1, 1780000000);
+        `);
+
+        expect(sqlite.prepare('SELECT user_id, guild_id, auto_lock, updated_at FROM bytepod_user_settings').all())
+            .toEqual([{ user_id: 'user1', guild_id: 'guild1', auto_lock: 1, updated_at: 1780000000 }]);
+        expect(sqlite.prepare("SELECT name FROM pragma_table_info('bytepod_user_settings') WHERE pk > 0 ORDER BY pk").all())
+            .toEqual([{ name: 'user_id' }, { name: 'guild_id' }]);
+    });
+
+    test.each([
+        ['0000 rows without a guild', `CREATE TABLE bytepod_user_settings (user_id TEXT PRIMARY KEY NOT NULL, auto_lock INTEGER DEFAULT false);
+            INSERT INTO bytepod_user_settings VALUES ('user1', 1);`],
+        ['0000 rows referenced by a cascading child', `CREATE TABLE bytepod_user_settings (user_id TEXT PRIMARY KEY NOT NULL, auto_lock INTEGER);
+            CREATE TABLE bytepod_setting_notes (user_id TEXT REFERENCES bytepod_user_settings(user_id) ON DELETE CASCADE, note TEXT);
+            INSERT INTO bytepod_user_settings VALUES ('user1', 1);
+            INSERT INTO bytepod_setting_notes VALUES ('user1', 'keep me');`],
+        ['a clean 0009 table referenced by a cascading child', `CREATE TABLE bytepod_user_settings (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT NOT NULL, guild_id TEXT NOT NULL, auto_lock INTEGER);
+            CREATE TABLE bytepod_setting_notes (setting_id INTEGER REFERENCES bytepod_user_settings(id) ON DELETE CASCADE, note TEXT);
+            INSERT INTO bytepod_user_settings (user_id, guild_id, auto_lock) VALUES ('user1', 'guild1', 1);
+            INSERT INTO bytepod_setting_notes VALUES (1, 'keep me');`],
+        ['0009 rows with duplicates and a NULL user', `CREATE TABLE bytepod_user_settings (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT, guild_id TEXT, auto_lock INTEGER, summary_enabled INTEGER, pod_name_style TEXT);
+            INSERT INTO bytepod_user_settings (user_id, guild_id, auto_lock, summary_enabled, pod_name_style) VALUES
+                ('user1', 'guild1', 0, 0, 'username'), ('user1', 'guild1', 1, 1, 'random'), (NULL, 'guild1', 1, 1, 'random');`],
+        ['guild-less rows', `CREATE TABLE bytepod_user_settings (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT, guild_id TEXT,
+                auto_lock INTEGER);
+            INSERT INTO bytepod_user_settings (user_id, guild_id, auto_lock) VALUES ('user1', NULL, 1), ('user1', 'guild1', 0);`],
+        ['WITHOUT ROWID duplicates', `CREATE TABLE bytepod_user_settings (user_id TEXT NOT NULL, guild_id TEXT NOT NULL,
+                auto_lock INTEGER NOT NULL, PRIMARY KEY (user_id, guild_id, auto_lock)) WITHOUT ROWID;
+            INSERT INTO bytepod_user_settings VALUES ('user1', 'guild1', 0), ('user1', 'guild1', 1);`]
+    ])('BytePod settings with %s keep the old table and boot with a warning', async (_, setup) => {
+        const warn = captureWarnings();
+        const seed = seedLegacy(setup);
+        const primaryKey = db => db.prepare("SELECT name FROM pragma_table_info('bytepod_user_settings') WHERE pk > 0 ORDER BY pk").all();
+        const legacyKey = primaryKey(seed);
+        const children = seed.prepare("SELECT name FROM sqlite_master WHERE name = 'bytepod_setting_notes'").get();
+        const before = ['bytepod_user_settings', ...(children ? ['bytepod_setting_notes'] : [])].map(table => [table, snapshot(seed, table)]);
+        seed.close();
+
+        const sqlite = await boot();
+        before.forEach(([table, rows]) => expect(snapshot(sqlite, table, rows.columns)).toEqual(rows));
+        // Columns may be added, but the table is never rebuilt into the new primary key.
+        expect(primaryKey(sqlite)).toEqual(legacyKey);
+        expect(warned(warn, keptSettings)).toBe(true);
+    });
+
+    test('legacy bytepods without a guild column boot and keep every settings row', async () => {
+        const warn = captureWarnings();
+        await bootKeepingRows(`
+            CREATE TABLE bytepods (channel_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL);
+            INSERT INTO bytepods VALUES ('pod1', 'user1');
             CREATE TABLE bytepod_user_settings (user_id TEXT PRIMARY KEY NOT NULL, auto_lock INTEGER DEFAULT false);
             INSERT INTO bytepod_user_settings VALUES ('user1', 1);
-        `);
+        `, ['bytepods', 'bytepod_user_settings']);
 
-        expect(sqlite.prepare('SELECT guild_id, auto_lock FROM bytepod_user_settings ORDER BY guild_id').all())
-            .toEqual([{ guild_id: 'guild1', auto_lock: 1 }, { guild_id: 'guild2', auto_lock: 1 }]);
-    });
-
-    test('a WITHOUT ROWID BytePod settings table rebuilds by data recency', async () => {
-        const sqlite = await bootLegacy(`
-            CREATE TABLE bytepod_user_settings (user_id TEXT NOT NULL, guild_id TEXT NOT NULL, auto_lock INTEGER NOT NULL,
-                updated_at INTEGER, PRIMARY KEY (user_id, guild_id, auto_lock)) WITHOUT ROWID;
-            INSERT INTO bytepod_user_settings VALUES ('user1', 'guild1', 0, 1780000000), ('user1', 'guild1', 1, '"2026-01-02T22:29:33.684Z"');
-        `);
-
-        expect(sqlite.prepare('SELECT user_id, guild_id, auto_lock FROM bytepod_user_settings').all())
-            .toEqual([{ user_id: 'user1', guild_id: 'guild1', auto_lock: 0 }]);
+        expect(warned(warn, keptSettings)).toBe(true);
     });
 });
