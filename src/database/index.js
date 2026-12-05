@@ -1655,8 +1655,50 @@ const compatibilityUniqueKeys = {
     economy_labs: ['guild_id', 'user_id'],
     roleplay_disabled: ['guild_id', 'action'],
     roleplay_counts: ['guild_id', 'actor_id', 'target_id', 'action'],
-    lastfm_artists: ['user_id', 'artist']
+    lastfm_artists: ['user_id', 'artist'],
+    moderation_templates: ['guild_id', 'action', 'message_type'],
+    warning_punishments: ['guild_id', 'threshold'],
+    moderation_jail_state: ['guild_id', 'user_id'],
+    bytepod_user_settings: ['user_id', 'guild_id'],
+    activity_logs: ['user_id', 'guild_id', 'activity_date'],
+    activity_streaks: ['user_id', 'guild_id'],
+    voice_master_creations: ['guild_id', 'source_channel_id', 'member_id'],
+    voice_master_join_roles: ['guild_id', 'channel_id', 'member_id'],
+    voice_master_access: ['guild_id', 'channel_id', 'user_id'],
+    uwu_lock_members: ['guild_id', 'user_id']
 };
+
+// Keys added after legacy installs could already hold duplicate rows. Duplicates are merged into
+// the newest row (listed columns aggregated across the group) so the unique key cannot block startup.
+const compatibilityDuplicateMerges = {
+    moderation_templates: {},
+    warning_punishments: {},
+    moderation_jail_state: {},
+    bytepod_user_settings: {},
+    activity_logs: {
+        message_count: 'SUM', voice_minutes: 'SUM', text_xp_awarded: 'SUM', voice_seconds: 'SUM',
+        commands_run: 'SUM', reactions_given: 'SUM', channels_joined: 'SUM', bytepods_created: 'SUM',
+        first_activity_time: 'MIN', last_activity_time: 'MAX'
+    },
+    activity_streaks: { longest_streak: 'MAX', total_active_days: 'MAX' },
+    voice_master_creations: {},
+    voice_master_join_roles: {},
+    voice_master_access: {},
+    uwu_lock_members: {}
+};
+
+function mergeDuplicateRows(tableName, keyColumns, aggregates) {
+    const table = sqlIdentifier(tableName);
+    const keys = keyColumns.map(sqlIdentifier);
+    // NULL keys never collide in a unique index, so those rows are left alone.
+    const keyed = keys.map(key => `${key} IS NOT NULL`).join(' AND ');
+    const newest = `SELECT MAX(rowid) FROM ${table} WHERE ${keyed} GROUP BY ${keys.join(', ')}`;
+    const sameKey = keys.map(key => `duplicate.${key} = ${table}.${key}`).join(' AND ');
+    const sets = Object.entries(aggregates).map(([column, aggregate]) =>
+        `${sqlIdentifier(column)} = (SELECT ${aggregate}(duplicate.${sqlIdentifier(column)}) FROM ${table} AS duplicate WHERE ${sameKey})`);
+    if (sets.length) sqlite.exec(`UPDATE ${table} SET ${sets.join(', ')} WHERE rowid IN (${newest} HAVING COUNT(*) > 1)`);
+    return sqlite.prepare(`DELETE FROM ${table} WHERE ${keyed} AND rowid NOT IN (${newest})`).run().changes;
+}
 
 function hasUniqueKey(tableName, columns) {
     return sqlite.prepare(`PRAGMA index_list(${sqlIdentifier(tableName)})`).all()
@@ -1833,7 +1875,13 @@ function validateAndFixSchema() {
     for (const [tableName, columns] of Object.entries(compatibilityUniqueKeys)) {
         if (!tableExists(tableName) || hasUniqueKey(tableName, columns)) continue;
         const indexName = `${tableName}_guild_target_unique`;
-        sqlite.exec(`CREATE UNIQUE INDEX ${sqlIdentifier(indexName)} ON ${sqlIdentifier(tableName)} (${columns.map(sqlIdentifier).join(', ')})`);
+        const merged = sqlite.transaction(() => {
+            const merges = compatibilityDuplicateMerges[tableName];
+            const changes = merges ? mergeDuplicateRows(tableName, columns, merges) : 0;
+            sqlite.exec(`CREATE UNIQUE INDEX ${sqlIdentifier(indexName)} ON ${sqlIdentifier(tableName)} (${columns.map(sqlIdentifier).join(', ')})`);
+            return changes;
+        })();
+        if (merged) fixes.push(`Merged ${merged} duplicate rows: ${tableName}`);
         fixes.push(`Added unique key: ${tableName}(${columns.join(', ')})`);
     }
 
