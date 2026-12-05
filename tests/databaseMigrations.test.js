@@ -323,24 +323,30 @@ describe('database migrations', () => {
 
     test.each([
         ['forced_nicknames', `CREATE TABLE forced_nicknames (guild_id TEXT, user_id TEXT, nickname TEXT, updated_at INTEGER);
-            INSERT INTO forced_nicknames VALUES ('guild1', 'user1', 'first', 1), ('guild1', 'user1', 'second', 2);`],
+            INSERT INTO forced_nicknames VALUES ('guild1', 'user1', 'first', 1), ('guild1', 'user1', 'second', 2);`,
+        'Unique key forced_nicknames(guild_id, user_id) not added (1 duplicate key groups'],
         ['bytepod_user_settings', `CREATE TABLE bytepod_user_settings (id INTEGER PRIMARY KEY, user_id TEXT, guild_id TEXT,
             auto_lock INTEGER, summary_enabled INTEGER, pod_name_style TEXT);
-            INSERT INTO bytepod_user_settings VALUES (1, 'user1', 'guild1', 0, 0, 'username'), (2, 'user1', 'guild1', 1, 1, 'random');`]
-    ])('failed %s compatibility repair rejects startup and preserves existing rows', async (table, setup) => {
+            INSERT INTO bytepod_user_settings VALUES (1, 'user1', 'guild1', 0, 0, 'username'), (2, 'user1', 'guild1', 1, 1, 'random');`,
+        'Kept the legacy bytepod_user_settings table unchanged (duplicate (user_id, guild_id) rows)']
+    ])('duplicate %s rows keep startup running, keep every row and warn', async (table, setup, warning) => {
         const seed = new Database(process.env.DATABASE_URL);
         seed.exec(`${setup}
             CREATE TABLE __drizzle_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, hash TEXT NOT NULL, created_at NUMERIC);`);
         const record = seed.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)');
         for (const migration of readMigrationFiles({ migrationsFolder: './drizzle' })) record.run(migration.hash, migration.folderMillis);
-        const existing = seed.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all();
+        const columns = seed.prepare(`PRAGMA table_info(${table})`).all().map(column => column.name).join(', ');
+        const existing = seed.prepare(`SELECT ${columns} FROM ${table} ORDER BY rowid`).all();
         seed.close();
+        // The warning must be logged even with database logging turned off.
+        const config = require('../src/utils/config');
+        config.logging = { ...config.logging, database: false };
+        const warn = jest.spyOn(require('../src/utils/logger'), 'warn').mockImplementation(() => {});
 
         database = require('../src/database');
-        await expect(database.runMigrations()).rejects.toMatchObject({
-            message: expect.stringContaining('UNIQUE constraint failed')
-        });
-        expect(database.sqlite.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()).toEqual(existing);
+        await expect(database.runMigrations()).resolves.toBeUndefined();
+        expect(database.sqlite.prepare(`SELECT ${columns} FROM ${table} ORDER BY rowid`).all()).toEqual(existing);
+        expect(warn.mock.calls.some(([message]) => message.includes(warning))).toBe(true);
         expect(database.sqlite.inTransaction).toBe(false);
     });
 
