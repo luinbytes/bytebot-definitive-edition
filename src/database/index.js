@@ -1665,11 +1665,38 @@ const compatibilityUniqueKeys = {
     voice_master_creations: ['guild_id', 'source_channel_id', 'member_id'],
     voice_master_join_roles: ['guild_id', 'channel_id', 'member_id'],
     voice_master_access: ['guild_id', 'channel_id', 'user_id'],
-    uwu_lock_members: ['guild_id', 'user_id']
+    uwu_lock_members: ['guild_id', 'user_id'],
+    lifecycle_message_channels: ['guild_id', 'type', 'channel_id'],
+    moderation_cases: ['guild_id', 'case_number'],
+    moderation_hardbans: ['guild_id', 'user_id'],
+    moderation_staff_roles: ['guild_id', 'role_id'],
+    command_access_rules: ['guild_id', 'command_path', 'effect', 'scope_type', 'scope_id'],
+    fake_permissions: ['guild_id', 'role_id', 'permission'],
+    denied_role_permissions: ['guild_id', 'permission'],
+    protected_targets: ['guild_id', 'target_type', 'target_id'],
+    bytepod_templates: ['user_id', 'guild_id', 'name'],
+    birthdays: ['user_id', 'guild_id'],
+    starboard_messages: ['original_message_id'],
+    honeypot_config: ['channel_id'],
+    honeypot_exempt_users: ['guild_id', 'user_id'],
+    honeypot_exempt_roles: ['guild_id', 'role_id'],
+    activity_achievements: ['user_id', 'guild_id', 'achievement_id'],
+    achievement_roles: ['achievement_id', 'guild_id'],
+    custom_achievements: ['guild_id', 'achievement_id'],
+    giveaways: ['message_id'],
+    economy_gangs: ['guild_id', 'name']
+};
+
+// Tables with more than one declared unique key.
+const compatibilityExtraUniqueKeys = {
+    tickets: [['channel_id']],
+    level_role_rewards: [['guild_id', 'role_id']]
 };
 
 // Keys added after legacy installs could already hold duplicate rows. Duplicates are merged into
 // the newest row (listed columns aggregated across the group) so the unique key cannot block startup.
+// Record tables (moderation_cases, tickets) are never merged: their duplicates are distinct records,
+// so the failed unique key rejects startup for manual review instead.
 const compatibilityDuplicateMerges = {
     moderation_templates: {},
     warning_punishments: {},
@@ -1678,33 +1705,121 @@ const compatibilityDuplicateMerges = {
     activity_logs: {
         message_count: 'SUM', voice_minutes: 'SUM', text_xp_awarded: 'SUM', voice_seconds: 'SUM',
         commands_run: 'SUM', reactions_given: 'SUM', channels_joined: 'SUM', bytepods_created: 'SUM',
-        first_activity_time: 'MIN', last_activity_time: 'MAX'
+        first_activity_time: 'MIN', last_activity_time: 'MAX',
+        unique_commands_used: 'JSON_UNION', active_hours: 'JSON_UNION'
     },
     activity_streaks: { longest_streak: 'MAX', total_active_days: 'MAX' },
     voice_master_creations: {},
     voice_master_join_roles: {},
     voice_master_access: {},
-    uwu_lock_members: {}
+    uwu_lock_members: {},
+    lifecycle_message_channels: {},
+    moderation_hardbans: {},
+    moderation_staff_roles: {},
+    command_access_rules: {},
+    fake_permissions: {},
+    denied_role_permissions: {},
+    protected_targets: {},
+    bytepod_templates: {},
+    birthdays: {},
+    starboard_messages: { star_count: 'MAX' },
+    honeypot_config: {},
+    honeypot_exempt_users: {},
+    honeypot_exempt_roles: {},
+    activity_achievements: { earned_at: 'MIN', notified: 'MAX' },
+    achievement_roles: {},
+    custom_achievements: {},
+    giveaways: {},
+    economy_gangs: {}
 };
+
+// "Newest" means newest by data first; rowid (or the primary key) only breaks ties.
+const recencyColumns = ['generation', 'updated_at'];
+
+function hasRowid(tableName) {
+    try {
+        sqlite.prepare(`SELECT rowid FROM ${sqlIdentifier(tableName)} LIMIT 0`);
+        return true;
+    } catch {
+        return false; // WITHOUT ROWID table
+    }
+}
+
+function primaryKeyColumns(tableName) {
+    return sqlite.prepare(`PRAGMA table_info(${sqlIdentifier(tableName)})`).all()
+        .filter(column => column.pk)
+        .sort((a, b) => a.pk - b.pk)
+        .map(column => column.name);
+}
+
+// SQLite matches ON CONFLICT targets against a key's column set, in any order and case-insensitively.
+function sameColumns(left, right) {
+    const normalize = columns => columns.map(column => String(column).toLowerCase()).sort().join(',');
+    return left.length === right.length && normalize(left) === normalize(right);
+}
+
+function unusedIndexName(baseName) {
+    const taken = sqlite.prepare('SELECT 1 FROM sqlite_master WHERE name = ? COLLATE NOCASE');
+    let name = baseName;
+    for (let suffix = 2; taken.get(name); suffix++) name = `${baseName}_${suffix}`;
+    return name;
+}
 
 function mergeDuplicateRows(tableName, keyColumns, aggregates) {
     const table = sqlIdentifier(tableName);
     const keys = keyColumns.map(sqlIdentifier);
+    const columns = getTableColumns(tableName);
+    const rowRef = hasRowid(tableName) ? ['rowid'] : primaryKeyColumns(tableName).map(sqlIdentifier);
+    const ref = alias => `(${rowRef.map(column => `${alias}.${column}`).join(', ')})`;
     // NULL keys never collide in a unique index, so those rows are left alone.
-    const keyed = keys.map(key => `${key} IS NOT NULL`).join(' AND ');
-    const newest = `SELECT MAX(rowid) FROM ${table} WHERE ${keyed} GROUP BY ${keys.join(', ')}`;
+    const keyed = keys.map(key => `${table}.${key} IS NOT NULL`).join(' AND ');
     const sameKey = keys.map(key => `duplicate.${key} = ${table}.${key}`).join(' AND ');
-    const sets = Object.entries(aggregates).map(([column, aggregate]) =>
-        `${sqlIdentifier(column)} = (SELECT ${aggregate}(duplicate.${sqlIdentifier(column)}) FROM ${table} AS duplicate WHERE ${sameKey})`);
-    if (sets.length) sqlite.exec(`UPDATE ${table} SET ${sets.join(', ')} WHERE rowid IN (${newest} HAVING COUNT(*) > 1)`);
-    return sqlite.prepare(`DELETE FROM ${table} WHERE ${keyed} AND rowid NOT IN (${newest})`).run().changes;
+    const order = [...recencyColumns.filter(column => columns.includes(column)).map(sqlIdentifier), ...rowRef]
+        .map(column => `${column} DESC`).join(', ');
+    const refs = rowRef.map((_, index) => `ref_${index}`).join(', ');
+    const ranked = position => `(SELECT ${refs} FROM temp.merge_ranked WHERE ${position})`;
+    const aggregate = (column, kind) => {
+        const value = `duplicate.${sqlIdentifier(column)}`;
+        // Union of every valid JSON array in the group; unparsable values are ignored.
+        if (kind === 'JSON_UNION') {
+            return `(SELECT json_group_array(DISTINCT item.value) FROM ${table} AS duplicate,
+                json_each(CASE WHEN json_valid(${value}) THEN CASE WHEN json_type(${value}) = 'array'
+                    THEN ${value} ELSE '[]' END ELSE '[]' END) AS item
+                WHERE ${sameKey})`;
+        }
+        return `(SELECT ${kind}(${value}) FROM ${table} AS duplicate WHERE ${sameKey})`;
+    };
+    const sets = Object.entries(aggregates).map(([column, kind]) => `${sqlIdentifier(column)} = ${aggregate(column, kind)}`);
+
+    // Rank every keyed row once (position 1 is the survivor) so large duplicate groups stay linear.
+    sqlite.exec(`DROP TABLE IF EXISTS temp.merge_ranked`);
+    sqlite.exec(`CREATE TEMP TABLE merge_ranked AS
+        SELECT ${rowRef.map((column, index) => `${column} AS ref_${index}`).join(', ')},
+            ROW_NUMBER() OVER (PARTITION BY ${keys.join(', ')} ORDER BY ${order}) AS position,
+            COUNT(*) OVER (PARTITION BY ${keys.join(', ')}) AS copies
+        FROM ${table} WHERE ${keyed}`);
+    // Legacy tables have no index on the key; without one every correlated aggregate is a full scan.
+    const lookupIndex = sqlIdentifier(unusedIndexName(`${tableName}_merge_lookup`));
+    sqlite.exec(`CREATE INDEX ${lookupIndex} ON ${table} (${keys.join(', ')})`);
+    if (sets.length) {
+        sqlite.exec(`UPDATE ${table} SET ${sets.join(', ')} WHERE ${ref(table)} IN ${ranked('position = 1 AND copies > 1')}`);
+    }
+    const changes = sqlite.prepare(`DELETE FROM ${table} WHERE ${ref(table)} IN ${ranked('position > 1')}`).run().changes;
+    sqlite.exec(`DROP INDEX ${lookupIndex}`);
+    sqlite.exec(`DROP TABLE temp.merge_ranked`);
+    return changes;
 }
 
 function hasUniqueKey(tableName, columns) {
-    return sqlite.prepare(`PRAGMA index_list(${sqlIdentifier(tableName)})`).all()
-        .filter(index => index.unique)
-        .some(index => sqlite.prepare(`PRAGMA index_info(${sqlIdentifier(index.name)})`).all()
-            .map(column => column.name).join(',') === columns.join(','));
+    const keys = [
+        primaryKeyColumns(tableName),
+        ...sqlite.prepare(`PRAGMA index_list(${sqlIdentifier(tableName)})`).all()
+            // A partial index only satisfies ON CONFLICT targets that repeat its WHERE clause.
+            .filter(index => index.unique && !index.partial)
+            .map(index => sqlite.prepare(`PRAGMA index_info(${sqlIdentifier(index.name)})`).all()
+                .map(column => column.name))
+    ];
+    return keys.some(key => key.every(Boolean) && sameColumns(key, columns));
 }
 
 /**
@@ -1721,14 +1836,13 @@ function fixBytepodUserSettingsTable() {
             return null;
         }
 
-        // Check if table has old structure (with id column)
-        const tableInfo = sqlite.prepare('PRAGMA table_info(bytepod_user_settings)').all();
-        const hasIdColumn = tableInfo.some(col => col.name === 'id');
-
-        if (!hasIdColumn) {
-            // Table already has composite primary key - nothing to do
+        // Every historical shape whose primary key is not (user_id, guild_id) blocks per-guild upserts:
+        // 0000 keyed by user_id alone, 0009 by an id column.
+        if (sameColumns(primaryKeyColumns('bytepod_user_settings'), ['user_id', 'guild_id'])) {
             return null;
         }
+        const existingColumns = getTableColumns('bytepod_user_settings');
+        const copied = (column, fallback) => existingColumns.includes(column) ? `COALESCE(${column}, ${fallback})` : fallback;
 
         logger.info('Fixing bytepod_user_settings table structure...', 'Database');
 
@@ -1747,15 +1861,22 @@ function fixBytepodUserSettingsTable() {
             )
         `);
 
-        // Copy data from old table (skip rows with NULL user_id or guild_id)
-        sqlite.exec(`
-            INSERT INTO bytepod_user_settings_new (user_id, guild_id, auto_lock, summary_enabled, pod_name_style)
-            SELECT user_id, guild_id, auto_lock,
-                   COALESCE(summary_enabled, 0),
-                   COALESCE(pod_name_style, 'username')
-            FROM bytepod_user_settings
-            WHERE user_id IS NOT NULL AND guild_id IS NOT NULL
-        `);
+        // Copy the newest row per (user_id, guild_id); rows with NULL user_id or guild_id are skipped
+        // (0000-era rows have no guild_id at all).
+        if (existingColumns.includes('guild_id')) {
+            sqlite.exec(`
+                INSERT INTO bytepod_user_settings_new (user_id, guild_id, auto_lock, summary_enabled, pod_name_style)
+                SELECT user_id, guild_id, ${copied('auto_lock', '0')},
+                       ${copied('summary_enabled', '0')},
+                       ${copied('pod_name_style', "'username'")}
+                FROM bytepod_user_settings
+                WHERE rowid IN (
+                    SELECT MAX(rowid) FROM bytepod_user_settings
+                    WHERE user_id IS NOT NULL AND guild_id IS NOT NULL
+                    GROUP BY user_id, guild_id
+                )
+            `);
+        }
 
         const totalRows = sqlite.prepare('SELECT COUNT(*) as count FROM bytepod_user_settings').get().count;
         const copiedRows = sqlite.prepare('SELECT COUNT(*) as count FROM bytepod_user_settings_new').get().count;
@@ -1769,7 +1890,7 @@ function fixBytepodUserSettingsTable() {
         sqlite.exec('COMMIT');
 
         const message = skippedRows > 0
-            ? `Fixed bytepod_user_settings table (migrated ${copiedRows} rows, skipped ${skippedRows} invalid rows)`
+            ? `Fixed bytepod_user_settings table (migrated ${copiedRows} rows, skipped ${skippedRows} invalid or duplicate rows)`
             : `Fixed bytepod_user_settings table (migrated ${copiedRows} rows)`;
 
         logger.success(message, 'Database');
@@ -1872,12 +1993,16 @@ function validateAndFixSchema() {
         }
     }
 
-    for (const [tableName, columns] of Object.entries(compatibilityUniqueKeys)) {
+    const uniqueKeys = [
+        ...Object.entries(compatibilityUniqueKeys),
+        ...Object.entries(compatibilityExtraUniqueKeys).flatMap(([tableName, keys]) => keys.map(columns => [tableName, columns]))
+    ];
+    for (const [tableName, columns] of uniqueKeys) {
         if (!tableExists(tableName) || hasUniqueKey(tableName, columns)) continue;
-        const indexName = `${tableName}_guild_target_unique`;
         const merged = sqlite.transaction(() => {
             const merges = compatibilityDuplicateMerges[tableName];
             const changes = merges ? mergeDuplicateRows(tableName, columns, merges) : 0;
+            const indexName = unusedIndexName(`${tableName}_guild_target_unique`);
             sqlite.exec(`CREATE UNIQUE INDEX ${sqlIdentifier(indexName)} ON ${sqlIdentifier(tableName)} (${columns.map(sqlIdentifier).join(', ')})`);
             return changes;
         })();
