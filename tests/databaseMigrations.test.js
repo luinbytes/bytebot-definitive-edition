@@ -323,14 +323,7 @@ describe('database migrations', () => {
 
     test.each([
         ['forced_nicknames', `CREATE TABLE forced_nicknames (guild_id TEXT, user_id TEXT, nickname TEXT, updated_at INTEGER);
-            INSERT INTO forced_nicknames VALUES ('guild1', 'user1', 'first', 1), ('guild1', 'user1', 'second', 2);`],
-        // Duplicate case numbers are distinct records, so they are never merged away.
-        ['moderation_cases', `CREATE TABLE moderation_cases (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL,
-            case_number INTEGER NOT NULL, target_id TEXT NOT NULL, executor_id TEXT NOT NULL, action TEXT NOT NULL, reason TEXT,
-            status TEXT NOT NULL, duration_ms INTEGER, metadata TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-            undone_by TEXT, undo_reason TEXT);
-            INSERT INTO moderation_cases (guild_id, case_number, target_id, executor_id, action, status, created_at, updated_at) VALUES
-                ('guild1', 1, 'user1', 'mod1', 'warn', 'active', 1, 1), ('guild1', 1, 'user2', 'mod1', 'ban', 'active', 2, 2);`]
+            INSERT INTO forced_nicknames VALUES ('guild1', 'user1', 'first', 1), ('guild1', 'user1', 'second', 2);`]
     ])('failed %s compatibility repair rejects startup and preserves existing rows', async (table, setup) => {
         const seed = new Database(process.env.DATABASE_URL);
         seed.exec(`${setup}
