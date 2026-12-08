@@ -7,4 +7,5 @@ Follow [.github/WORKFLOW.md](.github/WORKFLOW.md), Lu's one workflow for every r
 
 - Release and integration branch: `master`. Open PRs against `master`.
 - Required CI checks: none. The local gate described in this repo is the bar.
+- Changelog: `CHANGELOG.md`.
 <!-- workflow:end -->
