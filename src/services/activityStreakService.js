@@ -162,7 +162,7 @@ class AchievementManager {
                     // Debug: Check if checkType exists
                     if (!achievementData.checkType) {
                         logger.warn(`Achievement ${achievement.id} is missing checkType!`);
-                        logger.debug('Achievement data:', JSON.stringify(achievement, null, 2));
+                        logger.debug(`Achievement data: ${JSON.stringify(achievement, null, 2)}`);
                     }
 
                     await dbLog.insert('achievementDefinitions',

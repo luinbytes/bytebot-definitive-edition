@@ -61,7 +61,7 @@ async function deployCommands(scope = 'guild', guildId = null) {
             const errorMsg = `Discord API Error ${error.code}: ${error.message}`;
             logger.error(errorMsg);
             if (error.rawError?.errors) {
-                logger.error('Validation Errors:', JSON.stringify(error.rawError.errors, null, 2));
+                logger.error(`Validation Errors: ${JSON.stringify(error.rawError.errors, null, 2)}`);
             }
             return { success: false, count: 0, error: errorMsg };
         }
