@@ -269,6 +269,25 @@ describe('EventLoggingService', () => {
         expect(database.sqlite.prepare("SELECT 1 FROM event_log_outbox WHERE event_key = 'overflow'").get()).toBeUndefined();
     });
 
+    test('delivered history does not block new events once the backlog cap is reached', async () => {
+        const channel = { id: 'channel1', send: jest.fn().mockResolvedValue({}) };
+        const server = guild([channel]);
+        service.client.guilds.cache.set(server.id, server);
+        service.add(server, channel, 'messages');
+        const insert = database.sqlite.prepare(`
+            INSERT INTO event_log_outbox
+                (guild_id, event_key, channel_id, module, payload, attempts, next_attempt_at, status, created_at)
+            VALUES ('guild1', ?, 'channel1', 'messages', '{}', 1, ?, 'sent', ?)
+        `);
+        database.sqlite.transaction(() => {
+            for (let index = 0; index < 5000; index++) insert.run(`delivered:${index}`, now, now);
+        })();
+
+        expect(await service.log(server, 'messages', 'after-cap', { title: 'Deleted' })).toBe(1);
+        expect(channel.send).toHaveBeenCalledTimes(1);
+        expect(await service.log(server, 'messages', 'delivered:0', { title: 'Replay' })).toBe(0);
+    });
+
     test.each([1, 15])('outbox accounting does not rescan for each of %i destinations', async destinations => {
         const channels = Array.from({ length: destinations }, (_, index) => ({ id: `channel${index}`, send: jest.fn() }));
         const server = guild(channels);
