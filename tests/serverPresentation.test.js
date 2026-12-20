@@ -63,23 +63,24 @@ describe('server presentation', () => {
         }));
     });
 
-    test('pins the validated address into the native HTTP lookup', async () => {
+    test('pins the validated address into a real HTTP request', async () => {
         const { pinnedFetch } = require('../src/services/serverPresentationService');
-        const response = {};
-        const request = { on: jest.fn() };
-        const get = jest.spyOn(http, 'get').mockImplementation((_url, options, callback) => {
-            const resolved = jest.fn();
-            options.lookup('image.example', {}, resolved);
-            expect(resolved).toHaveBeenCalledWith(null, '93.184.216.34', 4);
-            callback(response);
-            return request;
-        });
-
-        await expect(pinnedFetch(new URL('http://image.example/avatar.png'), {
-            address: '93.184.216.34', family: 4
-        })).resolves.toBe(response);
-        expect(get).toHaveBeenCalledTimes(1);
-        get.mockRestore();
+        const server = http.createServer((request, response) => response.end(request.headers.host));
+        await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+        try {
+            const url = new URL(`http://image.example:${server.address().port}/avatar.png`);
+            const response = await pinnedFetch(url, { address: '127.0.0.1', family: 4 });
+            const body = await new Promise((resolve, reject) => {
+                let data = '';
+                response.on('data', chunk => { data += chunk; });
+                response.on('end', () => resolve(data));
+                response.on('error', reject);
+            });
+            expect(response.statusCode).toBe(200);
+            expect(body).toBe(url.host);
+        } finally {
+            await new Promise(resolve => server.close(resolve));
+        }
     });
 
     test('creates, previews, applies, lists, and removes guild-scoped profile presets', async () => {

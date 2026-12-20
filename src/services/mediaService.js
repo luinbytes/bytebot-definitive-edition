@@ -60,7 +60,9 @@ function pinnedFetch(url, { address, family, signal }) {
     return new Promise((resolve, reject) => {
         const request = transport.get(url, {
             signal,
-            lookup: (_hostname, _options, callback) => callback(null, address, family)
+            lookup: (_hostname, options, callback) => options?.all
+                ? callback(null, [{ address, family }])
+                : callback(null, address, family)
         }, resolve);
         request.on('error', reject);
     });
