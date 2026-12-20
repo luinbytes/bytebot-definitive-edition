@@ -23,6 +23,21 @@ const RED_ROULETTE = new Set([1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27,
 const SLOT_SYMBOLS = ['cherry', 'lemon', 'bell', 'star', 'seven'];
 const CRASH_POINTS = [[20, 110], [40, 125], [60, 150], [75, 200], [87, 300], [95, 500], [100, 1000]];
 const CRASH_STEPS = [110, 125, 150, 200, 300, 500, 1000];
+const PLINKO_RETURNS = [12, 3, 1.3, 0.7, 0.4, 0.7, 1.3, 3, 12];
+const LADDER_SURVIVAL = [80, 70, 60, 50, 40, 30];
+const LADDER_RETURNS = [1, 1.7, 2.8, 5, 8, 12];
+const BOMBS_CELLS = 25;
+const BOMBS_COUNT = 3;
+const BOMBS_MAX_RETURN = 12;
+const BLACKJACK_NATURAL_RETURN = 2.5;
+
+function bombsReturn(revealed) {
+    let survival = 1;
+    for (let index = 0; index < revealed; index++) {
+        survival *= (BOMBS_CELLS - BOMBS_COUNT - index) / (BOMBS_CELLS - index);
+    }
+    return Math.min(BOMBS_MAX_RETURN, Math.floor(97 / survival) / 100);
+}
 const GAME_STATUS = new Set(['won', 'lost', 'cashed_out', 'refunded', 'forfeited']);
 const DEFINITIVE_ROLE_ERRORS = new Set([
     RESTJSONErrorCodes.UnknownMember,
@@ -433,13 +448,13 @@ class EconomyService {
             const symbols = Array.from({ length: 3 }, () => SLOT_SYMBOLS[this.randomInt(0, SLOT_SYMBOLS.length)]);
             const [first, second, third] = symbols;
             const baseReturn = first === second && second === third ? (first === 'seven' ? 20 : 8)
-                : first === second || first === third || second === third ? 2 : 0;
+                : first === second || first === third || second === third ? 1.2 : 0;
             return { baseReturn, state: { symbols } };
         }
         if (game === 'plinko') {
             let bin = 0;
             for (let hop = 0; hop < 8; hop++) bin += this.randomInt(0, 2);
-            return { baseReturn: [0, 0, 1, 2, 3, 2, 1, 0, 0][bin], state: { bin } };
+            return { baseReturn: PLINKO_RETURNS[bin], state: { bin } };
         }
         const draw = this.randomInt(1, 101);
         const baseReturn = draw <= 60 ? 0 : draw <= 85 ? 1 : draw <= 95 ? 2 : draw <= 99 ? 5 : 10;
@@ -475,8 +490,7 @@ class EconomyService {
     }
 
     gameCredit(bet, baseReturn) {
-        const returned = Math.floor(bet * baseReturn);
-        return returned > bet ? bet + Math.floor((returned - bet) * 3 / 2) : returned;
+        return Math.floor(bet * baseReturn);
     }
 
     #creditGame(scope, account, transactionId, status, credit) {
@@ -517,7 +531,7 @@ class EconomyService {
             if (interactive) {
                 state = this.interactiveState(game);
                 if (game === 'blackjack' && this.handValue(state.player) === 21) {
-                    credit = this.gameCredit(bet, 2);
+                    credit = this.gameCredit(bet, BLACKJACK_NATURAL_RETURN);
                     status = 'won';
                 }
             } else {
@@ -575,12 +589,12 @@ class EconomyService {
             }
             const state = JSON.parse(row.state_json);
             if (row.game === 'ladder') {
-                if (action === 'cashout' && state.rung > 0) return this.settleGame(row, 'cashed_out', [1, 2, 3, 5, 8, 12][state.rung - 1]);
+                if (action === 'cashout' && state.rung > 0) return this.settleGame(row, 'cashed_out', LADDER_RETURNS[state.rung - 1]);
                 if (action !== 'climb') throw new Error('Choose climb or cash out.');
                 const rung = state.rung + 1;
-                if (this.randomInt(1, 101) > [80, 70, 60, 50, 40, 30][rung - 1]) return this.settleGame(row, 'lost', 0);
+                if (this.randomInt(1, 101) > LADDER_SURVIVAL[rung - 1]) return this.settleGame(row, 'lost', 0);
                 state.rung = rung;
-                if (rung === 6) return this.settleGame(row, 'won', 12);
+                if (rung === LADDER_RETURNS.length) return this.settleGame(row, 'won', LADDER_RETURNS.at(-1));
             } else if (row.game === 'crash') {
                 if (action === 'cashout') return this.settleGame(row, 'cashed_out', state.current / 100);
                 if (action !== 'advance') throw new Error('Choose advance or cash out.');
@@ -588,12 +602,12 @@ class EconomyService {
                 if (!next || next >= state.crashPoint) return this.settleGame(row, 'lost', 0);
                 state.current = next;
             } else if (row.game === 'bombs') {
-                if (action === 'cashout' && state.revealed.length) return this.settleGame(row, 'cashed_out', Math.min(12, 1 + Math.floor(state.revealed.length / 2)));
+                if (action === 'cashout' && state.revealed.length) return this.settleGame(row, 'cashed_out', bombsReturn(state.revealed.length));
                 if (action !== 'reveal' || !Number.isInteger(value) || value < 0 || value > 24) throw new Error('Choose an unrevealed cell.');
                 if (state.revealed.includes(value)) throw new Error('That cell is already revealed.');
                 if (state.bombs.includes(value)) return this.settleGame(row, 'lost', 0);
                 state.revealed.push(value);
-                if (state.revealed.length === 22) return this.settleGame(row, 'won', 12);
+                if (state.revealed.length === BOMBS_CELLS - BOMBS_COUNT) return this.settleGame(row, 'won', BOMBS_MAX_RETURN);
             } else {
                 if (action === 'hit') {
                     state.player.push(state.deck.pop());
@@ -1859,4 +1873,4 @@ class EconomyService {
     }
 }
 
-module.exports = { CONFIRMATION_TTL, EconomyService };
+module.exports = { CONFIRMATION_TTL, EconomyService, GAME_TABLES: { CRASH_POINTS, CRASH_STEPS, LADDER_SURVIVAL, LADDER_RETURNS, bombsReturn } };
