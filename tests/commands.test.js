@@ -37,6 +37,28 @@ describe('Command Structural Integrity', () => {
             }
         });
     });
+
+    // Discord rejects the whole bulk registration (50035) if any required option follows an optional one.
+    test('required options come before optional ones', () => {
+        const misordered = [];
+        const walk = (options = [], at) => {
+            let sawOptional = false;
+            for (const option of options) {
+                if (option.type === 1 || option.type === 2) {
+                    walk(option.options, `${at} ${option.name}`);
+                } else if (!option.required) {
+                    sawOptional = true;
+                } else if (sawOptional) {
+                    misordered.push(`${at}: ${option.name}`);
+                }
+            }
+        };
+        commandFiles.forEach((file) => {
+            const json = require(path.resolve(file)).data.toJSON();
+            walk(json.options, `/${json.name}`);
+        });
+        expect(misordered).toEqual([]);
+    });
 });
 
 describe('Grouped Slash Command Appearance', () => {
