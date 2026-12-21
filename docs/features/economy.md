@@ -20,6 +20,8 @@ with `/economy enable`; members then create an account with `/economy open`.
 - `/economy game` contains coinflip, dice, gamble, roulette, highlow, slots,
   plinko, bombs, ladder, crash, scratch, and blackjack. Bets use the public
   10–1,000,000 bound; odds and payout tables are visibly ByteBot-owned.
+  Game payouts never get the 1.5x earnings multiplier, and every table returns
+  at most 1x per coin wagered on average.
 - `/economy crime` and `/economy rob` use persisted one-hour/two-hour
   cooldowns. Robbery touches wallets only, so banked currency stays safe.
 - `/economy leaderboard` shows committed guild totals in deterministic order.

@@ -44,15 +44,15 @@ describe('economy games and progression', () => {
         fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
-    test('settles one-shot games once through the shared ledger and declared multiplier', () => {
+    test('settles one-shot games once through the shared ledger at the table payout', () => {
         draws.push(0);
         expect(service.playGame({ guildId: 'guild1', userId: 'user1', game: 'coinflip', bet: 100, choice: 'heads' }))
-            .toMatchObject({ status: 'won', bet: 100, credit: 250, net: 150 });
-        expect(service.balance({ guildId: 'guild1', userId: 'user1' }).wallet).toBe(20150);
+            .toMatchObject({ status: 'won', bet: 100, credit: 200, net: 100 });
+        expect(service.balance({ guildId: 'guild1', userId: 'user1' }).wallet).toBe(20100);
         expect(service.history({ guildId: 'guild1', userId: 'user1' }).slice(-2).map(row => [row.kind, row.walletDelta]))
-            .toEqual([['game_bet', -100], ['game_settlement', 250]]);
+            .toEqual([['game_bet', -100], ['game_settlement', 200]]);
         expect(service.circulation({ guildId: 'guild1', userId: 'user1' }))
-            .toMatchObject({ minted: 40250n, destroyed: 100n, circulation: 40150 });
+            .toMatchObject({ minted: 40200n, destroyed: 100n, circulation: 40100 });
     });
 
     test('rolls back an invalid choice without consuming a wager, session or payout draw', () => {

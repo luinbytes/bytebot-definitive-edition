@@ -111,7 +111,24 @@ function formatError(err) {
     return lines.join('\n');
 }
 
-function log(level, color, message, module) {
+function formatDetail(detail) {
+    if (detail instanceof Error) return formatError(detail);
+    if (typeof detail !== 'object') return String(detail);
+    try {
+        return JSON.stringify(detail);
+    } catch {
+        return String(detail);
+    }
+}
+
+// The second argument is a module tag when it is a string, otherwise details such as a caught error.
+function log(level, color, message, moduleOrDetail = null) {
+    let module = null;
+    message = message instanceof Error ? formatError(message) : message;
+    if (typeof moduleOrDetail === 'string') module = moduleOrDetail;
+    else if (moduleOrDetail !== null && moduleOrDetail !== undefined) {
+        message = `${message} ${formatDetail(moduleOrDetail)}`;
+    }
     if (config.logging?.console) {
         const moduleTag = module ? chalk.cyan(`[${module}]`) + ' ' : '';
         console.log(`${chalk.gray(`[${timestamp()}]`)} ${color(`[${level}]`)} ${moduleTag}${message}`);
@@ -123,10 +140,7 @@ const logger = {
     info: log.bind(null, 'INFO', chalk.blue),
     success: log.bind(null, 'SUCCESS', chalk.green),
     warn: log.bind(null, 'WARN', chalk.yellow),
-    error: (msg, module = null) => {
-        // If it's an Error object, format it nicely with full details
-        log('ERROR', chalk.red, msg instanceof Error ? formatError(msg) : msg, module);
-    },
+    error: log.bind(null, 'ERROR', chalk.red),
     debug: log.bind(null, 'DEBUG', chalk.magenta),
 
     /**

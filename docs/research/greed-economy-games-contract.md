@@ -176,13 +176,16 @@ published command schema and this contract must be re-frozen first.
 
 ### Rules inherited from #48
 
-- Every positive system-funded payout in this slice (a game win, successful
-  crime, or laboratory collection) receives the universal 1.5x multiplier
-  exactly once, using integer `floor(base * 3 / 2)` arithmetic. This is the
-  #48 ledger decision implementing the public `1.5x economy earnings` premium
-  claim without a billing gate. A returned stake, transfer, robbery proceeds,
-  bank movement, grant, removal, or refund is not a payout and is not
-  multiplied.
+- Every positive system-funded earning in this slice (a successful crime or
+  laboratory collection) receives the universal 1.5x multiplier exactly once,
+  using integer `floor(base * 3 / 2)` arithmetic. This is the #48 ledger
+  decision implementing the public `1.5x economy earnings` premium claim
+  without a billing gate. A game payout, returned stake, transfer, robbery
+  proceeds, bank movement, grant, removal, or refund is not an earning and is
+  not multiplied. Game payouts are excluded because boosting a win's profit
+  pushes every fair or near-fair table above an expected return of 1x, which
+  lets members mint currency by repeating games. Every game's payout table is
+  tuned to an expected return of at most 1x per coin wagered.
 - All money moves use the existing immediate SQLite transaction and the
   existing immutable `economy_ledger`. No game, gang, or lab gets a parallel
   balance authority.
@@ -387,7 +390,7 @@ not run these tests.
 | Source/surface | Every 30 pinned #49 files maps to one handler/help entry; current guide's 12 games, crime, rob, leaderboard, and gang grouping are represented; evidence gaps are labelled ByteBot-owned or unavailable. |
 | Slash schema | `/economy` has exactly 25 root options (19 existing + `game`, `crime`, `rob`, `leaderboard`, `gang`, `lab`); all nested groups and options serialize under Discord limits; required choices and 10–1,000,000/1–5 bounds are exact. |
 | Help/category | Economy is discoverable under the Economy category; `game` lists all 12 child paths; public versus owner/admin-only gang actions, guild-only scope, and ByteBot-owned mechanics are visible. |
-| Game money | Each game rejects amounts outside 10–1,000,000, insufficient wallet, disabled economy, and unavailable accounts; every result has one immutable ledger settlement and positive payouts receive 1.5x once. |
+| Game money | Each game rejects amounts outside 10–1,000,000, insufficient wallet, disabled economy, and unavailable accounts; every result has one immutable ledger settlement, payouts are not multiplied, and every game's expected return is at most 1x. |
 | Game sessions | Active-session uniqueness, actor-bound components, nonce validation, expiry/refund, restart reconciliation, duplicate-click idempotency, and injected-RNG reproducibility are tested for interactive games. |
 | Crime/rob | Six-hour age gate, one cooldown claim per attempt, self/bot/target checks, robber 100/target 500 minimums, no negative balances, guild isolation, and payout/transfer ledger classification are covered. |
 | Gangs | Name validation/uniqueness, one membership, owner/admin checks, invite accept/decline actor binding and expiry, capacity, transfer/disband races, owner-leave rejection, and banner URL validation are covered. |

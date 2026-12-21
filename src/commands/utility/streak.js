@@ -339,24 +339,24 @@ async function handleLeaderboard(interaction, client) {
 async function handleAchievementLeaderboard(interaction, client, type) {
     try {
         const { db } = require('../../database');
-        const { achievementDefinitions } = require('../../database/schema');
-        const { sql } = require('drizzle-orm');
+        const { activityAchievements, achievementDefinitions } = require('../../database/schema');
+        const { asc, count, desc, eq, sql } = require('drizzle-orm');
 
         // Note: Already deferred in handleLeaderboard()
 
         if (type === 'achievements' || type === 'points') {
-            // Query: Get top 10 users by achievement count or points
-            const results = await db.all(sql`
-                SELECT
-                    userId,
-                    COUNT(*) as achievementCount,
-                    SUM(points) as totalPoints
-                FROM activity_achievements
-                WHERE guildId = ${interaction.guild.id}
-                GROUP BY userId
-                ORDER BY ${type === 'points' ? sql.raw('totalPoints') : sql.raw('achievementCount')} DESC
-                LIMIT 10
-            `);
+            const achievementCount = count();
+            const totalPoints = sql`coalesce(sum(${activityAchievements.points}), 0)`.mapWith(Number);
+            const results = await db.select({
+                userId: activityAchievements.userId,
+                achievementCount,
+                totalPoints
+            })
+                .from(activityAchievements)
+                .where(eq(activityAchievements.guildId, interaction.guild.id))
+                .groupBy(activityAchievements.userId)
+                .orderBy(desc(type === 'points' ? totalPoints : achievementCount))
+                .limit(10);
 
             if (results.length === 0) {
                 return interaction.editReply({
@@ -395,31 +395,14 @@ async function handleAchievementLeaderboard(interaction, client, type) {
             await interaction.editReply({ embeds: [embed] });
 
         } else if (type === 'rare') {
-            // Find rarest achievements (fewest holders)
-            const allDefs = await db.select().from(achievementDefinitions);
-
-            const achievementCounts = [];
-            for (const def of allDefs) {
-                const count = await db.all(sql`
-                    SELECT COUNT(*) as count
-                    FROM activity_achievements
-                    WHERE guildId = ${interaction.guild.id}
-                      AND achievementId = ${def.id}
-                `);
-
-                const holderCount = count[0]?.count || 0;
-                if (holderCount > 0) {
-                    achievementCounts.push({
-                        definition: def,
-                        holderCount
-                    });
-                }
-            }
-
-            // Sort by rarest (fewest holders)
-            const sorted = achievementCounts
-                .sort((a, b) => a.holderCount - b.holderCount)
-                .slice(0, 10);
+            const holderCount = count();
+            const sorted = await db.select({ definition: achievementDefinitions, holderCount })
+                .from(activityAchievements)
+                .innerJoin(achievementDefinitions, eq(achievementDefinitions.id, activityAchievements.achievementId))
+                .where(eq(activityAchievements.guildId, interaction.guild.id))
+                .groupBy(achievementDefinitions.id)
+                .orderBy(asc(holderCount), asc(achievementDefinitions.id))
+                .limit(10);
 
             if (sorted.length === 0) {
                 return interaction.editReply({

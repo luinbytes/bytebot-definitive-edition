@@ -51,6 +51,26 @@ describe('Logger Utility', () => {
         expect(output).toContain('Simple error string');
     });
 
+    test('error keeps the stack when the Error is passed after a message', () => {
+        logger.error('Failed to save:', new Error('disk full'));
+        const output = consoleSpy.mock.calls[0][0];
+        expect(output).toContain('Failed to save: Error: disk full');
+        expect(output).toContain('Stack Trace');
+        expect(output).not.toContain('[Error: disk full]');
+    });
+
+    test('a string second argument is still a module tag', () => {
+        logger.warn('Queue is slow', 'Reminders');
+        const output = consoleSpy.mock.calls[0][0];
+        expect(output).toContain('[Reminders]');
+        expect(output).toContain('Queue is slow');
+    });
+
+    test('object details are serialized instead of printed as [object Object]', () => {
+        logger.info('Recovered:', { refunded: 2 });
+        expect(consoleSpy.mock.calls[0][0]).toContain('Recovered: {"refunded":2}');
+    });
+
     test('errorContext should log with context details', () => {
         const error = new Error('Context error');
         logger.errorContext('Test Context', error, { userId: '123', guildId: '456' });
