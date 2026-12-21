@@ -8,7 +8,7 @@ default off.
 
 ## Slash commands
 
-AntiRaid lives under `/server antiraid`:
+AntiRaid lives under `/security antiraid`:
 
 - `settings`, `toggle`, and global `punishment`
 - `module` for massjoin/defaultpfp/newaccounts/massmention/unverifiedbots/username status, threshold, rolling window, punishment, and mass-join lock/punish controls
@@ -19,7 +19,7 @@ AntiRaid lives under `/server antiraid`:
 - user/role `whitelist`
 - confirmed `cleanup` by recent member count or join duration
 
-AutoMod lives under `/server automod`:
+AutoMod lives under `/security automod`:
 
 - `settings`, `toggle`, and `timeout`
 - `filter` for spam, caps, emoji, massmention, spoilers, images, invites, links, repetition, walloftext, keywords, musicfiles, nicknames, nsfw, and malicious

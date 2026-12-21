@@ -435,7 +435,7 @@ describe('AntiRaid and advanced AutoMod', () => {
 
     test('public slash execution requires real Administrator and records configuration cases', async () => {
         const serverGuild = guild();
-        const serverCommand = require('../src/commands/administration/server');
+        const serverCommand = require('../src/commands/administration/security');
         const denied = interaction(serverGuild, 'automod', 'toggle', { enabled: true }, false);
         await serverCommand.execute(denied, {});
         expect(denied.reply.mock.calls[0][0].embeds[0].data.description).toContain('Administrator');
@@ -449,7 +449,7 @@ describe('AntiRaid and advanced AutoMod', () => {
 
     test('native migration owns exact keyword and NSFW rules and unmigrate deletes only those ids', async () => {
         const serverGuild = guild();
-        const serverCommand = require('../src/commands/administration/server');
+        const serverCommand = require('../src/commands/administration/security');
         const keywordRule = { id: 'rule-keywords', edit: jest.fn().mockResolvedValue({}), delete: jest.fn().mockResolvedValue({}) };
         const nsfwRule = { id: 'rule-nsfw', edit: jest.fn().mockResolvedValue({}), delete: jest.fn().mockResolvedValue({}) };
         serverGuild.autoModerationRules = {

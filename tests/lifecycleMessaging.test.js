@@ -293,7 +293,7 @@ describe('lifecycle messaging', () => {
     });
 
     test('slash paths preserve pinned channel/settings/remove names and hosted aliases', () => {
-        const server = require('../src/commands/administration/server').data.toJSON();
+        const server = require('../src/commands/administration/greet').data.toJSON();
         const groups = Object.fromEntries(server.options.filter(option => option.type === 2).map(option => [option.name, option.options.map(child => child.name)]));
         expect(groups.welcome).toEqual(expect.arrayContaining(['setup', 'channel', 'channels', 'dm', 'message', 'test', 'preview', 'view', 'reset']));
         expect(groups.goodbye).toEqual(expect.arrayContaining(['setup', 'channel', 'channels', 'message', 'test', 'preview', 'view', 'reset']));
