@@ -239,6 +239,37 @@ describe('database migrations', () => {
         expect(rebuild.sql.some(statement => statement.includes('__new_bytepods'))).toBe(true);
     });
 
+    test('resuming level tracks keeps XP a member already earned on them', async () => {
+        database = require('../src/database');
+        await database.runMigrations();
+        const tracks = migrationJournal.find(entry => entry.tag === '0029_level_tracks').when;
+        database.sqlite.prepare(`INSERT INTO member_levels (guild_id, user_id, xp, level, text_xp, voice_xp, updated_at)
+            VALUES ('g1', 'tracked', 100, 1, 80, 20, 1), ('g1', 'legacy', 500, 3, 0, 0, 1)`).run();
+        database.sqlite.prepare('DELETE FROM __drizzle_migrations WHERE created_at >= ?').run(tracks);
+
+        await database.runMigrations();
+
+        expect(database.sqlite.prepare('SELECT user_id, manual_adjustment, level_floor FROM member_levels ORDER BY user_id').all())
+            .toEqual([
+                { user_id: 'legacy', manual_adjustment: 500, level_floor: 3 },
+                { user_id: 'tracked', manual_adjustment: 0, level_floor: 0 }
+            ]);
+    });
+
+    test('repair that adds level tracks keeps legacy XP as the manual adjustment', async () => {
+        const seed = new Database(process.env.DATABASE_URL);
+        seed.exec(`CREATE TABLE member_levels (guild_id text NOT NULL, user_id text NOT NULL, xp integer DEFAULT 0 NOT NULL,
+            level integer DEFAULT 0 NOT NULL, updated_at integer NOT NULL, PRIMARY KEY (guild_id, user_id))`);
+        seed.prepare('INSERT INTO member_levels VALUES (?, ?, ?, ?, ?)').run('g1', 'legacy', 500, 3, 1);
+        seed.close();
+
+        database = require('../src/database');
+        await database.runMigrations();
+
+        expect(database.sqlite.prepare('SELECT xp, text_xp, manual_adjustment, level_floor FROM member_levels').get())
+            .toEqual({ xp: 500, text_xp: 0, manual_adjustment: 500, level_floor: 3 });
+    });
+
     test('a migration that genuinely fails stops there and is reported by name', async () => {
         database = require('../src/database');
         await database.runMigrations();

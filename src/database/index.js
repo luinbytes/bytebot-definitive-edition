@@ -1831,8 +1831,13 @@ function fixBytepodUserSettingsTable() {
  * Validate and fix database schema before running Drizzle migrations
  * This ensures missing columns are added to prevent migration failures
  */
+// Legacy XP becomes the manual adjustment on rows the level tracks have not touched (same as migration 0029).
+const BACKFILL_LEVEL_TRACKS = `UPDATE member_levels SET manual_adjustment = xp, level_floor = level
+    WHERE text_xp = 0 AND voice_xp = 0 AND manual_adjustment = 0 AND level_floor = 0`;
+
 function validateAndFixSchema() {
     const fixes = [];
+    const levelTracksMissing = tableExists('member_levels') && !getTableColumns('member_levels').includes('manual_adjustment');
 
     for (const [tableName, columns] of Object.entries(expectedSchema)) {
         // SECURITY: Validate table name to prevent SQL injection
@@ -1904,6 +1909,11 @@ function validateAndFixSchema() {
                 }
             }
         }
+    }
+
+    if (levelTracksMissing) {
+        const backfilled = sqlite.prepare(BACKFILL_LEVEL_TRACKS).run().changes;
+        if (backfilled) fixes.push(`Kept legacy XP for ${backfilled} member level rows`);
     }
 
     // After the column pass, so a table that pass just created gets its primary key in the same startup.
