@@ -207,17 +207,17 @@ describe('economy service', () => {
         service.open({ guildId: 'guild1', userId: 'user1' });
         const item = service.addShopItem({ guildId: 'guild1', actorId: 'admin1', roleId: 'reward', roleName: 'Reward', price: 40 });
         const role = { id: 'reward', position: 1, editable: true, managed: false,
-            permissions: { has: permission => permission === PermissionFlagsBits.ManageChannels } };
+            permissions: { has: permission => permission === PermissionFlagsBits.ManageNicknames } };
         const member = { roles: { cache: new Map(), add: jest.fn().mockResolvedValue({}) } };
         const guild = { id: 'guild1', roles: { cache: new Map([[role.id, role]]) },
             members: { me: { permissions: { has: () => true } }, fetch: jest.fn().mockResolvedValue(member) } };
-        database.sqlite.prepare("INSERT INTO denied_role_permissions (guild_id, permission) VALUES ('guild1', 'ManageChannels')").run();
+        database.sqlite.prepare("INSERT INTO denied_role_permissions (guild_id, permission) VALUES ('guild1', 'ManageNicknames')").run();
         await expect(service.buyShopItem({ guild, userId: 'user1', itemId: item.id, member })).rejects.toThrow('blocked permission');
         expect(service.balance({ guildId: 'guild1', userId: 'user1' }).wallet).toBe(100);
         expect(member.roles.add).not.toHaveBeenCalled();
         database.sqlite.prepare("DELETE FROM denied_role_permissions WHERE guild_id = 'guild1'").run();
         const pending = service.reservePurchase({ guildId: 'guild1', userId: 'user1', item: service.shopItem(guild.id, item.id) });
-        database.sqlite.prepare("INSERT INTO denied_role_permissions (guild_id, permission) VALUES ('guild1', 'ManageChannels')").run();
+        database.sqlite.prepare("INSERT INTO denied_role_permissions (guild_id, permission) VALUES ('guild1', 'ManageNicknames')").run();
         await expect(service.reconcilePurchase(pending, guild, member)).rejects.toThrow('blocked permission');
         expect(member.roles.add).not.toHaveBeenCalled();
         expect(service.purchase(pending.id).status).toBe('pending');

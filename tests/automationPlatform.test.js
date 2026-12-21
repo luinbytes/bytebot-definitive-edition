@@ -86,14 +86,47 @@ describe('message and member automation platform', () => {
         expect(list.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: 'None configured.' }));
     });
 
-    test.each(['add', 'toggle'])('responder %s configuration respects denied permissions', async mode => {
+    test('an @everyone responder needs Mention Everyone from whoever creates it', async () => {
+        const { guild, actor, command, client } = responderFixture();
+        const add = values => ({
+            guild, user: { id: actor.id }, member: actor,
+            options: {
+                getSubcommand: () => 'add',
+                getString: name => ({ trigger: 'party', response: 'Everyone come!', ...values })[name] || null,
+                getBoolean: () => null, getInteger: () => null
+            },
+            editReply: jest.fn().mockResolvedValue({})
+        });
+        const refused = add({ mentions: 'everyone' });
+        await command.execute(refused, client);
+        expect(refused.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('Mention @everyone') }));
+        expect(database.sqlite.prepare("SELECT COUNT(*) count FROM auto_responses WHERE trigger = 'party'").get().count).toBe(0);
+
+        actor.permissions.add(PermissionFlagsBits.MentionEveryone);
+        const allowed = add({ mentions: 'everyone' });
+        await command.execute(allowed, client);
+        expect(database.sqlite.prepare("SELECT COUNT(*) count FROM auto_responses WHERE trigger = 'party'").get().count).toBe(1);
+    });
+
+    test.each(['add', 'toggle'])('responder %s configuration never hands out Administrator, even without a denylist', async mode => {
         const { role, client, interaction, command } = responderFixture(mode);
         role.permissions.add(PermissionFlagsBits.Administrator);
-        const { deniedRolePermissions } = require('../src/database/schema');
-        database.db.insert(deniedRolePermissions).values({ guildId: 'guild1', permission: 'Administrator' }).run();
         const add = interaction('role-add');
         await command.execute(add, client);
-        expect(add.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('blocked permission Administrator') }));
+        expect(add.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('cannot self assign a role with the Administrator permission') }));
+        const list = interaction('role-list');
+        await command.execute(list, client);
+        expect(list.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: 'None configured.' }));
+    });
+
+    test.each(['add', 'toggle'])('responder %s configuration respects denied permissions', async mode => {
+        const { role, client, interaction, command } = responderFixture(mode);
+        role.permissions.add(PermissionFlagsBits.ManageNicknames);
+        const { deniedRolePermissions } = require('../src/database/schema');
+        database.db.insert(deniedRolePermissions).values({ guildId: 'guild1', permission: 'ManageNicknames' }).run();
+        const add = interaction('role-add');
+        await command.execute(add, client);
+        expect(add.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('blocked permission ManageNicknames') }));
         const list = interaction('role-list');
         await command.execute(list, client);
         expect(list.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: 'None configured.' }));

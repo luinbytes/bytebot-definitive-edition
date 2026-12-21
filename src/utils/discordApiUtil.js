@@ -1,4 +1,12 @@
 const { PermissionFlagsBits } = require('discord.js');
+
+// Permissions a member must never be able to grant themselves through reaction, button or autoresponder roles.
+const SELF_ASSIGN_BLOCKED_PERMISSIONS = ['Administrator', 'ManageGuild', 'ManageRoles', 'ManageChannels', 'ManageWebhooks',
+    'BanMembers', 'KickMembers', 'ModerateMembers', 'ManageMessages', 'MentionEveryone'];
+
+function dangerousSelfAssignPermission(role) {
+    return SELF_ASSIGN_BLOCKED_PERMISSIONS.find(permission => role?.permissions?.has?.(PermissionFlagsBits[permission], false)) || null;
+}
 const { eq } = require('drizzle-orm');
 const { db } = require('../database');
 const { deniedRolePermissions } = require('../database/schema');
@@ -213,7 +221,7 @@ class RoleManager {
      * @returns {Promise<{success: boolean, error?: string}>}
      */
     static async addRole(member, role, options = {}) {
-        const { reason = 'Role assigned by bot', validateHierarchy = true, logContext = 'addRole' } = options;
+        const { reason = 'Role assigned by bot', validateHierarchy = true, logContext = 'addRole', selfAssign = false } = options;
 
         try {
             // Resolve role if ID was passed
@@ -240,6 +248,13 @@ class RoleManager {
                 return {
                     success: false,
                     error: `Cannot assign ${roleObject.name} because it carries the blocked permission ${blocked.permission}`
+                };
+            }
+            const dangerous = selfAssign && dangerousSelfAssignPermission(roleObject);
+            if (dangerous) {
+                return {
+                    success: false,
+                    error: `Cannot self assign ${roleObject.name} because it carries the ${dangerous} permission`
                 };
             }
 
@@ -512,5 +527,7 @@ module.exports = {
 
     // Classes
     RoleManager,
-    PermissionOverwriteManager
+    PermissionOverwriteManager,
+    dangerousSelfAssignPermission,
+    SELF_ASSIGN_BLOCKED_PERMISSIONS
 };

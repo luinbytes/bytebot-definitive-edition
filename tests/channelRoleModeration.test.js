@@ -4,7 +4,7 @@ const path = require('path');
 const { PermissionFlagsBits } = require('discord.js');
 
 function actor(granted) {
-    const permissions = new Set(granted);
+    const permissions = new Set([PermissionFlagsBits.ViewChannel, ...granted]);
     return {
         id: 'mod1', user: { id: 'mod1', tag: 'Moderator' },
         roles: { cache: new Map(), highest: { position: 10 } },
@@ -77,7 +77,8 @@ describe('channel and role moderation parity', () => {
             isTextBased: () => true, isThread: () => false,
             permissionOverwrites: { cache: new Map(), edit: jest.fn() },
             messages: { fetch: jest.fn() }, bulkDelete: jest.fn(),
-            setRateLimitPerUser: jest.fn(), setTopic: jest.fn(), setNSFW: jest.fn()
+            setRateLimitPerUser: jest.fn(), setTopic: jest.fn(), setNSFW: jest.fn(),
+            permissionsFor: jest.fn(member => member.permissions)
         };
         guild = {
             id: 'guild1', ownerId: 'owner1', channels: { cache: new Map([[channel.id, channel]]) },
@@ -115,6 +116,21 @@ describe('channel and role moderation parity', () => {
         expect(command.reply).not.toHaveBeenCalled();
         expect(channel.bulkDelete).toHaveBeenCalledWith([botMessage], true);
         expect(database.sqlite.prepare("SELECT action FROM moderation_cases").get().action).toBe('PURGE');
+    });
+
+    test('purge is refused in a channel the moderator cannot see, even with server wide Manage Messages', async () => {
+        const moderator = actor([PermissionFlagsBits.ManageMessages]);
+        channel.permissionsFor.mockImplementation(member => member === moderator ? { has: () => false } : member.permissions);
+        const command = interaction({
+            guild, member: moderator, group: 'channel', subcommand: 'purge',
+            values: { filter: 'all', amount: 10 }
+        });
+
+        await mod.execute(command, {});
+
+        expect(channel.messages.fetch).not.toHaveBeenCalled();
+        expect(channel.bulkDelete).not.toHaveBeenCalled();
+        expect(JSON.stringify(command.editReply.mock.calls)).toContain('View Channel and Manage Messages');
     });
 
     test('cleanup removes bot messages and configured-prefix invocations', async () => {

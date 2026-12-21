@@ -680,6 +680,28 @@ describe('community utilities', () => {
         await service.submitConfessionReport(interaction, 1);
         expect(() => service.submitConfessionReport(interaction, 1)).toThrow('already reported');
         expect(database.sqlite.prepare("SELECT COUNT(*) count FROM moderation_logs WHERE action = 'CONFESSION_REPORT'").get().count).toBe(1);
+        // A member's report must not tie the confession to its author anywhere a reporter or mod history could see.
+        expect(database.sqlite.prepare("SELECT COUNT(*) count FROM moderation_logs WHERE target_id = 'author1'").get().count).toBe(0);
+    });
+
+    test('the mod log copy of a confession report hides the author', async () => {
+        database.sqlite.prepare("INSERT INTO moderation_config (guild_id, log_channel_id) VALUES ('guild1', 'log1')").run();
+        database.sqlite.prepare(`INSERT INTO confessions
+            (guild_id, number, channel_id, author_id, content, message_id, status, created_at)
+            VALUES ('guild1',1,'channel1','author1','content','message1','published',1)`).run();
+        const send = jest.fn().mockResolvedValue({});
+        const interaction = {
+            guildId: 'guild1', user: { id: 'reporter1' },
+            fields: { getTextInputValue: () => 'unsafe' },
+            guild: { channels: { fetch: jest.fn().mockResolvedValue({ send }) } },
+            reply: jest.fn().mockResolvedValue({})
+        };
+
+        await service.submitConfessionReport(interaction, 1);
+        await new Promise(resolve => setImmediate(resolve));
+
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(JSON.stringify(send.mock.calls[0][0])).not.toContain('author1');
     });
 
     test('renders bounded quote PNGs and suppresses remote non-Discord avatars', async () => {

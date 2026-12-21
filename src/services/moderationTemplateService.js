@@ -114,24 +114,28 @@ function renderTemplate(template, context) {
     return { embeds: [embed], allowedMentions: { parse: [] } };
 }
 
-async function deliverTemplates({ guild, target, executor, moderationCase }) {
-    const templates = sqlite.prepare(`
+function templatesFor(guild, action) {
+    return sqlite.prepare(`
         SELECT message_type, template FROM moderation_templates WHERE guild_id = ? AND action = ?
-    `).all(guild.id, moderationCase.action);
+    `).all(guild.id, action);
+}
+
+function logChannelFor(guild) {
     const config = sqlite.prepare('SELECT log_channel_id FROM moderation_config WHERE guild_id = ?').get(guild.id);
-    const channel = config?.log_channel_id ? guild.channels?.cache?.get(config.log_channel_id) : null;
-    for (const template of templates) {
+    return config?.log_channel_id ? guild.channels?.cache?.get(config.log_channel_id) : null;
+}
+
+async function deliverDirectMessages({ guild, target, executor, moderationCase, templates = templatesFor(guild, moderationCase.action) }) {
+    const channel = logChannelFor(guild);
+    const dmTemplates = templates.filter(template => template.message_type === 'dm');
+    for (const template of dmTemplates) {
         try {
-            const payload = renderTemplate(template.template, { guild, channel, target, executor, moderationCase });
-            if (template.message_type === 'dm') await (target.user || target).send(payload);
-            else if (channel) await channel.send(payload);
+            await (target.user || target).send(renderTemplate(template.template, { guild, channel, target, executor, moderationCase }));
         } catch (error) {
             logger.warn(`Moderation template delivery failed in ${guild.id}: ${error.message}`);
         }
     }
-
-    if (!templates.some(template => template.message_type === 'dm')
-        && ['WARN', 'KICK', 'BAN'].includes(moderationCase.action)) {
+    if (!dmTemplates.length && ['WARN', 'KICK', 'BAN'].includes(moderationCase.action)) {
         await notifyUser(
             target.user || target,
             moderationCase.action,
@@ -140,6 +144,20 @@ async function deliverTemplates({ guild, target, executor, moderationCase }) {
             executor.user?.tag || executor.user?.username
         );
     }
+}
+
+async function deliverTemplates({ guild, target, executor, moderationCase, skipDirectMessages = false }) {
+    const templates = templatesFor(guild, moderationCase.action);
+    const channel = logChannelFor(guild);
+    for (const template of templates.filter(item => item.message_type !== 'dm')) {
+        try {
+            const payload = renderTemplate(template.template, { guild, channel, target, executor, moderationCase });
+            if (channel) await channel.send(payload);
+        } catch (error) {
+            logger.warn(`Moderation template delivery failed in ${guild.id}: ${error.message}`);
+        }
+    }
+    if (!skipDirectMessages) await deliverDirectMessages({ guild, target, executor, moderationCase, templates });
     if (channel && !templates.some(template => template.message_type === 'message')) {
         try {
             await channel.send({
@@ -155,4 +173,4 @@ async function deliverTemplates({ guild, target, executor, moderationCase }) {
     }
 }
 
-module.exports = { VARIABLES, validateTemplate, renderTemplate, deliverTemplates };
+module.exports = { VARIABLES, validateTemplate, renderTemplate, deliverTemplates, deliverDirectMessages };

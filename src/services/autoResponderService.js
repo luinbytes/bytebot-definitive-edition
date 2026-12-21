@@ -25,7 +25,7 @@ async function validateResponderRoleAuthority(interaction, response, extraRoleId
     }
     const validator = new RoleAutomationService();
     for (const roleId of roleIds) {
-        const invalid = await validator.validateRole(interaction.guild, interaction.guild.roles.cache.get(roleId), actor);
+        const invalid = await validator.validateSelfAssignRole(interaction.guild, interaction.guild.roles.cache.get(roleId), actor);
         if (invalid) return invalid;
     }
     return null;
@@ -162,7 +162,7 @@ class AutoResponderService {
                         const hasRole = message.member.roles.cache.has(action.roleId);
                         const removing = action.mode === 'remove' || (action.mode === 'toggle' && hasRole);
                         const result = await RoleManager[removing ? 'removeRole' : 'addRole'](message.member, actionRole, {
-                            reason: 'Auto-responder role action', logContext: 'auto-responder'
+                            reason: 'Auto-responder role action', logContext: 'auto-responder', selfAssign: true
                         });
                         if (!result.success) logger.warn(`Auto-responder role action refused: ${result.error}`);
                     }

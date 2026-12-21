@@ -3,7 +3,10 @@ const { PermissionFlagsBits } = require('discord.js');
 const { validateHierarchy, validateProtectedTarget, validateManageableRole } = require('../utils/moderationUtil');
 const { RoleManager } = require('../utils/discordApiUtil');
 const RoleAutomationService = require('./roleAutomationService');
-const { deliverTemplates } = require('./moderationTemplateService');
+const { deliverTemplates, deliverDirectMessages } = require('./moderationTemplateService');
+const { recordDelegatedAction } = require('./antinukeDelegation');
+
+const REMOVAL_ACTIONS = new Set(['KICK', 'BAN', 'SOFTBAN', 'HARDBAN']);
 
 const ROLE_ACTIONS = {
     IMUTE: ['image_mute_role_id', 'add'],
@@ -68,6 +71,7 @@ async function validateRoleAdditions(guild, executor, target, roleIds) {
 }
 
 function createPendingCase({ guildId, targetId, executorId, action, reason, durationMs, metadata, onCreate }) {
+    recordDelegatedAction({ guildId, action, targetId, executorId });
     return sqlite.transaction(() => {
         sqlite.prepare(`
             INSERT INTO moderation_config (guild_id, next_case_number)
@@ -212,7 +216,10 @@ async function executeMemberAction({ guild, executor, target, action, reason, du
 
     let hardbanApplied = false;
     let jailApplied = false;
+    // Once someone is removed they may share no server with ByteBot, so their DM has to go out first.
+    const dmFirst = REMOVAL_ACTIONS.has(action);
     try {
+        if (dmFirst) await deliverDirectMessages({ guild, target, executor, moderationCase: getCase(guild.id, caseNumber) });
         if (action === 'TIMEOUT') await target.timeout(durationMs, reason);
         else if (action === 'UNTIMEOUT') await target.timeout(null, reason);
         else if (action === 'BAN') await target.ban({ reason });
@@ -292,7 +299,7 @@ async function executeMemberAction({ guild, executor, target, action, reason, du
                 moderationCase.punishmentError = error.message;
             }
         }
-        await deliverTemplates({ guild, target, executor, moderationCase });
+        await deliverTemplates({ guild, target, executor, moderationCase, skipDirectMessages: dmFirst });
         return moderationCase;
     } catch (error) {
         if (action === 'HARDBAN') {
@@ -364,7 +371,11 @@ async function executeUserAction({ guild, executor, targetId, targetUser, action
             await guild.members.unban(targetId, reason);
             unbanApplied = true;
         }
-        else await guild.members.ban(targetId, { reason });
+        else {
+            const dmTarget = targetUser || await guild.client?.users?.fetch(targetId).catch(() => null);
+            if (dmTarget) await deliverDirectMessages({ guild, target: dmTarget, executor, moderationCase: getCase(guild.id, caseNumber) });
+            await guild.members.ban(targetId, { reason });
+        }
         if (hardban) {
             sqlite.transaction(() => {
                 const deleted = sqlite.prepare(`
@@ -379,7 +390,7 @@ async function executeUserAction({ guild, executor, targetId, targetUser, action
         }
         const moderationCase = getCase(guild.id, caseNumber);
         const resolvedTarget = targetUser || await guild.client?.users?.fetch(targetId).catch(() => null);
-        if (resolvedTarget) await deliverTemplates({ guild, target: resolvedTarget, executor, moderationCase });
+        if (resolvedTarget) await deliverTemplates({ guild, target: resolvedTarget, executor, moderationCase, skipDirectMessages: action === 'BAN' });
         return moderationCase;
     } catch (error) {
         if (hardbanClaimed) {

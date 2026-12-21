@@ -2,6 +2,7 @@ const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
 const { boundedList, configOf } = require('../../services/roleAutomationService');
 const { messageToScript, sourceReply } = require('../../services/richContentService');
 const { fetchReadableMessage } = require('../../utils/messageAccess');
+const { sendRichMessage } = require('../../utils/richMessageSend');
 const addSubcommands = require('../../utils/common/addSubcommands');
 
 const named = sub => sub.addStringOption(option => option.setName('name').setDescription('Saved embed name').setRequired(true).setMaxLength(32));
@@ -58,11 +59,9 @@ module.exports = {
             return interaction.editReply('Reset all server embed colors.');
         }
         if (action === 'create') {
-            if (!interaction.channel?.send) return interaction.editReply('Rich messages cannot be sent here.');
             const source = interaction.options.getString('script');
-            await interaction.channel.send(service.render(source, { user: interaction.user, member: interaction.member,
+            return sendRichMessage(interaction, service.render(source, { user: interaction.user, member: interaction.member,
                 guild: interaction.guild, channel: interaction.channel }));
-            return interaction.editReply('Rich message sent.');
         }
         if (action === 'copy') {
             const messageInput = interaction.options.getString('message');

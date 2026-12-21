@@ -3,6 +3,7 @@ const { randomUUID } = require('crypto');
 const { sqlite } = require('../database');
 const { executeMemberAction, executeUserAction } = require('./moderationService');
 const { safeChannelSend } = require('../utils/discordApiUtil');
+const { delegatedExecutor } = require('./antinukeDelegation');
 const embeds = require('../utils/embeds');
 const logger = require('../utils/logger');
 
@@ -226,7 +227,10 @@ async function recoverPendingIncidents(client) {
 
 async function evaluateAuditEntry(entry, guild) {
     const module = moduleForAuditEntry(entry);
-    const actorId = entry.executorId || entry.executor?.id;
+    const auditActorId = entry.executorId || entry.executor?.id;
+    const actorId = auditActorId === guild.members.me.id
+        ? delegatedExecutor(guild.id, module, entry.targetId || entry.target?.id)
+        : auditActorId;
     if (!module || !actorId || actorId === guild.members.me.id || actorId === guild.ownerId) return null;
     const config = sqlite.prepare('SELECT * FROM antinuke_config WHERE guild_id = ? AND enabled = 1').get(guild.id);
     if (!config || !guild.members.me.permissions.has(PermissionFlagsBits.ViewAuditLog)) return null;

@@ -2,7 +2,7 @@ const { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, PermissionFl
 const { and, eq } = require('drizzle-orm');
 const { db } = require('../database');
 const { automationRules, deniedRolePermissions } = require('../database/schema');
-const { RoleManager } = require('../utils/discordApiUtil');
+const { RoleManager, dangerousSelfAssignPermission } = require('../utils/discordApiUtil');
 
 const BUTTON_STYLES = {
     primary: ButtonStyle.Primary,
@@ -49,6 +49,13 @@ class RoleAutomationService {
         return blocked ? `That role carries the blocked permission ${blocked.permission}.` : null;
     }
 
+    // For roles members pick up themselves (reaction, button, autoresponder and shop roles).
+    async validateSelfAssignRole(guild, role, actor) {
+        const dangerous = dangerousSelfAssignPermission(role);
+        if (dangerous) return `Members cannot self assign a role with the ${dangerous} permission.`;
+        return this.validateRole(guild, role, actor);
+    }
+
     async fetchMessage(guild, link) {
         const target = parseMessageLink(link, guild.id);
         if (!target) throw new Error('Use a message link from this server.');
@@ -60,7 +67,7 @@ class RoleAutomationService {
     }
 
     async addReactionRole({ guild, messageLink, emoji, role, actor, createdBy }) {
-        const invalid = await this.validateRole(guild, role, actor);
+        const invalid = await this.validateSelfAssignRole(guild, role, actor);
         if (invalid) throw new Error(invalid);
         const message = await this.fetchMessage(guild, messageLink);
         const key = `${message.id}:${emojiKey(emoji)}`;
@@ -105,13 +112,13 @@ class RoleAutomationService {
         const member = await reaction.message.guild.members.fetch(user.id).catch(() => null);
         if (!member) return;
         const result = adding
-            ? await RoleManager.addRole(member, config.roleId, { reason: 'Reaction role', logContext: 'reaction-role' })
+            ? await RoleManager.addRole(member, config.roleId, { reason: 'Reaction role', logContext: 'reaction-role', selfAssign: true })
             : await RoleManager.removeRole(member, config.roleId, { reason: 'Reaction role removed', logContext: 'reaction-role' });
         return result;
     }
 
     async addButtonRole({ guild, messageLink, role, actor, style = 'secondary', emoji, label, createdBy }) {
-        const invalid = await this.validateRole(guild, role, actor);
+        const invalid = await this.validateSelfAssignRole(guild, role, actor);
         if (invalid) throw new Error(invalid);
         const message = await this.fetchMessage(guild, messageLink);
         if (message.author.id !== this.client.user.id) throw new Error('Button roles can only be added to ByteBot-authored messages.');
@@ -161,7 +168,7 @@ class RoleAutomationService {
         const hasRole = interaction.member.roles.cache.has(roleId);
         const result = hasRole
             ? await RoleManager.removeRole(interaction.member, roleId, { reason: 'Button role removed', logContext: 'button-role' })
-            : await RoleManager.addRole(interaction.member, roleId, { reason: 'Button role', logContext: 'button-role' });
+            : await RoleManager.addRole(interaction.member, roleId, { reason: 'Button role', logContext: 'button-role', selfAssign: true });
         return interaction.reply({ content: result.success ? `Role ${hasRole ? 'removed' : 'added'}.` : result.error, flags: [MessageFlags.Ephemeral] });
     }
 

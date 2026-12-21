@@ -200,6 +200,27 @@ function rowToBackup(row) {
     };
 }
 
+const SERIALIZERS = { roles: serializeRoles, channels: serializeChannels, emojis: serializeEmojis, stickers: serializeStickers };
+
+// When a backup is restored into the server it came from, items that still exist are reused instead of
+// recreated, so members keep their roles and channels keep their message history.
+function liveMatch(guild, backup, section, item) {
+    if (backup.guildId !== guild.id) return null;
+    const live = guild[section]?.cache?.get(item.sourceId);
+    if (!live) return null;
+    if (section === 'roles') {
+        if (live.managed || live.id === guild.id || live.editable === false) return null;
+        // A role that gained permissions since the backup is not the same role any more.
+        const gained = BigInt(live.permissions?.bitfield ?? 0n) & ~BigInt(item.permissions ?? 0);
+        if (gained !== 0n) return null;
+    }
+    if (section === 'emojis' && live.managed) return null;
+    return live;
+}
+
+// Discord's maximum number of guild roles / channels reached.
+const CAPACITY_CODES = { roles: 30005, channels: 30013 };
+
 class GuildBackupService {
     constructor(options) {
         this.sqlite = options.sqlite;
@@ -210,7 +231,7 @@ class GuildBackupService {
         this.setTimeout = options.setTimeout || setTimeout;
     }
 
-    create({ guild, creatorId, name, description = null }) {
+    create({ guild, creatorId, name, description = null, automatic = false }) {
         const cleanName = String(name || '').trim();
         const cleanDescription = description == null ? null : String(description).trim();
         if (!cleanName || cleanName.length > 100) throw new Error('Backup names must be 1-100 characters.');
@@ -218,7 +239,8 @@ class GuildBackupService {
         return this.sqlite.transaction(() => {
             const count = this.sqlite.prepare('SELECT COUNT(*) count FROM guild_backups WHERE guild_id = ? AND creator_id = ?')
                 .get(guild.id, creatorId).count;
-            if (count >= MAX_BACKUPS) throw new Error('You can keep at most five backups for this server.');
+            // Automatic pre restore snapshots may go past the cap; the creator can delete them afterwards.
+            if (count >= MAX_BACKUPS && !automatic) throw new Error('You can keep at most five backups for this server.');
             const payloadText = JSON.stringify({
                 roles: serializeRoles(guild),
                 channels: serializeChannels(guild),
@@ -268,19 +290,23 @@ class GuildBackupService {
         if (!selected.length || selected.some(section => !SECTIONS.includes(section))) throw new Error('Select valid backup sections.');
         const backup = this.view(guild.id, creatorId, id);
         if (!backup) throw new Error('Backup not found.');
-        const counts = Object.fromEntries(SECTIONS.map(section => [section,
-            selected.includes(section)
-                ? (Array.isArray(backup.payload[section]) ? backup.payload[section].length : countBytebot(backup.payload.bytebot))
-                : 0
-        ]));
+        const counts = Object.fromEntries(SECTIONS.map(section => [section, 0]));
+        const keep = Object.fromEntries(SECTIONS.map(section => [section, 0]));
         const remove = Object.fromEntries(SECTIONS.map(section => [section, 0]));
-        if (mode === 'destructive') {
-            remove.roles = selected.includes('roles') ? serializeRoles(guild).length : 0;
-            remove.channels = selected.includes('channels') ? serializeChannels(guild).length : 0;
-            remove.emojis = selected.includes('emojis') ? serializeEmojis(guild).length : 0;
-            remove.stickers = selected.includes('stickers') ? serializeStickers(guild).length : 0;
+        for (const section of selected) {
+            if (section === 'bytebot') {
+                counts.bytebot = countBytebot(backup.payload.bytebot);
+                continue;
+            }
+            const matched = backup.payload[section].filter(item => liveMatch(guild, backup, section, item));
+            counts[section] = backup.payload[section].length - matched.length;
+            keep[section] = matched.length;
+            if (mode === 'destructive') {
+                const kept = new Set(matched.map(item => item.sourceId));
+                remove[section] = SERIALIZERS[section](guild).filter(item => !kept.has(item.sourceId)).length;
+            }
         }
-        return { backupId: backup.id, mode, sections: selected, create: counts, remove };
+        return { backupId: backup.id, mode, sections: selected, create: counts, keep, remove };
     }
 
     issuePreview(values) {
@@ -473,31 +499,59 @@ class GuildBackupService {
         const roleIds = new Map([[backup.guildId, guild.roles.everyone.id]]);
         const channelIds = new Map();
 
-        if (mode === 'destructive') {
-            const removals = [
-                ['channels', serializeChannels(guild)],
-                ['roles', serializeRoles(guild)],
-                ['emojis', serializeEmojis(guild)],
-                ['stickers', serializeStickers(guild)]
-            ];
-            for (const [section, items] of removals) {
-                if (!plan.sections.includes(section)) continue;
-                const cache = guild[section].cache;
-                for (const item of [...items].reverse()) {
-                    try {
-                        await cache.get(item.sourceId).delete(`ByteBot destructive restore ${backup.id}`);
-                        removed[section]++;
-                    } catch (error) {
-                        failures.push({ section, name: item.name, error: `Remove failed: ${error.message}` });
-                    }
-                    if (section === 'roles' || section === 'channels') await this.sleep(250);
+        const updated = Object.fromEntries(SECTIONS.map(section => [section, 0]));
+        // Everything that should survive the restore: reused live items plus anything just created.
+        const reused = Object.fromEntries(SECTIONS.map(section => [section, new Set()]));
+        const reason = `ByteBot backup ${backup.id}`;
+        const removeStale = async section => {
+            const stale = SERIALIZERS[section](guild).filter(item => !reused[section].has(item.sourceId));
+            for (const item of [...stale].reverse()) {
+                try {
+                    await guild[section].cache.get(item.sourceId).delete(`ByteBot destructive restore ${backup.id}`);
+                    removed[section]++;
+                } catch (error) {
+                    failures.push({ section, name: item.name, error: `Remove failed: ${error.message}` });
                 }
+                if (section === 'roles' || section === 'channels') await this.sleep(250);
             }
+        };
+        let snapshotId = null;
+        if (mode === 'destructive') {
+            // Take a fresh snapshot first so a destructive restore can always be rolled back.
+            const baseName = `Before restore ${new Date(this.now()).toISOString().slice(0, 16).replace('T', ' ')}`;
+            const taken = new Set(this.list(guild.id, creatorId).map(item => item.name));
+            let name = baseName;
+            for (let suffix = 2; taken.has(name); suffix++) name = `${baseName} #${suffix}`;
+            snapshotId = this.create({
+                guild, creatorId, name,
+                description: `Automatic snapshot taken before restoring ${backup.id}.`, automatic: true
+            }).id;
         }
 
         if (plan.sections.includes('roles')) {
-            for (const role of backup.payload.roles) {
+            const owner = actor.id === guild.ownerId;
+            const waiting = [];
+            const restoreOne = async (role, retrying = false) => {
+                const match = liveMatch(guild, backup, 'roles', role);
+                // Only reuse a live role the actor could still manage, so grants never point above them.
+                const live = match && (owner || match.position < actor.roles?.highest?.position) ? match : null;
                 try {
+                    if (live) {
+                        roleIds.set(role.sourceId, live.id);
+                        reused.roles.add(live.id);
+                        if (mode === 'destructive' && live.editable !== false) {
+                            const edit = {
+                                name: role.name, color: role.color, permissions: role.permissions,
+                                hoist: role.hoist, mentionable: role.mentionable, position: role.position, reason
+                            };
+                            // Clearing an icon is only valid where the server can have role icons at all.
+                            if (role.icon || guild.features?.includes?.('ROLE_ICONS')) edit.icon = role.icon || null;
+                            await live.edit(edit);
+                            updated.roles++;
+                            await this.sleep(250);
+                        }
+                        return;
+                    }
                     const restored = await guild.roles.create({
                         name: role.name,
                         color: role.color,
@@ -506,19 +560,39 @@ class GuildBackupService {
                         hoist: role.hoist,
                         mentionable: role.mentionable,
                         icon: role.icon,
-                        reason: `ByteBot backup ${backup.id}`
+                        reason
                     });
                     roleIds.set(role.sourceId, restored.id);
+                    reused.roles.add(restored.id);
                     created.roles++;
                 } catch (error) {
-                    failures.push({ section: 'roles', name: role.name, error: error.message });
+                    if (mode === 'destructive' && !retrying && error.code === CAPACITY_CODES.roles) waiting.push(role);
+                    else failures.push({ section: 'roles', name: role.name, error: error.message });
                 }
                 await this.sleep(250);
+            };
+            for (const role of backup.payload.roles) await restoreOne(role);
+            // At the server's roles limit: clear the stale ones now (the snapshot has them) and try once more.
+            if (waiting.length) {
+                if (failures.some(failure => failure.section === 'roles')) {
+                    for (const role of waiting) failures.push({ section: 'roles', name: role.name, error: 'Server is at its limit.' });
+                } else {
+                    await removeStale('roles');
+                    for (const role of waiting) await restoreOne(role, true);
+                }
             }
         }
 
         if (plan.sections.includes('channels')) {
+            // Every surviving saved channel is protected up front, so a capacity cleanup below can never
+            // delete one (and its message history) just because it was still waiting on its category.
             for (const channel of backup.payload.channels) {
+                const live = liveMatch(guild, backup, 'channels', channel);
+                if (live) reused.channels.add(live.id);
+            }
+            const waiting = [];
+            const restoreOne = async (channel, retrying = false) => {
+                const live = liveMatch(guild, backup, 'channels', channel);
                 try {
                     const permissionOverwrites = channel.overwrites.map(overwrite => {
                         const mappedId = overwrite.type === 0
@@ -527,34 +601,84 @@ class GuildBackupService {
                         if (!mappedId) throw new Error(`Referenced role ${overwrite.sourceId} was not restored.`);
                         return { id: mappedId, type: overwrite.type, allow: overwrite.allow, deny: overwrite.deny };
                     });
-                    const options = {
-                        name: channel.name,
-                        type: channel.type,
-                        position: channel.position,
-                        parent: channel.parentSourceId ? channelIds.get(channel.parentSourceId) : null,
-                        permissionOverwrites,
-                        reason: `ByteBot backup ${backup.id}`
-                    };
-                    if (channel.parentSourceId && !options.parent) {
+                    const parent = channel.parentSourceId ? channelIds.get(channel.parentSourceId) : null;
+                    if (channel.parentSourceId && !parent) {
+                        // Its category is waiting for room, so this one waits with it.
+                        if (!retrying && waiting.some(item => item.sourceId === channel.parentSourceId)) {
+                            waiting.push(channel);
+                            return;
+                        }
                         throw new Error(`Parent category ${channel.parentSourceId} was not restored.`);
                     }
+                    const options = { name: channel.name, parent, permissionOverwrites, reason };
                     if (channel.type !== 4) {
                         options.nsfw = channel.nsfw;
                         options.rateLimitPerUser = channel.slowmode;
                     }
                     if ([0, 15].includes(channel.type)) options.topic = channel.topic;
-                    const restored = await guild.channels.create(options);
+                    if (live) {
+                        channelIds.set(channel.sourceId, live.id);
+                        reused.channels.add(live.id);
+                        if (mode === 'destructive') {
+                            const edit = { ...options, position: channel.position };
+                            // Text and announcement channels convert into each other; other types cannot change.
+                            if (live.type !== channel.type && [0, 5].includes(live.type) && [0, 5].includes(channel.type)) {
+                                edit.type = channel.type;
+                            }
+                            await live.edit(edit);
+                            updated.channels++;
+                            await this.sleep(250);
+                        }
+                        return;
+                    }
+                    const restored = await guild.channels.create({ ...options, type: channel.type, position: channel.position });
                     channelIds.set(channel.sourceId, restored.id);
+                    reused.channels.add(restored.id);
                     created.channels++;
                 } catch (error) {
-                    failures.push({ section: 'channels', name: channel.name, error: error.message });
+                    if (mode === 'destructive' && !retrying && error.code === CAPACITY_CODES.channels) waiting.push(channel);
+                    else failures.push({ section: 'channels', name: channel.name, error: error.message });
                 }
                 await this.sleep(250);
+            };
+            for (const channel of backup.payload.channels) await restoreOne(channel);
+            // At the server's channels limit: clear the stale ones now (the snapshot has them) and try once more.
+            if (waiting.length) {
+                if (failures.some(failure => failure.section === 'channels')) {
+                    for (const channel of waiting) failures.push({ section: 'channels', name: channel.name, error: 'Server is at its limit.' });
+                } else {
+                    await removeStale('channels');
+                    for (const channel of waiting) await restoreOne(channel, true);
+                }
             }
         }
 
         if (plan.sections.includes('emojis')) {
-            for (const emoji of backup.payload.emojis) {
+            const kept = [];
+            const missing = backup.payload.emojis.filter(emoji => {
+                const live = liveMatch(guild, backup, 'emojis', emoji);
+                if (live) {
+                    reused.emojis.add(live.id);
+                    kept.push([emoji, live]);
+                }
+                return !live;
+            });
+            // Expression slots are capped, so stale ones are cleared first. They are in the snapshot.
+            if (mode === 'destructive') {
+                await removeStale('emojis');
+                // Kept emojis get their saved name and role restrictions back, pointing at any recreated roles.
+                for (const [emoji, live] of kept) {
+                    try {
+                        const roles = emoji.roleSourceIds.map(sourceId => roleIds.get(sourceId) || guild.roles.cache.get(sourceId)?.id);
+                        if (roles.some(role => !role)) throw new Error('A restricted role was not restored.');
+                        await live.edit({ name: emoji.name, roles, reason });
+                        updated.emojis++;
+                    } catch (error) {
+                        failures.push({ section: 'emojis', name: emoji.name, error: error.message });
+                    }
+                }
+            }
+            for (const emoji of missing) {
                 try {
                     const roles = emoji.roleSourceIds.map(sourceId => roleIds.get(sourceId) || guild.roles.cache.get(sourceId)?.id)
                         .filter(Boolean);
@@ -562,7 +686,7 @@ class GuildBackupService {
                         attachment: emoji.url,
                         name: emoji.name,
                         roles,
-                        reason: `ByteBot backup ${backup.id}`
+                        reason
                     });
                     created.emojis++;
                 } catch (error) {
@@ -572,19 +696,52 @@ class GuildBackupService {
         }
 
         if (plan.sections.includes('stickers')) {
-            for (const sticker of backup.payload.stickers) {
+            const kept = [];
+            const missing = backup.payload.stickers.filter(sticker => {
+                const live = liveMatch(guild, backup, 'stickers', sticker);
+                if (live) {
+                    reused.stickers.add(live.id);
+                    kept.push([sticker, live]);
+                }
+                return !live;
+            });
+            // Expression slots are capped, so stale ones are cleared first. They are in the snapshot.
+            if (mode === 'destructive') {
+                await removeStale('stickers');
+                for (const [sticker, live] of kept) {
+                    try {
+                        await live.edit({ name: sticker.name, description: sticker.description, tags: sticker.tags, reason });
+                        updated.stickers++;
+                    } catch (error) {
+                        failures.push({ section: 'stickers', name: sticker.name, error: error.message });
+                    }
+                }
+            }
+            for (const sticker of missing) {
                 try {
                     await guild.stickers.create({
                         file: sticker.url,
                         name: sticker.name,
                         tags: sticker.tags,
                         description: sticker.description,
-                        reason: `ByteBot backup ${backup.id}`
+                        reason
                     });
                     created.stickers++;
                 } catch (error) {
                     failures.push({ section: 'stickers', name: sticker.name, error: error.message });
                 }
+            }
+        }
+
+        if (mode === 'destructive') {
+            // Old roles and channels only go once their replacements exist, and a section with any failure keeps what it had.
+            for (const section of ['channels', 'roles']) {
+                if (!plan.sections.includes(section)) continue;
+                if (failures.some(failure => failure.section === section)) {
+                    failures.push({ section, name: 'removal', error: 'Skipped removing old items because restoring this section had failures.' });
+                    continue;
+                }
+                await removeStale(section);
             }
         }
 
@@ -641,7 +798,7 @@ class GuildBackupService {
             }
         }
 
-        return { backupId: backup.id, mode, created, removed, failures };
+        return { backupId: backup.id, mode, created, updated, removed, failures, snapshotId };
     }
 }
 

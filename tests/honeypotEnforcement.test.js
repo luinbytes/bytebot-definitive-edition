@@ -22,6 +22,7 @@ jest.mock('../src/utils/embeds', () => ({
 }));
 
 jest.mock('../src/services/moderationService', () => ({ recordCompletedCase: jest.fn() }));
+jest.mock('../src/utils/moderationUtil', () => ({ validateProtectedTarget: jest.fn(() => ({ valid: true })) }));
 
 let db, recordCompletedCase, handleHoneypotMessage, DELETE_MESSAGE_SECONDS;
 
@@ -92,6 +93,21 @@ describe('Honeypot enforcement behavior', () => {
         msg.member.permissions.has.mockImplementation(permission => permission === PermissionFlagsBits.ManageMessages);
         db.select
             .mockReturnValueOnce(chain({ guildId: 'guild1', channelId: 'danger1', enabled: true }))
+            .mockReturnValue(chain(null));
+
+        const handled = await handleHoneypotMessage(msg);
+
+        expect(handled).toBe(true);
+        expect(msg.delete).toHaveBeenCalled();
+        expect(msg._ban).not.toHaveBeenCalled();
+    });
+
+    test('protected members are never banned by the trap', async () => {
+        const { validateProtectedTarget } = require('../src/utils/moderationUtil');
+        validateProtectedTarget.mockReturnValueOnce({ valid: false, error: 'This member is protected from moderation.' });
+        const msg = message();
+        db.select
+            .mockReturnValueOnce(chain({ guildId: 'guild1', channelId: 'danger1', enabled: true, shameBoardMessageId: null }))
             .mockReturnValue(chain(null));
 
         const handled = await handleHoneypotMessage(msg);
