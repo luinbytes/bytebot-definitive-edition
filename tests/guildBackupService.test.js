@@ -661,7 +661,8 @@ describe('guild backups', () => {
 
         expect(result).toMatchObject({ created: { roles: 0, channels: 0 }, updated: { roles: 1, channels: 1 },
             removed: { roles: 1, channels: 1 }, failures: [] });
-        expect(keptRole.edit).toHaveBeenCalledWith(expect.objectContaining({ name: 'Helpers' }));
+        expect(keptRole.edit).toHaveBeenCalledWith(expect.objectContaining({ name: 'Helpers', position: 1 }));
+        expect(keptChannel.edit).toHaveBeenCalledWith(expect.objectContaining({ name: 'general', position: 0 }));
         expect(keptRole.delete).not.toHaveBeenCalled();
         expect(keptChannel.delete).not.toHaveBeenCalled();
         expect(staleRole.delete).toHaveBeenCalled();

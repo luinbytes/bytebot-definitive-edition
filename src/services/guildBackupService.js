@@ -538,7 +538,7 @@ class GuildBackupService {
                         if (mode === 'destructive' && live.editable !== false) {
                             await live.edit({
                                 name: role.name, color: role.color, permissions: role.permissions,
-                                hoist: role.hoist, mentionable: role.mentionable, reason
+                                hoist: role.hoist, mentionable: role.mentionable, position: role.position, reason
                             });
                             updated.roles++;
                             await this.sleep(250);
@@ -590,7 +590,7 @@ class GuildBackupService {
                         channelIds.set(channel.sourceId, live.id);
                         reused.channels.add(live.id);
                         if (mode === 'destructive') {
-                            await live.edit(options);
+                            await live.edit({ ...options, position: channel.position });
                             updated.channels++;
                             await this.sleep(250);
                         }
