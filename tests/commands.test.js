@@ -59,6 +59,22 @@ describe('Command Structural Integrity', () => {
         });
         expect(misordered).toEqual([]);
     });
+
+    // Discord also rejects the bulk registration (APPLICATION_COMMAND_TOO_LARGE) if one command's
+    // names, descriptions, choices, and localizations add up to more than 8000 characters.
+    test('every command fits Discord\'s 8000 character limit', () => {
+        const localized = (map) => Object.values(map || {}).reduce((sum, text) => sum + text.length, 0);
+        const size = (item) => (item.name || '').length + (item.description || '').length
+            + localized(item.name_localizations) + localized(item.description_localizations)
+            + (item.choices || []).reduce((sum, choice) => sum + choice.name.length
+                + String(choice.value).length + localized(choice.name_localizations), 0)
+            + (item.options || []).reduce((sum, option) => sum + size(option), 0);
+        const oversized = commandFiles
+            .map(file => require(path.resolve(file)).data.toJSON())
+            .filter(json => size(json) > 8000)
+            .map(json => `/${json.name}: ${size(json)}`);
+        expect(oversized).toEqual([]);
+    });
 });
 
 describe('Grouped Slash Command Appearance', () => {

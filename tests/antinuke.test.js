@@ -61,7 +61,7 @@ function securityInteraction(guild, userId, subcommand, values = {}) {
         guild,
         user: { id: userId },
         options: {
-            getSubcommandGroup: jest.fn().mockReturnValue('security'),
+            getSubcommandGroup: jest.fn().mockReturnValue('antinuke'),
             getSubcommand: jest.fn().mockReturnValue(subcommand),
             getBoolean: jest.fn(name => values[name] ?? null),
             getInteger: jest.fn(name => values[name] ?? null),
@@ -88,7 +88,7 @@ describe('Greed-compatible AntiNuke', () => {
         await database.runMigrations();
         service = require('../src/services/antinukeService');
         event = require('../src/events/guildAuditLogEntryCreate');
-        server = require('../src/commands/administration/server');
+        server = require('../src/commands/administration/security');
     });
 
     afterEach(() => {
@@ -105,12 +105,12 @@ describe('Greed-compatible AntiNuke', () => {
         service.upsertModule('guild1', module, { enabled: 1, threshold });
     }
 
-    test('exposes all 27 documented modules and six current punishments under /server security', () => {
+    test('exposes all 27 documented modules and six current punishments under /security antinuke', () => {
         const json = server.data.toJSON();
-        const security = json.options.find(option => option.name === 'security');
-        const module = security.options.find(option => option.name === 'antinuke-module');
+        const security = json.options.find(option => option.name === 'antinuke');
+        const module = security.options.find(option => option.name === 'module');
         const moduleOption = module.options.find(option => option.name === 'module');
-        const defaultPunishment = security.options.find(option => option.name === 'antinuke-punishment')
+        const defaultPunishment = security.options.find(option => option.name === 'punishment')
             .options.find(option => option.name === 'punishment');
 
         expect(service.MODULES).toHaveLength(27);
@@ -124,7 +124,7 @@ describe('Greed-compatible AntiNuke', () => {
         const respond = jest.fn();
         await server.autocomplete({
             options: {
-                getSubcommandGroup: jest.fn().mockReturnValue('security'),
+                getSubcommandGroup: jest.fn().mockReturnValue('antinuke'),
                 getFocused: jest.fn(detailed => detailed ? { name: 'module', value: 'invite' } : 'invite')
             },
             respond
@@ -335,11 +335,11 @@ describe('Greed-compatible AntiNuke', () => {
 
     test('configuration is owner/admin-only and changes are moderation cases', async () => {
         const { guild } = makeGuild();
-        const denied = securityInteraction(guild, 'ordinary-admin', 'antinuke-settings');
+        const denied = securityInteraction(guild, 'ordinary-admin', 'settings');
         await server.execute(denied, {});
         expect(denied.reply.mock.calls[0][0].embeds[0].data.title).toContain('Access Denied');
 
-        const add = securityInteraction(guild, guild.ownerId, 'antinuke-admin', {
+        const add = securityInteraction(guild, guild.ownerId, 'admin', {
             action: 'add', user: { id: 'trusted1' }
         });
         await server.execute(add, {});
@@ -347,7 +347,7 @@ describe('Greed-compatible AntiNuke', () => {
         expect(database.sqlite.prepare("SELECT action, status FROM moderation_cases WHERE action = 'ANTINUKE_ADMIN_ADD'").get())
             .toEqual(expect.objectContaining({ status: 'completed' }));
 
-        const toggle = securityInteraction(guild, 'trusted1', 'antinuke-toggle', { enabled: true });
+        const toggle = securityInteraction(guild, 'trusted1', 'toggle', { enabled: true });
         await server.execute(toggle, {});
         expect(database.sqlite.prepare("SELECT enabled FROM antinuke_config WHERE guild_id = 'guild1'").get().enabled).toBe(1);
 
@@ -355,7 +355,7 @@ describe('Greed-compatible AntiNuke', () => {
             INSERT INTO antinuke_whitelist (guild_id, user_id, added_by, created_at) VALUES ('guild1', ?, 'owner1', 1)
         `);
         for (let index = 0; index < 55; index++) insert.run(`user${String(index).padStart(2, '0')}`);
-        const list = securityInteraction(guild, guild.ownerId, 'antinuke-whitelist', { action: 'list' });
+        const list = securityInteraction(guild, guild.ownerId, 'whitelist', { action: 'list' });
         await server.execute(list, {});
         expect(list.reply.mock.calls[0][0].embeds[0].data.description).toContain('and 5 more');
     });

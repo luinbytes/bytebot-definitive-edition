@@ -75,7 +75,6 @@ describe('Intent command hubs', () => {
             'stats',
             'config',
             'logs',
-            'welcome',
             'starboard',
             'suggestion',
             'birthday',
@@ -85,9 +84,9 @@ describe('Intent command hubs', () => {
             'permissions',
             'achievement',
             'streak',
-            'security',
             'community'
         ]));
+        expect(optionNames(command.options)).not.toEqual(expect.arrayContaining(['security']));
 
         expect(optionNames(findOption(command, 'suggestion').options)).toEqual(expect.arrayContaining([
             'submit',
@@ -158,27 +157,25 @@ describe('Intent command hubs', () => {
         expect(optionNames(thread.options)).toEqual([
             'add', 'remove', 'rename', 'slowmode', 'lock', 'unlock', 'archive', 'unarchive', 'solved', 'delete'
         ]);
-        expect(optionNames(findOption(command, 'security').options)).toEqual([
-            'antinuke-settings',
-            'antinuke-toggle',
-            'antinuke-punishment',
-            'antinuke-window',
-            'antinuke-module',
-            'antinuke-admin',
-            'antinuke-whitelist',
-            'antinuke-incidents',
-            'antinuke-log'
+        const security = commandJson('src/commands/administration/security.js');
+        expect(security.dm_permission).toBe(false);
+        expect(optionNames(security.options)).toEqual(['antinuke', 'antiraid', 'automod']);
+        expect(optionNames(findOption(security, 'antinuke').options)).toEqual([
+            'settings', 'toggle', 'punishment', 'window', 'module', 'admin', 'whitelist', 'incidents', 'log'
         ]);
-        const moduleOption = findOption(findOption(command, 'security').options.find(option => option.name === 'antinuke-module'), 'module');
+        const moduleOption = findOption(findOption(security, 'antinuke').options.find(option => option.name === 'module'), 'module');
         expect(moduleOption.autocomplete).toBe(true);
-        expect(optionNames(findOption(command, 'antiraid').options)).toEqual([
+        expect(optionNames(findOption(security, 'antiraid').options)).toEqual([
             'settings', 'toggle', 'punishment', 'module', 'username', 'massmention',
             'unverifiedbots', 'lockdown', 'whitelist', 'cleanup'
         ]);
-        expect(optionNames(findOption(command, 'automod').options)).toEqual([
+        expect(optionNames(findOption(security, 'automod').options)).toEqual([
             'settings', 'toggle', 'timeout', 'filter', 'keywords', 'regex',
             'blacklist', 'allowlinks', 'allowwords', 'strikes', 'whitelist', 'migration'
         ]);
+        const greet = commandJson('src/commands/administration/greet.js');
+        expect(greet.dm_permission).toBe(false);
+        expect(optionNames(greet.options)).toEqual(['welcome', 'goodbye', 'boost', 'system']);
     });
 
     test('pod and game hubs expose the accepted top-level areas', () => {

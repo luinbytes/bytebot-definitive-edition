@@ -6,15 +6,15 @@ ByteBot's AntiNuke evaluates Discord audit-log events against guild-local rollin
 
 AntiNuke lives in the existing Security area of the `/server` hub:
 
-- `/server security antinuke-settings`
-- `/server security antinuke-toggle enabled:<true|false>`
-- `/server security antinuke-punishment punishment:<ban|kick|timeout|strip|stripstaff|jail>`
-- `/server security antinuke-window minutes:<1-1440>`
-- `/server security antinuke-module action:<view|toggle|threshold|punishment> module:<module>` with the value required by the selected action
-- `/server security antinuke-admin action:<add|remove|list> [user]`
-- `/server security antinuke-whitelist action:<add|remove|list> [user]`
-- `/server security antinuke-incidents [limit]`
-- `/server security antinuke-log action:<set|clear|view> [channel]`
+- `/security antinuke settings`
+- `/security antinuke toggle enabled:<true|false>`
+- `/security antinuke punishment punishment:<ban|kick|timeout|strip|stripstaff|jail>`
+- `/security antinuke window minutes:<1-1440>`
+- `/security antinuke module action:<view|toggle|threshold|punishment> module:<module>` with the value required by the selected action
+- `/security antinuke admin action:<add|remove|list> [user]`
+- `/security antinuke whitelist action:<add|remove|list> [user]`
+- `/security antinuke incidents [limit]`
+- `/security antinuke log action:<set|clear|view> [channel]`
 
 Discord only permits 25 fixed choices while the current guide documents 27 modules, so the module option uses autocomplete. The server owner manages AntiNuke by default. Explicit AntiNuke admins and configured ByteBot developers may also manage it; Discord Administrator alone does not cross that boundary. An AntiNuke admin can configure protection but is still evaluated as an actor. Only the guild owner, ByteBot itself, and the explicit whitelist bypass enforcement. Every configuration, admin, and whitelist mutation is a moderation case, and ByteBot's path-aware RBAC may restrict command access further without granting this trust.
 

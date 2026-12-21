@@ -2,8 +2,11 @@ const crypto = require('crypto');
 const { ChannelType, PermissionFlagsBits, PermissionsBitField } = require('discord.js');
 
 const { isTrustedManager } = require('./antinukeService');
+const { canonicalizeCommandRows } = require('../utils/commandPathAliases');
 
-const SCHEMA_VERSION = 1;
+// Version 2: command rules use the /security and /greet paths split out of /server.
+const SCHEMA_VERSION = 2;
+const PRE_SPLIT_SCHEMA_VERSION = 1;
 const MAX_BACKUPS = 5;
 const RESTORE_PREVIEW_TTL = 10 * 60 * 1000;
 const SECTIONS = ['roles', 'channels', 'emojis', 'stickers', 'bytebot'];
@@ -179,11 +182,17 @@ function rowToBackup(row) {
     if (!row) return null;
     const payload = JSON.parse(row.payload);
     if (digest(row.payload) !== row.digest) throw new Error('Backup integrity check failed.');
-    if (row.schema_version !== SCHEMA_VERSION) throw new Error(`Unsupported backup schema version ${row.schema_version}.`);
+    if (![PRE_SPLIT_SCHEMA_VERSION, SCHEMA_VERSION].includes(row.schema_version)) throw new Error(`Unsupported backup schema version ${row.schema_version}.`);
     if (!payload || !['roles', 'channels', 'emojis', 'stickers'].every(section => Array.isArray(payload[section]))
         || !payload.bytebot || typeof payload.bytebot !== 'object'
         || Object.entries(payload.bytebot).some(([table, rows]) => !BYTEBOT_TABLE_NAMES.has(table) || !Array.isArray(rows))) {
         throw new Error('Backup payload is invalid.');
+    }
+    // Backups made before /server was split still name the old command paths.
+    if (row.schema_version === PRE_SPLIT_SCHEMA_VERSION) {
+        for (const [table, column] of [['command_access_rules', 'command_path'], ['command_permissions', 'command_name']]) {
+            if (payload.bytebot[table]) payload.bytebot[table] = canonicalizeCommandRows(payload.bytebot[table], column);
+        }
     }
     return {
         id: row.id,

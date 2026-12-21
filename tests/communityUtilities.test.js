@@ -60,7 +60,7 @@ describe('community utilities', () => {
         expect(group(server, 'community').options.map(option => option.name)).toEqual(['view', 'image-only', 'pin', 'unpin']);
         expect(group(fun, 'poll').options.map(option => option.name)).toEqual(['create', 'quick', 'end']);
         expect(fun.options.map(option => option.name)).toEqual(expect.arrayContaining(['choose', 'random-member', 'quote']));
-        expect(server.options).toHaveLength(25);
+        expect(server.options).toHaveLength(18);
         expect(fun.options.length).toBeLessThanOrEqual(25);
     });
 

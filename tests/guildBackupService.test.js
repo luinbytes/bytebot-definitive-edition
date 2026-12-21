@@ -62,7 +62,7 @@ describe('guild backups', () => {
 
         expect(created).toMatchObject({
             id: 'backup-1', guildId: 'guild1', creatorId: 'admin1', name: 'Before changes',
-            description: 'Known-good setup', schemaVersion: 1, createdAt: 1000, updatedAt: 1000
+            description: 'Known-good setup', schemaVersion: 2, createdAt: 1000, updatedAt: 1000
         });
         expect(created.payload.roles).toEqual([
             expect.objectContaining({ sourceId: 'role1', name: 'Helpers', permissions: '8', position: 1 })
@@ -883,6 +883,47 @@ describe('guild backups', () => {
         expect(payload.forced_nicknames).toBeUndefined();
         expect(payload.uwu_lock_members).toBeUndefined();
         expect(payload.server_listings).toBeUndefined();
+    });
+
+    test('restoring a backup made before the /server split moves its command rules to the new paths', async () => {
+        const guild = {
+            id: 'guild1', ownerId: 'admin1', members: { fetch: jest.fn().mockResolvedValue({ id: 'admin1' }), me: { permissions: { has: jest.fn(() => true) }, roles: { highest: { position: 100 } } } },
+            roles: { everyone: { id: 'guild1' }, cache: new Map(), create: jest.fn() },
+            channels: { cache: new Map(), create: jest.fn() },
+            emojis: { cache: new Map(), create: jest.fn() }, stickers: { cache: new Map(), create: jest.fn() }
+        };
+        service.create({ guild, creatorId: 'admin1', name: 'Old rules' });
+        const row = database.sqlite.prepare("SELECT payload FROM guild_backups WHERE id = 'backup-1'").get();
+        const payload = JSON.parse(row.payload);
+        const rule = commandPath => ({ guild_id: 'guild1', command_path: commandPath, effect: 'deny', scope_type: 'member', scope_id: 'member1' });
+        payload.bytebot.command_access_rules = [rule('server security antinuke-whitelist'), rule('server welcome setup'), rule('server'), rule('server logs add')];
+        payload.bytebot.command_permissions = [{ guild_id: 'guild1', command_name: 'server automod toggle', role_id: 'role1' }];
+        const serialized = JSON.stringify(payload);
+        database.sqlite.prepare("UPDATE guild_backups SET payload = ?, digest = ?, schema_version = 1 WHERE id = 'backup-1'")
+            .run(serialized, crypto.createHash('sha256').update(serialized).digest('hex'));
+
+        await service.restore({ guild, creatorId: 'admin1', id: 'backup-1', mode: 'destructive', sections: ['bytebot'], confirmed: true });
+
+        expect(database.sqlite.prepare("SELECT command_path FROM command_access_rules WHERE guild_id = 'guild1' ORDER BY command_path").all()
+            .map(saved => saved.command_path)).toEqual(['greet', 'greet welcome setup', 'security', 'security antinuke whitelist', 'server', 'server logs add']);
+        expect(database.sqlite.prepare("SELECT command_name FROM command_permissions WHERE guild_id = 'guild1'").all()
+            .map(saved => saved.command_name)).toEqual(['security automod toggle']);
+
+        // A backup taken after the split keeps /server and /greet rules independent.
+        database.sqlite.prepare("DELETE FROM command_access_rules WHERE guild_id = 'guild1' AND command_path IN ('security', 'greet welcome setup')").run();
+        database.sqlite.prepare("INSERT INTO command_access_rules (guild_id, command_path, effect, scope_type, scope_id) VALUES ('guild1', 'greet', 'allow', 'member', 'member1')").run();
+        database.sqlite.prepare("DELETE FROM command_access_rules WHERE guild_id = 'guild1' AND command_path = 'greet' AND effect = 'deny'").run();
+        const current = service.create({ guild, creatorId: 'admin1', name: 'New rules' });
+        expect(current.schemaVersion).toBe(2);
+        database.sqlite.prepare("DELETE FROM command_access_rules WHERE guild_id = 'guild1'").run();
+        await service.restore({ guild, creatorId: 'admin1', id: current.id, mode: 'destructive', sections: ['bytebot'], confirmed: true });
+        expect(database.sqlite.prepare("SELECT command_path, effect FROM command_access_rules WHERE guild_id = 'guild1' ORDER BY command_path").all())
+            .toEqual([
+                { command_path: 'greet', effect: 'allow' },
+                { command_path: 'security antinuke whitelist', effect: 'deny' },
+                { command_path: 'server', effect: 'deny' },
+                { command_path: 'server logs add', effect: 'deny' }
+            ]);
     });
 
     test('requires a fresh preview code bound to the exact restore plan', () => {

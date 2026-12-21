@@ -346,8 +346,8 @@ test('every registered public schema path and leaf option remains reachable', as
     }
     for (const publicPath of [
         '/fun uwuify', '/fun uwulock add', '/image effect apply', '/fun snipe protect',
-        '/fun roleplay action', '/fun game blacktea', '/server security antinuke-settings',
-        '/server antiraid settings', '/server automod filter', '/ticket setup',
+        '/fun roleplay action', '/fun game blacktea', '/security antinuke settings',
+        '/security antiraid settings', '/security automod filter', '/greet welcome setup', '/ticket setup',
         '/giveaway start', '/counter add', '/economy balance', '/economy game coinflip',
         '/lookup weather', '/repost', '/ai ocr', '/ai tts', '/server role info',
         '/reactionrole add', '/server backup create', '/mod user warn'
