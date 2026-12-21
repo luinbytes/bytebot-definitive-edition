@@ -1939,6 +1939,12 @@ function validateAndFixSchema() {
     if (tableExists('bytepod_voice_stats')) {
         sqlite.exec('CREATE INDEX IF NOT EXISTS bytepod_voice_stats_user_guild_idx ON bytepod_voice_stats (user_id, guild_id)');
     }
+    if (tableExists('member_levels')) {
+        const columns = new Set(sqlite.prepare("PRAGMA table_info('member_levels')").all().map(column => column.name));
+        sqlite.exec('CREATE INDEX IF NOT EXISTS member_levels_guild_xp_idx ON member_levels (guild_id, xp, user_id)');
+        if (columns.has('text_xp')) sqlite.exec('CREATE INDEX IF NOT EXISTS member_levels_guild_text_xp_idx ON member_levels (guild_id, text_xp, xp, user_id)');
+        if (columns.has('voice_xp')) sqlite.exec('CREATE INDEX IF NOT EXISTS member_levels_guild_voice_xp_idx ON member_levels (guild_id, voice_xp, xp, user_id)');
+    }
     if (tableExists('diary_entries')) {
         sqlite.exec('CREATE UNIQUE INDEX IF NOT EXISTS diary_entries_user_date_unique ON diary_entries (user_id, entry_date)');
         sqlite.exec('CREATE INDEX IF NOT EXISTS diary_entries_user_date_idx ON diary_entries (user_id, entry_date)');
@@ -1961,6 +1967,18 @@ function backfillLegacyWelcome() {
 
 // A statement that only re-adds what an earlier compatibility repair already created.
 const ALREADY_APPLIED = /duplicate column name|already exists/i;
+// Drizzle's table rebuild: copy the listed columns into __new_<table>, then drop the original.
+const TABLE_REBUILD = /^\s*INSERT INTO `__new_([^`]+)`\s*\(([^)]*)\)\s*SELECT[\s\S]*FROM `([^`]+)`/i;
+
+function columnsDroppedByRebuild(statement) {
+    const rebuild = TABLE_REBUILD.exec(statement);
+    if (!rebuild) return null;
+    const copied = new Set(rebuild[2].split(',').map(column => column.trim().replace(/^["`]|["`]$/g, '')));
+    const dropped = sqlite.prepare(`PRAGMA table_info(${sqlIdentifier(rebuild[3])})`).all()
+        .map(column => column.name)
+        .filter(column => !copied.has(column));
+    return dropped.length ? { table: rebuild[3], dropped } : null;
+}
 
 /**
  * Apply pending Drizzle migrations one at a time, in the same journal format as drizzle-orm's migrator.
@@ -1979,6 +1997,9 @@ function applyMigrations(migrationsFolder = './drizzle') {
         created_at numeric
     )`);
     const last = sqlite.prepare('SELECT created_at FROM "__drizzle_migrations" ORDER BY created_at DESC LIMIT 1').get();
+    // A populated database with no journal predates migrations; replaying history over it would rebuild
+    // newer tables from old column lists. Compatibility repair brings it up to date instead.
+    if (!last && hasApplicationTables()) return { applied: [], failed: null, unjournalled: true };
     const record = sqlite.prepare('INSERT INTO "__drizzle_migrations" ("hash", "created_at") VALUES (?, ?)');
     const applied = [];
     for (const [index, migration] of migrations.entries()) {
@@ -1988,6 +2009,10 @@ function applyMigrations(migrationsFolder = './drizzle') {
             sqlite.transaction(() => {
                 for (const statement of migration.sql) {
                     if (!statement.trim()) continue;
+                    const rebuild = columnsDroppedByRebuild(statement);
+                    if (rebuild) {
+                        throw new Error(`rebuilding ${rebuild.table} would drop ${rebuild.dropped.join(', ')}`);
+                    }
                     try {
                         sqlite.exec(statement);
                     } catch (error) {
@@ -2025,6 +2050,8 @@ const runMigrations = async () => {
     if (migrationResult.failed) {
         // Always reported: later migrations wait for this one, so the schema stays behind until it is fixed.
         logger.error('Database migration stopped; applying compatibility repairs and retrying on next start:', migrationResult.failed);
+    } else if (migrationResult.unjournalled) {
+        if (dbLoggingEnabled) logger.info('Database has no migration journal; relying on compatibility repairs', 'Database');
     } else if (dbLoggingEnabled) {
         logger.info(`Database migrations completed successfully (${migrationResult.applied.length} applied)`, 'Database');
     }

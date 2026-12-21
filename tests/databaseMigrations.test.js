@@ -200,6 +200,45 @@ describe('database migrations', () => {
             .toContain('bytepod_active_sessions_pod_idx');
     });
 
+    test('a populated database without a migration journal is repaired, not replayed', async () => {
+        const seed = new Database(process.env.DATABASE_URL);
+        seed.exec(`CREATE TABLE bytepods (channel_id text PRIMARY KEY NOT NULL, guild_id text NOT NULL,
+            owner_id text NOT NULL, original_owner_id text, created_at integer)`);
+        seed.prepare('INSERT INTO bytepods VALUES (?, ?, ?, ?, ?)').run('c1', 'g1', 'owner', 'original', 1);
+        seed.close();
+
+        database = require('../src/database');
+        await database.runMigrations();
+
+        expect(database.sqlite.prepare('SELECT owner_id, original_owner_id FROM bytepods').get())
+            .toEqual({ owner_id: 'owner', original_owner_id: 'original' });
+        expect(database.sqlite.prepare("PRAGMA index_list('member_levels')").all().map(index => index.name))
+            .toEqual(expect.arrayContaining(['member_levels_guild_xp_idx', 'member_levels_guild_text_xp_idx', 'member_levels_guild_voice_xp_idx']));
+    });
+
+    test('a table rebuild that would drop existing columns stops instead of losing data', async () => {
+        const [first, rebuild] = readMigrationFiles({ migrationsFolder: './drizzle' });
+        const seed = new Database(process.env.DATABASE_URL);
+        for (const statement of first.sql) seed.exec(statement);
+        seed.exec('ALTER TABLE bytepods ADD original_owner_id text');
+        seed.prepare('INSERT INTO bytepods (channel_id, guild_id, owner_id, original_owner_id) VALUES (?, ?, ?, ?)')
+            .run('c1', 'g1', 'owner', 'original');
+        seed.exec('CREATE TABLE __drizzle_migrations (id INTEGER PRIMARY KEY, hash text NOT NULL, created_at numeric)');
+        seed.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)').run(first.hash, first.folderMillis);
+        seed.close();
+
+        database = require('../src/database');
+        const result = database.applyMigrations();
+
+        expect(result.applied).toEqual([]);
+        expect(result.failed.message).toContain(`Migration ${migrationJournal[1].tag} failed`);
+        expect(result.failed.message).toContain('original_owner_id');
+        expect(database.sqlite.prepare('SELECT MAX(created_at) AS applied FROM __drizzle_migrations').get().applied)
+            .toBe(first.folderMillis);
+        expect(database.sqlite.prepare('SELECT original_owner_id FROM bytepods').get().original_owner_id).toBe('original');
+        expect(rebuild.sql.some(statement => statement.includes('__new_bytepods'))).toBe(true);
+    });
+
     test('a migration that genuinely fails stops there and is reported by name', async () => {
         database = require('../src/database');
         await database.runMigrations();
