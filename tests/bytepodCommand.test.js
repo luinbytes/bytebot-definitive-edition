@@ -26,7 +26,7 @@ describe('BytePod command data access', () => {
 
         expect(panelSection).toBeTruthy();
         expect(panelSection[1]).toContain('await interaction.deferReply({ flags: [MessageFlags.Ephemeral] })');
-        expect(panelSection[1]).toContain('const panelMessage = await channel.send({ embeds: panelEmbeds, components: components })');
+        expect(panelSection[1]).toContain('await replaceControlPanel(channel, interaction.user.id)');
         expect(panelSection[1]).toContain('return interaction.editReply');
     });
 });

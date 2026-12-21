@@ -2,6 +2,22 @@ const { ButtonStyle } = require('discord.js');
 const { buttonRow, textModal } = require('../utils/voice/controlBuilders');
 const embeds = require('../utils/embeds');
 
+const FIELD_LIMIT = 1024;
+
+// Mentions joined for an embed field, cut short with a "+N more" count to stay inside Discord's field limit.
+function mentionList(ids) {
+    if (!ids.length) return 'None';
+    let value = '';
+    for (let i = 0; i < ids.length; i++) {
+        const next = (value ? `${value}, ` : '') + `<@${ids[i]}>`;
+        const rest = ids.length - i - 1;
+        const suffix = rest ? `, +${rest} more` : '';
+        if (next.length + suffix.length > FIELD_LIMIT) return `${value} +${ids.length - i} more`;
+        value = next;
+    }
+    return value;
+}
+
 function getControlPanel(channelId, isLocked = false, userLimit = 0, whitelist = [], coOwners = []) {
     const embed = embeds.success(
         'BytePod Controls',
@@ -15,8 +31,8 @@ function getControlPanel(channelId, isLocked = false, userLimit = 0, whitelist =
         .addFields(
             { name: 'Status', value: isLocked ? '🔒 **Locked**' : '🔓 **Open**', inline: true },
             { name: 'Limit', value: userLimit === 0 ? '∞' : `${userLimit}`, inline: true },
-            { name: 'Whitelisted', value: whitelist.length ? whitelist.map(id => `<@${id}>`).join(', ') : 'None', inline: false },
-            { name: 'Co-Owners', value: coOwners.length ? coOwners.map(id => `<@${id}>`).join(', ') : 'None', inline: false }
+            { name: 'Whitelisted', value: mentionList(whitelist), inline: false },
+            { name: 'Co-Owners', value: mentionList(coOwners), inline: false }
         );
 
     const row1 = buttonRow('bytepod_', [

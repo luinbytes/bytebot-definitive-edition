@@ -13,6 +13,11 @@ jest.mock('../src/utils/dbLogger', () => ({
 jest.mock('../src/utils/voice/bytepodPermissions', () => ({
     transferPodPermissions: (...args) => mockTransfer(...args)
 }));
+const mockPostPanel = jest.fn().mockResolvedValue(undefined);
+jest.mock('../src/utils/voice/bytepodPanel', () => ({
+    sendControlPanel: jest.fn(),
+    postPanelForNewOwner: (...args) => mockPostPanel(...args)
+}));
 jest.mock('../src/utils/logger', () => ({
     info: jest.fn(), warn: jest.fn(), debug: jest.fn(), error: jest.fn(), errorContext: jest.fn()
 }));
@@ -55,6 +60,7 @@ test('failure then success on retry', async () => {
     expect(mockPod.current).toMatchObject({ ownerLeftAt: null, ownerId: expect.anything() });
     expect(jest.getTimerCount()).toBe(0);
     expect(logger.warn).not.toHaveBeenCalled();
+    expect(mockPostPanel).toHaveBeenCalledWith(expect.objectContaining({ id: 'c1' }), mockPod.current.ownerId);
 });
 
 test('owner returns before retry: retry cancelled, no transfer', async () => {
