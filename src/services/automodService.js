@@ -12,13 +12,18 @@ const ACTIONS = ['delete', 'timeout', 'warn', 'kick', 'ban', 'jail', 'strip', 's
 const RULE_LIMITS = { keyword: 1000, regex: 10, blacklist: 1000, allowlink: 100, allowword: 100 };
 const WINDOW_KEY_LIMIT = 10000;
 const REGEX_QUEUE_LIMIT = 100;
+const GUILD_REGEX_QUEUE_LIMIT = 10;
 const REGEX_VALIDATION_TIMEOUT_MS = 1000;
+const REGEX_PROBE_TIMEOUT_MS = 100;
+// Long runs that end in a mismatch expose catastrophic backtracking, which an empty string never does.
+const REGEX_PROBES = ['a', '1', ' ', 'ab', 'a1', 'a ', '.', '-'].map(unit => `${unit.repeat(Math.ceil(2000 / unit.length))}`.slice(0, 1999) + '!');
 const spamWindows = new Map();
 const repetitionWindows = new Map();
 let regexWorker;
 let regexRequestId = 0;
 let regexQueue = Promise.resolve();
 let regexPending = 0;
+const guildRegexPending = new Map();
 
 function ensureConfig(guildId) {
     sqlite.prepare('INSERT INTO automod_config (guild_id) VALUES (?) ON CONFLICT DO NOTHING').run(guildId);
@@ -84,6 +89,10 @@ async function addRegex(guildId, name, pattern) {
     try { new RegExp(normalized, 'iu'); } catch (error) { throw new Error(`Invalid regex: ${error.message}`); }
     const probe = await testRegex(normalized, '', REGEX_VALIDATION_TIMEOUT_MS);
     if (probe.timedOut || probe.error) throw new Error('Regex could not be evaluated safely.');
+    for (const text of REGEX_PROBES) {
+        const result = await testRegex(normalized, text, REGEX_PROBE_TIMEOUT_MS);
+        if (result.timedOut || result.error) throw new Error('Regex is too slow on long messages. Simplify nested or repeated groups.');
+    }
     return addRule(guildId, 'regex', normalized, name);
 }
 
@@ -127,22 +136,34 @@ function evaluateRegex(patterns, text, timeoutMs) {
     });
 }
 
-function queueRegex(task) {
+// One shared worker serves every server, so each server gets a slice of the queue and cannot fill it for the rest.
+function queueRegex(task, guildId = null) {
     if (regexPending >= REGEX_QUEUE_LIMIT) return Promise.resolve({ matched: false, error: 'Regex queue is full.' });
+    const guildPending = guildId ? guildRegexPending.get(guildId) || 0 : 0;
+    if (guildId && guildPending >= GUILD_REGEX_QUEUE_LIMIT) {
+        return Promise.resolve({ matched: false, error: 'This server\'s regex queue is full.' });
+    }
     regexPending++;
+    if (guildId) guildRegexPending.set(guildId, guildPending + 1);
     const result = regexQueue.then(task, task).catch(error => ({
         matched: false, error: error?.message || 'Regex evaluation failed.'
     }));
     regexQueue = result.catch(() => {});
-    return result.finally(() => { regexPending--; });
+    return result.finally(() => {
+        regexPending--;
+        if (!guildId) return;
+        const remaining = guildRegexPending.get(guildId) - 1;
+        if (remaining) guildRegexPending.set(guildId, remaining);
+        else guildRegexPending.delete(guildId);
+    });
 }
 
 function testRegex(pattern, text, timeoutMs = 50) {
     return queueRegex(() => evaluateRegex([{ name: 'test', pattern }], text, timeoutMs));
 }
 
-function testRegexRules(patterns, text, timeoutMs = 50) {
-    return queueRegex(() => evaluateRegex(patterns, text, timeoutMs));
+function testRegexRules(patterns, text, timeoutMs = 50, guildId = null) {
+    return queueRegex(() => evaluateRegex(patterns, text, timeoutMs), guildId);
 }
 
 function memberRoleIds(member) {
@@ -294,7 +315,7 @@ async function handleMessage(message, now = Date.now()) {
     if (!matched) {
         const patterns = rules.filter(rule => rule.kind === 'regex').map(rule => ({ name: rule.name, pattern: rule.value }));
         if (patterns.length) {
-            const regex = await testRegexRules(patterns, message.content || '');
+            const regex = await testRegexRules(patterns, message.content || '', 50, message.guild.id);
             if (regex.timedOut || regex.error) {
                 matched = {
                     filter: 'regex:unavailable', action: 'delete',
@@ -457,7 +478,7 @@ async function cleanup() {
 }
 
 module.exports = {
-    FILTERS, ACTIONS, ensureConfig, upsertFilter, addRule, removeRule, addRegex, testRegex,
+    FILTERS, ACTIONS, ensureConfig, upsertFilter, addRule, removeRule, addRegex, testRegex, testRegexRules,
     getActiveStrikes, setStrikeLevel, isExempt, handleMessage, handleMemberUpdate,
     handleNativeActionExecution, reconcileNativeRules, forgetNativeRule, recoverPendingIncidents, cleanup
 };
