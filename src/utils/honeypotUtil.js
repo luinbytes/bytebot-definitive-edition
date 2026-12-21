@@ -10,13 +10,15 @@ const {
 } = require('../database/schema');
 const embeds = require('./embeds');
 const logger = require('./logger');
+const { validateProtectedTarget } = require('./moderationUtil');
 
 const CATEGORY_NAME = 'dangerous';
 const CHANNEL_NAME = 'danger';
 const CHANNEL_TOPIC = 'Do not post here. Posts in this honeypot channel are automatically banned.';
 const MAX_SNIPPET_LENGTH = 120;
 const MAX_AUDIT_REASON_LENGTH = 512;
-const DELETE_MESSAGE_SECONDS = 7 * 24 * 60 * 60;
+// Spam bots post in bursts, so one day of history covers the raid without wiping a real member's week.
+const DELETE_MESSAGE_SECONDS = 24 * 60 * 60;
 const SUCCESS_STATUSES = ['banned', 'banned_left_server'];
 const REQUIRED_BOT_PERMISSIONS = [
     PermissionFlagsBits.ManageChannels,
@@ -85,6 +87,7 @@ async function isExempt(message) {
     if (userExemption) return true;
 
     const roleIds = Array.from(member.roles?.cache?.keys?.() || []);
+    if (!validateProtectedTarget(guild.id, author.id, roleIds).valid) return true;
     if (roleIds.length === 0) return false;
 
     const roleExemption = db.select()
@@ -226,7 +229,10 @@ async function handleHoneypotMessage(message) {
     getConfigByChannel ??= db.select().from(honeypotConfig)
         .where(and(eq(honeypotConfig.channelId, placeholder('channelId')), eq(honeypotConfig.enabled, true)))
         .prepare();
-    const config = getConfigByChannel.get({ channelId: message.channelId });
+    // Threads opened inside the trap channel are part of the trap too.
+    const threadParentId = message.channel?.isThread?.() ? message.channel.parentId : null;
+    const config = getConfigByChannel.get({ channelId: message.channelId })
+        || (threadParentId ? getConfigByChannel.get({ channelId: threadParentId }) : null);
     if (!config) return false;
 
     const snippet = sanitizeSnippet(message.content);

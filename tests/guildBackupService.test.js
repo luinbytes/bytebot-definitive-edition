@@ -32,8 +32,9 @@ describe('guild backups', () => {
         database = require('../src/database');
         await database.runMigrations();
         const { GuildBackupService } = require('../src/services/guildBackupService');
+        let uuid = 0;
         service = new GuildBackupService({
-            sqlite: database.sqlite, now: () => 1000, randomUUID: () => 'backup-1', sleep: async () => {}
+            sqlite: database.sqlite, now: () => 1000, randomUUID: () => `backup-${++uuid}`, sleep: async () => {}
         });
     });
 
@@ -115,7 +116,8 @@ describe('guild backups', () => {
         expect(service.preview({ guild, creatorId: 'admin1', id: 'backup-1', mode: 'merge', sections: ['roles', 'channels'] }))
             .toEqual({
                 backupId: 'backup-1', mode: 'merge', sections: ['roles', 'channels'],
-                create: { roles: 1, channels: 2, emojis: 0, stickers: 0, bytebot: 0 },
+                create: { roles: 0, channels: 0, emojis: 0, stickers: 0, bytebot: 0 },
+                keep: { roles: 1, channels: 2, emojis: 0, stickers: 0, bytebot: 0 },
                 remove: { roles: 0, channels: 0, emojis: 0, stickers: 0, bytebot: 0 }
             });
         const stored = service.view('guild1', 'admin1', 'backup-1').payload;
@@ -168,7 +170,8 @@ describe('guild backups', () => {
         await expect(service.restore({ guild, creatorId: 'admin1', id: 'backup-1', sections: ['roles', 'channels'], confirmed: true }))
             .resolves.toEqual({
                 backupId: 'backup-1', mode: 'merge', created: { roles: 1, channels: 2, emojis: 0, stickers: 0, bytebot: 0 },
-                removed: { roles: 0, channels: 0, emojis: 0, stickers: 0, bytebot: 0 }, failures: []
+                updated: { roles: 0, channels: 0, emojis: 0, stickers: 0, bytebot: 0 },
+                removed: { roles: 0, channels: 0, emojis: 0, stickers: 0, bytebot: 0 }, failures: [], snapshotId: null
             });
         expect(channelCreate).toHaveBeenLastCalledWith(expect.objectContaining({
             name: 'general', parent: 'new-category', permissionOverwrites: [
@@ -196,7 +199,9 @@ describe('guild backups', () => {
         await expect(restore(['roles'])).rejects.toThrow('highest role');
         expect(guild.roles.create).not.toHaveBeenCalled();
         actor.roles.highest.position = 10;
-        await expect(restore(['roles'])).resolves.toMatchObject({ created: { roles: 1 } });
+        // The role still exists in this server, so restore keeps it instead of making a copy.
+        await expect(restore(['roles'])).resolves.toMatchObject({ created: { roles: 0 }, failures: [] });
+        expect(guild.roles.create).not.toHaveBeenCalled();
         guild.members.fetch.mockRejectedValue(new Error('Member unavailable'));
         await expect(restore(['channels'])).rejects.toThrow('member');
         expect(guild.channels.create).not.toHaveBeenCalled();
@@ -243,7 +248,8 @@ describe('guild backups', () => {
         await expect(restore(['roles', 'channels'], 'destructive')).rejects.toThrow('highest role');
         expect(oldRole.delete).not.toHaveBeenCalled();
         expect(channel.delete).not.toHaveBeenCalled();
-        await expect(restore(['channels'])).resolves.toMatchObject({ created: { channels: 1 } });
+        await expect(restore(['channels'])).resolves.toMatchObject({ created: { channels: 0 }, failures: [] });
+        expect(guild.channels.create).not.toHaveBeenCalled();
     });
 
     test('role restore honors denied permissions implied by Administrator even for the owner', async () => {
@@ -625,6 +631,71 @@ describe('guild backups', () => {
         expect(oldRole.delete).toHaveBeenCalled();
         expect(oldEmoji.delete).toHaveBeenCalled();
         expect(oldSticker.delete).toHaveBeenCalled();
+    });
+
+    test('destructive restore into the same server keeps live items, snapshots first and only removes stale ones', async () => {
+        const keptRole = { id: 'role1', name: 'Helpers', managed: false, editable: true, position: 1, color: 0,
+            permissions: { bitfield: 0n }, hoist: false, mentionable: false, edit: jest.fn(async () => {}), delete: jest.fn() };
+        const keptChannel = { id: 'channel1', name: 'general', type: 0, position: 0, parentId: null, topic: null,
+            rateLimitPerUser: 0, nsfw: false, permissionOverwrites: { cache: new Map() }, edit: jest.fn(async () => {}), delete: jest.fn() };
+        const guild = {
+            id: 'guild1', ownerId: 'admin1',
+            members: { fetch: jest.fn().mockResolvedValue({ id: 'admin1' }), me: { permissions: { has: () => true }, roles: { highest: { position: 100 } } } },
+            roles: { everyone: { id: 'guild1' }, cache: new Map([[keptRole.id, keptRole]]), create: jest.fn() },
+            channels: { cache: new Map([[keptChannel.id, keptChannel]]), create: jest.fn() },
+            emojis: { cache: new Map(), create: jest.fn() }, stickers: { cache: new Map(), create: jest.fn() }
+        };
+        service.create({ guild, creatorId: 'admin1', name: 'Base' });
+        keptRole.name = 'Renamed';
+        const staleRole = { id: 'stale-role', name: 'Stale', managed: false, editable: true, position: 2,
+            permissions: { bitfield: 0n }, delete: jest.fn(async () => {}) };
+        const staleChannel = { id: 'stale-channel', name: 'spam', type: 0, position: 1, parentId: null,
+            permissionOverwrites: { cache: new Map() }, delete: jest.fn(async () => {}) };
+        guild.roles.cache.set(staleRole.id, staleRole);
+        guild.channels.cache.set(staleChannel.id, staleChannel);
+
+        expect(service.preview({ guild, creatorId: 'admin1', id: 'backup-1', mode: 'destructive', sections: ['roles', 'channels'] }))
+            .toMatchObject({ create: { roles: 0, channels: 0 }, keep: { roles: 1, channels: 1 }, remove: { roles: 1, channels: 1 } });
+        const result = await service.restore({ guild, creatorId: 'admin1', id: 'backup-1', mode: 'destructive',
+            sections: ['roles', 'channels'], confirmed: true });
+
+        expect(result).toMatchObject({ created: { roles: 0, channels: 0 }, updated: { roles: 1, channels: 1 },
+            removed: { roles: 1, channels: 1 }, failures: [] });
+        expect(keptRole.edit).toHaveBeenCalledWith(expect.objectContaining({ name: 'Helpers' }));
+        expect(keptRole.delete).not.toHaveBeenCalled();
+        expect(keptChannel.delete).not.toHaveBeenCalled();
+        expect(staleRole.delete).toHaveBeenCalled();
+        expect(staleChannel.delete).toHaveBeenCalled();
+        const snapshot = service.view('guild1', 'admin1', result.snapshotId);
+        expect(snapshot.payload.roles.map(role => role.sourceId)).toEqual(expect.arrayContaining(['role1', 'stale-role']));
+    });
+
+    test('destructive restore keeps the old roles when any replacement role fails', async () => {
+        const source = {
+            id: 'guild1', roles: { cache: new Map([['role1', { id: 'role1', name: 'Helpers', managed: false, position: 1,
+                color: 0, permissions: { bitfield: 0n }, hoist: false, mentionable: false }]]) },
+            channels: { cache: new Map() }, emojis: { cache: new Map() }, stickers: { cache: new Map() }
+        };
+        service.create({ guild: source, creatorId: 'admin1', name: 'Base' });
+        const oldRole = { id: 'old-role', name: 'Old', managed: false, editable: true, position: 1,
+            permissions: { bitfield: 0n }, delete: jest.fn(async () => {}) };
+        const guild = {
+            id: 'guild1', ownerId: 'admin1',
+            members: { fetch: jest.fn().mockResolvedValue({ id: 'admin1' }), me: { permissions: { has: () => true }, roles: { highest: { position: 100 } } } },
+            roles: { everyone: { id: 'guild1' }, cache: new Map([[oldRole.id, oldRole]]),
+                create: jest.fn(async () => { throw new Error('Role limit reached'); }) },
+            channels: { cache: new Map(), create: jest.fn() }, emojis: { cache: new Map() }, stickers: { cache: new Map() }
+        };
+
+        const result = await service.restore({ guild, creatorId: 'admin1', id: 'backup-1', mode: 'destructive',
+            sections: ['roles'], confirmed: true });
+
+        expect(result.removed.roles).toBe(0);
+        expect(oldRole.delete).not.toHaveBeenCalled();
+        expect(result.failures).toEqual(expect.arrayContaining([
+            expect.objectContaining({ section: 'roles', error: 'Role limit reached' }),
+            expect.objectContaining({ section: 'roles', name: 'removal' })
+        ]));
     });
 
     test('rejects an unmanageable destructive target before deleting anything', async () => {

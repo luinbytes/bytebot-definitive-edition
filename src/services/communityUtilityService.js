@@ -437,12 +437,12 @@ class CommunityUtilityService {
                 .get(interaction.guildId, interaction.user.id, `Confession #${confession.number}: %`);
             if (duplicate) throw new Error('You have already reported this confession.');
             this.sqlite.prepare(`INSERT INTO moderation_logs (guild_id, target_id, executor_id, action, reason, timestamp)
-                VALUES (?, ?, ?, 'CONFESSION_REPORT', ?, ?)`).run(interaction.guildId, confession.author_id, interaction.user.id, `Confession #${confession.number}: ${reason}`, this.now());
+                VALUES (?, ?, ?, 'CONFESSION_REPORT', ?, ?)`).run(interaction.guildId, `confession:${confession.id}`, interaction.user.id, `Confession #${confession.number}: ${reason}`, this.now());
         }).immediate();
         const logId = this.sqlite.prepare('SELECT log_channel_id FROM moderation_config WHERE guild_id = ?').get(interaction.guildId)?.log_channel_id;
         if (logId) interaction.guild.channels.fetch(logId).then(channel => channel?.send({
             embeds: [new EmbedBuilder().setColor(0xef4444).setTitle(`Confession #${confession.number} reported`)
-                .setDescription(reason).addFields({ name: 'Reporter', value: `<@${interaction.user.id}>` }, { name: 'Attributed author', value: `<@${confession.author_id}>` })],
+                .setDescription(reason).addFields({ name: 'Reporter', value: `<@${interaction.user.id}>` }, { name: 'Author', value: `Hidden. Moderators can look it up with \`/server confessions report number:${confession.number}\`, which is logged.` })],
             allowedMentions: SAFE_MENTIONS
         })).catch(() => null);
         return interaction.reply({ content: 'The confession was reported to the server moderators.', flags: [MessageFlags.Ephemeral] });

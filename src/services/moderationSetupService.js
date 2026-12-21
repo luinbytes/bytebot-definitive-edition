@@ -36,7 +36,20 @@ async function setupModeration(guild) {
         const rmute = await guild.roles.create({ name: 'rmute', reason: 'ByteBot moderation setup' });
         const jailed = await guild.roles.create({ name: 'jailed', reason: 'ByteBot moderation setup' });
         resources.roles.push(imute, rmute, jailed);
-        const logs = await guild.channels.create({ name: 'logs', type: ChannelType.GuildText, parent: category.id, reason: 'ByteBot moderation setup' });
+        // The mod log names targets, moderators and reasons, so only staff roles and ByteBot can read it.
+        const staffRoles = [...guild.roles.cache.values()].filter(role => role.id !== guild.roles.everyone.id && !role.managed
+            && role.permissions?.has?.(PermissionFlagsBits.ModerateMembers));
+        const logs = await guild.channels.create({
+            name: 'logs',
+            type: ChannelType.GuildText,
+            parent: category.id,
+            reason: 'ByteBot moderation setup',
+            permissionOverwrites: [
+                { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
+                ...staffRoles.map(role => ({ id: role.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory] })),
+                { id: guild.members.me.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks] }
+            ]
+        });
         const jail = await guild.channels.create({
             name: 'jail',
             type: ChannelType.GuildText,

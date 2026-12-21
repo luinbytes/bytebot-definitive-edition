@@ -1154,7 +1154,7 @@ class EconomyService {
             || role.permissions?.has(PermissionFlagsBits.Administrator)) {
             throw new Error('That role cannot be managed safely by ByteBot.');
         }
-        const invalid = await new RoleAutomationService(this.client).validateRole(guild, role, actor);
+        const invalid = await new RoleAutomationService(this.client).validateSelfAssignRole(guild, role, actor);
         if (invalid) throw new Error(invalid);
     }
 

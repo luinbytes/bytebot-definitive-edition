@@ -1,0 +1,25 @@
+const { PermissionFlagsBits } = require('discord.js');
+
+// Members who can already manage messages in a channel may post clean bot messages there.
+// Everyone else needs Send Messages and Embed Links in that channel, and the message goes out
+// as a public interaction follow up so Discord shows who ran the command.
+async function sendRichMessage(interaction, payload) {
+    const channel = interaction.channel;
+    if (!channel?.send) return interaction.editReply('Rich messages cannot be sent here.');
+    if (!interaction.guild) {
+        await channel.send(payload);
+        return interaction.editReply('Rich message sent.');
+    }
+    const access = interaction.member && channel.permissionsFor?.(interaction.member);
+    if (!access?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks])) {
+        return interaction.editReply('You need **Send Messages** and **Embed Links** in this channel to post rich messages here.');
+    }
+    if (access.has(PermissionFlagsBits.ManageMessages)) {
+        await channel.send(payload);
+    } else {
+        await interaction.followUp(payload);
+    }
+    return interaction.editReply('Rich message sent.');
+}
+
+module.exports = { sendRichMessage };

@@ -53,6 +53,8 @@ const CHANNEL_PERMISSIONS = {
     'topic-remove': PermissionFlagsBits.ManageChannels,
     nsfw: PermissionFlagsBits.ManageChannels
 };
+// These act on many channels or only on stored settings, so the per channel check happens elsewhere.
+const SERVER_WIDE_CHANNEL_ACTIONS = new Set(['lockdown-all', 'unlockdown-all', 'lockdown-role', 'lockdown-ignored']);
 const NICKNAME_ACTIONS = new Set(['nickname', 'nickname-remove', 'nickname-force', 'nickname-unforce']);
 const PURGE_FILTERS = [
     'all', 'activity', 'after', 'before', 'between', 'bots', 'contains', 'embeds',
@@ -401,6 +403,15 @@ async function handleChannelModeration(interaction, subcommand) {
     try {
         if (!interaction.guild.members.me.permissions.has(CHANNEL_PERMISSIONS[subcommand])) {
             throw new Error('My Discord permissions do not allow this channel action.');
+        }
+        if (!SERVER_WIDE_CHANNEL_ACTIONS.has(subcommand)) {
+            const needed = [PermissionFlagsBits.ViewChannel, CHANNEL_PERMISSIONS[subcommand]];
+            if (!channel?.permissionsFor?.(interaction.member)?.has(needed)) {
+                throw new Error(`You need View Channel and ${subcommand.includes('purge') || subcommand === 'clear' || subcommand === 'cleanup' ? 'Manage Messages' : 'Manage Channels'} in ${channel} for this action.`);
+            }
+            if (!channel.permissionsFor(interaction.guild.members.me)?.has(needed)) {
+                throw new Error(`My permissions in ${channel} do not allow this channel action.`);
+            }
         }
         if (subcommand === 'purge' || subcommand === 'cleanup' || subcommand === 'selfpurge') {
             const count = await purgeMessages({

@@ -55,6 +55,11 @@ module.exports = {
         const action = interaction.options.getSubcommand();
         const guildId = interaction.guild.id;
         if (action === 'add') {
+            const mentionPolicy = interaction.options.getString('mentions') || 'none';
+            if (['everyone', 'roles'].includes(mentionPolicy) && interaction.user.id !== interaction.guild.ownerId
+                && !interaction.member?.permissions?.has(PermissionFlagsBits.MentionEveryone)) {
+                return interaction.editReply({ content: 'You need **Mention @everyone, @here, and All Roles** to make a responder that pings everyone or roles.', flags: [MessageFlags.Ephemeral] });
+            }
             if (await getResponder(guildId, interaction.options.getString('trigger'))) return interaction.editReply({ content: 'That trigger already has an auto-responder.', flags: [MessageFlags.Ephemeral] });
             let created;
             try {
@@ -62,7 +67,7 @@ module.exports = {
                     guildId, trigger: interaction.options.getString('trigger'), response: interaction.options.getString('response'),
                     creatorId: interaction.user.id, matchType: interaction.options.getBoolean('strict') ? 'exact' : 'contains',
                     reply: interaction.options.getBoolean('reply') || false, deleteTrigger: interaction.options.getBoolean('delete') || false,
-                    selfDestructSeconds: interaction.options.getInteger('self_destruct'), mentionPolicy: interaction.options.getString('mentions') || 'none',
+                    selfDestructSeconds: interaction.options.getInteger('self_destruct'), mentionPolicy,
                     enabled: true, cooldown: 60, useCount: 0, createdAt: new Date()
                 });
             } catch (error) {

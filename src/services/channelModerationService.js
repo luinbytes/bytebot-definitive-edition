@@ -182,10 +182,13 @@ async function unlockdownChannel({ guild, channel, executor, reason }) {
 }
 
 async function lockdownAll({ guild, executor, reason, unlock = false }) {
-    const channels = unlock
+    const candidates = unlock
         ? sqlite.prepare('SELECT channel_id FROM lockdown_states WHERE guild_id = ?').all(guild.id)
             .map(row => guild.channels.cache.get(row.channel_id)).filter(Boolean)
         : values(guild.channels.cache).filter(channel => channel.isTextBased?.() && !channel.isThread?.());
+    // Skip channels the moderator could not manage by hand.
+    const channels = candidates.filter(channel => typeof channel.permissionsFor !== 'function'
+        || Boolean(channel.permissionsFor(executor)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ManageChannels])));
     if (channels.length > MAX_LOCKDOWN_CHANNELS) throw new Error(`Server lockdown is capped at ${MAX_LOCKDOWN_CHANNELS} channels.`);
     let changed = 0;
     const failures = [];

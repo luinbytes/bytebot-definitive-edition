@@ -192,6 +192,9 @@ describe('core moderation workflow', () => {
         await mod.execute(ban, {});
 
         expect(target.ban).toHaveBeenCalledWith({ reason: 'raid account' });
+        // The ban DM goes out while the target still shares this server with ByteBot.
+        expect(target.user.send).toHaveBeenCalled();
+        expect(target.user.send.mock.invocationCallOrder[0]).toBeLessThan(target.ban.mock.invocationCallOrder[0]);
         const view = interaction({
             guild,
             member: actor,
@@ -797,6 +800,10 @@ describe('core moderation workflow', () => {
         expect(owned.channels).toHaveLength(3);
         expect(owned.roles).toHaveLength(3);
         expect(guild.channels.create).toHaveBeenCalledWith(expect.objectContaining({ reason: 'ByteBot moderation setup' }));
+        const logsChannel = guild.channels.create.mock.calls.find(([options]) => options.name === 'logs')[0];
+        expect(logsChannel.permissionOverwrites).toEqual(expect.arrayContaining([
+            { id: 'everyone', deny: [PermissionFlagsBits.ViewChannel] }
+        ]));
 
         const failedResource = roles.get(owned.roles[0]);
         failedResource.delete.mockRejectedValueOnce(new Error('Discord unavailable'));

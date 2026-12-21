@@ -111,11 +111,15 @@ async function executeBackup(interaction) {
         const confirmation = interaction.options.getString('confirmation');
         if (!confirmation) {
             const plan = service.issuePreview(values);
-            return respond(interaction, `Restore preview for \`${id}\` (**${plan.mode}**)\nCreate: ${counts(plan.create)}\nRemove: ${counts(plan.remove)}\nRun the exact command again with \`confirmation:${plan.confirmationCode}\` within 10 minutes to apply it.`);
+            const destructiveNote = plan.mode === 'destructive'
+                ? '\nDestructive mode: anything removed loses its messages and member assignments for good. Items that still exist are kept and edited to match. A snapshot of the server is saved first so you can restore it.'
+                : '';
+            return respond(interaction, `Restore preview for \`${id}\` (**${plan.mode}**)\nCreate: ${counts(plan.create)}\nKeep: ${counts(plan.keep)}\nRemove: ${counts(plan.remove)}${destructiveNote}\nRun the exact command again with \`confirmation:${plan.confirmationCode}\` within 10 minutes to apply it.`);
         }
         service.consumePreview(values, confirmation);
         const result = await service.restore({ ...values, confirmed: true });
-        return respond(interaction, `Restore finished.\nCreated: ${counts(result.created)}\nRemoved: ${counts(result.removed)}\nFailures: ${result.failures.length
+        const snapshot = result.snapshotId ? `\nSnapshot taken first: \`${result.snapshotId}\`` : '';
+        return respond(interaction, `Restore finished.${snapshot}\nCreated: ${counts(result.created)}\nUpdated: ${counts(result.updated)}\nRemoved: ${counts(result.removed)}\nFailures: ${result.failures.length
             ? result.failures.map(failure => `${failure.section}/${failure.name}: ${failure.error}`).join('\n').slice(0, 1200)
             : 'none'}`);
     } catch (error) {

@@ -200,6 +200,26 @@ describe('Greed-compatible AntiNuke', () => {
         expect(attacker.roles.remove).toHaveBeenCalledTimes(1);
     });
 
+    test('bans a moderator runs through ByteBot count against that moderator, not the bot', async () => {
+        const { guild, attacker } = makeGuild();
+        enable('ban', { threshold: 2 });
+        const { recordDelegatedAction, clearDelegations } = require('../src/services/antinukeDelegation');
+        clearDelegations();
+        const botBan = (id, targetId) => ({ id, action: AuditLogEvent.MemberBanAdd, executorId: guild.members.me.id,
+            targetId, createdTimestamp: Date.now(), changes: [] });
+
+        await event.execute(botBan('automod-ban', 'victim0'), guild);
+        expect(attacker.roles.remove).not.toHaveBeenCalled();
+
+        recordDelegatedAction({ guildId: guild.id, action: 'BAN', targetId: 'victim1', executorId: attacker.id });
+        recordDelegatedAction({ guildId: guild.id, action: 'HARDBAN', targetId: 'victim2', executorId: attacker.id });
+        await event.execute(botBan('mod-ban-1', 'victim1'), guild);
+        expect(attacker.roles.remove).not.toHaveBeenCalled();
+        await event.execute(botBan('mod-ban-2', 'victim2'), guild);
+        expect(attacker.roles.remove).toHaveBeenCalledTimes(1);
+        expect(database.sqlite.prepare('SELECT actor_id FROM antinuke_incidents').get().actor_id).toBe(attacker.id);
+    });
+
     test('falls back to dangerous-role stripping once and persists total containment failure', async () => {
         const first = makeGuild();
         enable(undefined, { threshold: 1, punishment: 'jail' });
