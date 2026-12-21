@@ -34,6 +34,13 @@ describe('rich message sending', () => {
         expect(interaction.editReply.mock.invocationCallOrder[0]).toBeLessThan(interaction.followUp.mock.invocationCallOrder[0]);
     });
 
+    test('in a thread the thread send permission is what counts', async () => {
+        const { channel, interaction } = setup([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessagesInThreads, PermissionFlagsBits.EmbedLinks]);
+        channel.isThread = () => true;
+        await sendRichMessage(interaction, payload);
+        expect(interaction.followUp).toHaveBeenCalledWith(payload);
+    });
+
     test('a member who can manage messages may post a clean bot message', async () => {
         const { channel, interaction } = setup([...basic, PermissionFlagsBits.ManageMessages]);
         await sendRichMessage(interaction, payload);

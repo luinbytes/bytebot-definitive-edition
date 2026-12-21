@@ -694,6 +694,27 @@ describe('guild backups', () => {
         expect(emoji.edit).toHaveBeenCalledWith(expect.objectContaining({ name: 'wave', roles: ['vip-new'] }));
     });
 
+    test('destructive restore puts saved metadata back on a kept sticker', async () => {
+        const sticker = { id: 'sticker1', name: 'hello', description: 'Hello', tags: 'wave', url: 'https://cdn.example/hello.png',
+            edit: jest.fn(async () => {}), delete: jest.fn() };
+        const guild = {
+            id: 'guild1', ownerId: 'admin1',
+            members: { fetch: jest.fn().mockResolvedValue({ id: 'admin1' }), me: { permissions: { has: () => true }, roles: { highest: { position: 100 } } } },
+            roles: { everyone: { id: 'guild1' }, cache: new Map(), create: jest.fn() },
+            channels: { cache: new Map(), create: jest.fn() },
+            emojis: { cache: new Map(), create: jest.fn() }, stickers: { cache: new Map([[sticker.id, sticker]]), create: jest.fn() }
+        };
+        service.create({ guild, creatorId: 'admin1', name: 'Base' });
+        sticker.name = 'renamed';
+
+        const result = await service.restore({ guild, creatorId: 'admin1', id: 'backup-1', mode: 'destructive',
+            sections: ['stickers'], confirmed: true });
+
+        expect(result).toMatchObject({ updated: { stickers: 1 }, failures: [] });
+        expect(sticker.delete).not.toHaveBeenCalled();
+        expect(sticker.edit).toHaveBeenCalledWith(expect.objectContaining({ name: 'hello', description: 'Hello', tags: 'wave' }));
+    });
+
     test('destructive restore keeps the old roles when any replacement role fails', async () => {
         const source = {
             id: 'guild1', roles: { cache: new Map([['role1', { id: 'role1', name: 'Helpers', managed: false, position: 1,

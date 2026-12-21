@@ -650,13 +650,27 @@ class GuildBackupService {
         }
 
         if (plan.sections.includes('stickers')) {
+            const kept = [];
             const missing = backup.payload.stickers.filter(sticker => {
                 const live = liveMatch(guild, backup, 'stickers', sticker);
-                if (live) reused.stickers.add(live.id);
+                if (live) {
+                    reused.stickers.add(live.id);
+                    kept.push([sticker, live]);
+                }
                 return !live;
             });
             // Expression slots are capped, so stale ones are cleared first. They are in the snapshot.
-            if (mode === 'destructive') await removeStale('stickers');
+            if (mode === 'destructive') {
+                await removeStale('stickers');
+                for (const [sticker, live] of kept) {
+                    try {
+                        await live.edit({ name: sticker.name, description: sticker.description, tags: sticker.tags, reason });
+                        updated.stickers++;
+                    } catch (error) {
+                        failures.push({ section: 'stickers', name: sticker.name, error: error.message });
+                    }
+                }
+            }
             for (const sticker of missing) {
                 try {
                     await guild.stickers.create({

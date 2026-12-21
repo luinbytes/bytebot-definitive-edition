@@ -11,8 +11,9 @@ async function sendRichMessage(interaction, payload) {
         return interaction.editReply('Rich message sent.');
     }
     const access = interaction.member && channel.permissionsFor?.(interaction.member);
-    if (!access?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks])) {
-        return interaction.editReply('You need **Send Messages** and **Embed Links** in this channel to post rich messages here.');
+    const send = channel.isThread?.() ? PermissionFlagsBits.SendMessagesInThreads : PermissionFlagsBits.SendMessages;
+    if (!access?.has([PermissionFlagsBits.ViewChannel, send, PermissionFlagsBits.EmbedLinks])) {
+        return interaction.editReply(`You need **${channel.isThread?.() ? 'Send Messages in Threads' : 'Send Messages'}** and **Embed Links** in this channel to post rich messages here.`);
     }
     if (access.has(PermissionFlagsBits.ManageMessages)) {
         await channel.send(payload);
