@@ -701,6 +701,36 @@ describe('guild backups', () => {
         expect(result).toMatchObject({ created: { roles: 1 }, removed: { roles: 1 } });
     });
 
+    test('capacity cleanup never deletes a surviving channel that waited on its category', async () => {
+        const category = { id: 'cat', name: 'Cat', type: 4, position: 0, parentId: null,
+            permissionOverwrites: { cache: new Map() } };
+        const child = { id: 'child', name: 'child', type: 0, position: 0, parentId: 'cat', topic: null, rateLimitPerUser: 0,
+            nsfw: false, permissionOverwrites: { cache: new Map() }, edit: jest.fn(async () => {}), delete: jest.fn(async () => {}) };
+        const create = jest.fn()
+            .mockRejectedValueOnce(Object.assign(new Error('Maximum number of guild channels reached (500)'), { code: 30013 }))
+            .mockResolvedValue({ id: 'cat-new' });
+        const guild = {
+            id: 'guild1', ownerId: 'admin1',
+            members: { fetch: jest.fn().mockResolvedValue({ id: 'admin1' }), me: { permissions: { has: () => true }, roles: { highest: { position: 100 } } } },
+            roles: { everyone: { id: 'guild1' }, cache: new Map(), create: jest.fn() },
+            channels: { cache: new Map([[category.id, category], [child.id, child]]), create },
+            emojis: { cache: new Map(), create: jest.fn() }, stickers: { cache: new Map(), create: jest.fn() }
+        };
+        service.create({ guild, creatorId: 'admin1', name: 'Base' });
+        guild.channels.cache.delete('cat');
+        const stale = { id: 'stale', name: 'spam', type: 0, position: 1, parentId: null,
+            permissionOverwrites: { cache: new Map() }, delete: jest.fn(async () => { guild.channels.cache.delete('stale'); }) };
+        guild.channels.cache.set(stale.id, stale);
+
+        const result = await service.restore({ guild, creatorId: 'admin1', id: 'backup-1', mode: 'destructive',
+            sections: ['channels'], confirmed: true });
+
+        expect(result.failures).toEqual([]);
+        expect(stale.delete).toHaveBeenCalled();
+        expect(child.delete).not.toHaveBeenCalled();
+        expect(child.edit).toHaveBeenCalledWith(expect.objectContaining({ parent: 'cat-new' }));
+    });
+
     test('destructive restore converts a kept channel back to its saved type', async () => {
         const channel = { id: 'news', name: 'news', type: 0, position: 0, parentId: null, topic: null,
             rateLimitPerUser: 0, nsfw: false, permissionOverwrites: { cache: new Map() }, edit: jest.fn(async () => {}) };

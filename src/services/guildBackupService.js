@@ -584,6 +584,12 @@ class GuildBackupService {
         }
 
         if (plan.sections.includes('channels')) {
+            // Every surviving saved channel is protected up front, so a capacity cleanup below can never
+            // delete one (and its message history) just because it was still waiting on its category.
+            for (const channel of backup.payload.channels) {
+                const live = liveMatch(guild, backup, 'channels', channel);
+                if (live) reused.channels.add(live.id);
+            }
             const waiting = [];
             const restoreOne = async (channel, retrying = false) => {
                 const live = liveMatch(guild, backup, 'channels', channel);
