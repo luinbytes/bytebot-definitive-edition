@@ -274,7 +274,8 @@ async function deleteEmptyPod(guild, podId, channel, leavingUserDuration, client
 
         // Read stats before the sessions are finalized; the restart fallback rebuilds them from those rows.
         const sessions = await selectPodSessions(podId, 'finalCleanup');
-        const stats = podStatsTracker.get(podId) || fallbackPodStats(sessions, leavingUserDuration);
+        const tracked = podStatsTracker.get(podId);
+        const stats = tracked ? withOpenSessions(tracked, sessions) : fallbackPodStats(sessions, leavingUserDuration);
         const podName = channel.name;
 
         try {
@@ -304,6 +305,19 @@ async function deleteEmptyPod(guild, podId, channel, leavingUserDuration, client
             logger.error('Failed to generate BytePod summary:', error);
         }
     });
+}
+
+// The tracker only holds durations of leaves already processed; sessions still open here (a leave this
+// cleanup overtook) are added so the summary keeps them.
+function withOpenSessions(stats, sessions) {
+    const durations = new Map(stats.userDurations || []);
+    const visitors = new Set(stats.visitors);
+    for (const session of sessions) {
+        const seconds = Math.floor((Date.now() - session.startTime) / 1000);
+        durations.set(session.userId, (durations.get(session.userId) || 0) + seconds);
+        visitors.add(session.userId);
+    }
+    return { ...stats, visitors, userDurations: durations };
 }
 
 // Bot restart fallback: past durations are gone, so use the sessions still open plus the final leaver.

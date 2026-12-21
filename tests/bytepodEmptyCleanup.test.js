@@ -108,3 +108,18 @@ test('after a restart the summary still counts the final leaver and members stil
     ]));
     expect(history).toMatchObject({ unique_visitors: 2, total_voice_minutes: 3 });
 });
+
+test('a bot cleanup that runs before the last human leave is processed still counts that human', async () => {
+    database.sqlite.exec("DELETE FROM bytepod_active_sessions WHERE user_id = 'b'");
+    channel.members.set('a', human('a'));
+    await voiceStateUpdate.execute({ channelId: null }, {
+        member: { ...human('a'), guild }, guild, channelId: 'pod', channel, client
+    });
+    channel.members.clear();
+
+    await leave(bot('music'));
+
+    const history = database.sqlite.prepare('SELECT unique_visitors, visitor_data FROM bytepod_session_history').get();
+    expect(JSON.parse(history.visitor_data)).toEqual([{ userId: 'a', durationSeconds: 60 }]);
+    expect(history.unique_visitors).toBe(1);
+});
