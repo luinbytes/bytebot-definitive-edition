@@ -14,6 +14,7 @@ const {
 const { dbLog } = require('../utils/dbLogger');
 const { createSummaryEmbed } = require('../utils/bytepodSummaryUtil');
 const { getRandomPodName } = require('../utils/podNameGenerator');
+const { sendControlPanel } = require('../utils/voice/bytepodPanel');
 const { MAX_PRESETS, listPresets } = require('../utils/bytepodPresets');
 
 // --- OWNERSHIP TRANSFER SYSTEM ---
@@ -512,11 +513,17 @@ module.exports = {
                     }
                 }
 
-                // Send Welcome Message
-                await newChannel.send({
-                    embeds: [embeds.brand('Welcome to Your BytePod!', `Your personal voice channel has been created! 🎉\n\n**To manage your pod:** Run \`/pod panel\` to access controls (lock/unlock, whitelist, co-owners, etc.)`)],
-                    content: `Welcome, ${member}!${presets.length > MAX_PRESETS ? ` Your saved preset exceeds the ${MAX_PRESETS}-user limit, so only the first ${MAX_PRESETS} entries were applied. Use /pod preset list and /pod preset remove to update it.` : ''}`
+                // Welcome the owner with the control panel itself, so they don't need /pod panel.
+                const panelMessage = await sendControlPanel(newChannel, member.id, {
+                    content: `Welcome to your BytePod, ${member}! 🎉${presets.length > MAX_PRESETS ? ` Your saved preset exceeds the ${MAX_PRESETS}-user limit, so only the first ${MAX_PRESETS} entries were applied. Use /pod preset list and /pod preset remove to update it.` : ''}`
                 });
+                // Record it so /pod panel replaces this panel instead of leaving a stale one.
+                await dbLog.update('bytepods',
+                    () => db.update(bytepods)
+                        .set({ panelMessageId: panelMessage.id })
+                        .where(eq(bytepods.channelId, newChannel.id)),
+                    { podId: newChannel.id, operation: 'storePanelMessage' }
+                );
 
             } catch (error) {
                 // 40032: target user not connected to voice — they disconnected between

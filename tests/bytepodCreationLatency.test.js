@@ -15,7 +15,9 @@ jest.mock('../src/utils/logger', () => ({
     error: jest.fn(), errorContext: jest.fn()
 }));
 jest.mock('../src/utils/embeds', () => ({ brand: jest.fn(() => ({})) }));
-jest.mock('../src/components/bytepodControls', () => ({ getControlPanel: jest.fn() }));
+jest.mock('../src/components/bytepodControls', () => ({
+    getControlPanel: jest.fn(() => ({ embeds: ['panel-embed'], components: ['panel-row'] }))
+}));
 
 const voiceStateUpdate = require('../src/events/voiceStateUpdate');
 
@@ -33,9 +35,11 @@ test.each([1, 1200])('moves the creator promptly and bounds %i saved preset entr
     const setChannel = jest.fn().mockResolvedValue(undefined);
     const createdChannel = {
         id: 'pod-1',
-        send: jest.fn().mockResolvedValue(undefined),
+        guild: { id: 'guild-1' },
+        userLimit: 0,
+        send: jest.fn().mockResolvedValue({ id: 'panel-msg-1' }),
         delete: jest.fn().mockResolvedValue(undefined),
-        permissionOverwrites: { edit: jest.fn().mockResolvedValue(undefined) }
+        permissionOverwrites: { edit: jest.fn().mockResolvedValue(undefined), cache: new Map() }
     };
     const create = jest.fn().mockResolvedValue(createdChannel);
     const member = {
@@ -66,6 +70,7 @@ test.each([1, 1200])('moves the creator promptly and bounds %i saved preset entr
         bytepodAutoWhitelist: Array.from({ length: presetCount }, (_, index) => ({ targetUserId: `friend-${index + 1}` }))
     })[table]);
     mockDbLog.insert.mockResolvedValue(undefined);
+    mockDbLog.update.mockResolvedValue(undefined);
 
     const execution = voiceStateUpdate.execute(
         { channelId: null },
@@ -84,5 +89,14 @@ test.each([1, 1200])('moves the creator promptly and bounds %i saved preset entr
     expect(createdChannel.permissionOverwrites.edit).toHaveBeenCalledWith(
         { id: 'friend-1' },
         { Connect: true }
+    );
+    // The welcome message is the control panel itself, and its id is stored for /pod panel cleanup.
+    expect(createdChannel.send).toHaveBeenCalledTimes(1);
+    expect(createdChannel.send.mock.calls[0][0]).toMatchObject({
+        embeds: ['panel-embed'],
+        components: ['panel-row']
+    });
+    expect(mockDbLog.update).toHaveBeenCalledWith(
+        'bytepods', expect.any(Function), expect.objectContaining({ podId: 'pod-1', operation: 'storePanelMessage' })
     );
 });

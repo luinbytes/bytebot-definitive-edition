@@ -11,6 +11,7 @@ const { countPresets, listPresets, addPreset } = require('../../utils/bytepodPre
 const { sendPaginatedMessage } = require('../../utils/paginationUtil');
 const { formatDurationSeconds } = require('../../utils/timeParser');
 const { getPodState, OWNER_PERMISSIONS, transferPodPermissions } = require('../../utils/voice/bytepodPermissions');
+const { sendControlPanel } = require('../../utils/voice/bytepodPanel');
 const { withPodLock, scheduleOwnerReconcile } = require('../../utils/voice/bytepodOwnershipState');
 const { departureFor, armOwnerDeparture } = require('../../events/voiceStateUpdate');
 
@@ -201,13 +202,7 @@ module.exports = {
                 }
             }
 
-            // Get current state
-            const { isLocked, limit, whitelist, coOwners } = getPodState(channel);
-            const displayWhitelist = whitelist.filter(id => id !== interaction.user.id);
-            const displayCoOwners = coOwners.filter(id => id !== interaction.user.id);
-
-            const { embeds: panelEmbeds, components } = getControlPanel(channel.id, isLocked, limit, displayWhitelist, displayCoOwners);
-            const panelMessage = await channel.send({ embeds: panelEmbeds, components: components });
+            const panelMessage = await sendControlPanel(channel, interaction.user.id);
 
             // Store the new panel message ID for future cleanup
             await db.update(bytepods)
