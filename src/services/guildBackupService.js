@@ -536,10 +536,13 @@ class GuildBackupService {
                         roleIds.set(role.sourceId, live.id);
                         reused.roles.add(live.id);
                         if (mode === 'destructive' && live.editable !== false) {
-                            await live.edit({
+                            const edit = {
                                 name: role.name, color: role.color, permissions: role.permissions,
                                 hoist: role.hoist, mentionable: role.mentionable, position: role.position, reason
-                            });
+                            };
+                            // Clearing an icon is only valid where the server can have role icons at all.
+                            if (role.icon || guild.features?.includes?.('ROLE_ICONS')) edit.icon = role.icon || null;
+                            await live.edit(edit);
                             updated.roles++;
                             await this.sleep(250);
                         }

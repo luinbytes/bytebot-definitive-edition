@@ -635,7 +635,8 @@ describe('guild backups', () => {
 
     test('destructive restore into the same server keeps live items, snapshots first and only removes stale ones', async () => {
         const keptRole = { id: 'role1', name: 'Helpers', managed: false, editable: true, position: 1, color: 0,
-            permissions: { bitfield: 0n }, hoist: false, mentionable: false, edit: jest.fn(async () => {}), delete: jest.fn() };
+            permissions: { bitfield: 0n }, hoist: false, mentionable: false, iconURL: () => 'https://cdn.example/icon.png',
+            edit: jest.fn(async () => {}), delete: jest.fn() };
         const keptChannel = { id: 'channel1', name: 'general', type: 0, position: 0, parentId: null, topic: null,
             rateLimitPerUser: 0, nsfw: false, permissionOverwrites: { cache: new Map() }, edit: jest.fn(async () => {}), delete: jest.fn() };
         const guild = {
@@ -647,6 +648,7 @@ describe('guild backups', () => {
         };
         service.create({ guild, creatorId: 'admin1', name: 'Base' });
         keptRole.name = 'Renamed';
+        keptRole.iconURL = () => null;
         const staleRole = { id: 'stale-role', name: 'Stale', managed: false, editable: true, position: 2,
             permissions: { bitfield: 0n }, delete: jest.fn(async () => {}) };
         const staleChannel = { id: 'stale-channel', name: 'spam', type: 0, position: 1, parentId: null,
@@ -661,7 +663,7 @@ describe('guild backups', () => {
 
         expect(result).toMatchObject({ created: { roles: 0, channels: 0 }, updated: { roles: 1, channels: 1 },
             removed: { roles: 1, channels: 1 }, failures: [] });
-        expect(keptRole.edit).toHaveBeenCalledWith(expect.objectContaining({ name: 'Helpers', position: 1 }));
+        expect(keptRole.edit).toHaveBeenCalledWith(expect.objectContaining({ name: 'Helpers', position: 1, icon: 'https://cdn.example/icon.png' }));
         expect(keptChannel.edit).toHaveBeenCalledWith(expect.objectContaining({ name: 'general', position: 0 }));
         expect(keptRole.delete).not.toHaveBeenCalled();
         expect(keptChannel.delete).not.toHaveBeenCalled();
