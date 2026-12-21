@@ -14,6 +14,9 @@ const logger = require('../utils/logger');
 const MAX_LEVEL = 999;
 const ANALYTICS_PRUNE_BATCH_SIZE = 1000;
 
+// Level 1000 worth of XP; admin adjustments stay below it so totals never run away.
+const MAX_MANAGED_XP = 100_000_000;
+
 function levelForXp(xp) {
     return Math.min(MAX_LEVEL, Math.floor(Math.sqrt(Math.max(0, xp) / 100)));
 }
@@ -1678,6 +1681,7 @@ class LevelAnalyticsService {
                 content = `Set level for <@${user.id}> to **${level}**.`;
             }
             if (total == null) throw new Error('Unknown XP management action.');
+            if (total > MAX_MANAGED_XP) throw new Error(`Total XP cannot go above ${MAX_MANAGED_XP.toLocaleString('en-US')}.`);
             const manual = total - current.text_xp - current.voice_xp;
             const level = Math.max(floor, levelForXp(total));
             this.sqlite.transaction(() => {
@@ -1702,4 +1706,5 @@ class LevelAnalyticsService {
 
 module.exports = LevelAnalyticsService;
 module.exports.levelForXp = levelForXp;
+module.exports.MAX_MANAGED_XP = MAX_MANAGED_XP;
 module.exports.utcSegments = utcSegments;

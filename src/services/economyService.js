@@ -207,9 +207,15 @@ class EconomyService {
         return row;
     }
 
+    // Read from the running totals rather than summing every account on each earn; only scopes that predate
+    // the totals table fall back to the full sum.
     supply({ scopeType, scopeId }) {
-        const value = this.#prepare(`SELECT COALESCE(SUM(wallet + bank), 0) AS value FROM economy_accounts
-            WHERE scope_type = ? AND scope_id = ?`).get(scopeType, scopeId).value;
+        const totals = this.#prepare(`SELECT minted_text, destroyed_text FROM economy_scope_totals
+            WHERE scope_type = ? AND scope_id = ?`).get(scopeType, scopeId);
+        const value = totals
+            ? Number(BigInt(totals.minted_text) - BigInt(totals.destroyed_text))
+            : this.#prepare(`SELECT COALESCE(SUM(wallet + bank), 0) AS value FROM economy_accounts
+                WHERE scope_type = ? AND scope_id = ?`).get(scopeType, scopeId).value;
         if (!Number.isSafeInteger(value)) throw new Error('Economy circulation exceeds the safe integer limit.');
         return value;
     }
@@ -667,15 +673,17 @@ class EconomyService {
             this.checkAges(guildCreatedAt, memberJoinedAt);
             const scope = { scopeType: 'guild', scopeId: guildId };
             const account = this.guildAccount(guildId, userId);
+            const remaining = this.remainingDailyEarnings(userId, this.requireEnabled(guildId));
             this.claimCooldown(userId, 'crime', guildId, 3600000);
             if (this.randomInt(1, 101) <= 60) {
-                const amount = Math.floor(this.randomInt(100, 501) * 3 / 2);
+                const amount = Math.min(Math.floor(this.randomInt(100, 501) * 3 / 2), remaining);
                 if (this.supply(scope) + amount > MAX_SCOPE_SUPPLY) throw new Error('This economy has reached its circulation limit.');
                 const result = this.apply(account, {
                     transactionId: this.randomUUID(), walletDelta: amount, bankDelta: 0,
                     supplyDelta: amount, kind: 'crime', actorId: userId
                 });
                 this.updateTotals(scope, BigInt(amount));
+                this.recordDailyEarnings(userId, amount);
                 return { status: 'won', amount, ...result };
             }
             const amount = Math.min(account.wallet, Math.max(1, Math.floor(account.wallet / 10)));
@@ -978,18 +986,24 @@ class EconomyService {
             const row = this.lab(guildId, userId);
             const projected = this.labProjection(row);
             if (!projected.stored) throw new Error('Your laboratory has no earnings to collect.');
-            const amount = Math.floor(projected.stored * 3 / 2);
+            // Collect only what fits under today's cap; the rest stays stored for tomorrow.
+            const remaining = this.remainingDailyEarnings(userId, this.requireEnabled(guildId));
+            const taken = Math.min(projected.stored, Math.floor(remaining * 2 / 3));
+            if (taken < 1) throw new Error('You have hit the daily earning cap.');
+            const amount = Math.floor(taken * 3 / 2);
             if (this.supply(scope) + amount > MAX_SCOPE_SUPPLY) throw new Error('This economy has reached its circulation limit.');
             const balance = this.apply(account, {
                 transactionId: this.randomUUID(), walletDelta: amount, bankDelta: 0,
                 supplyDelta: amount, kind: 'lab_collect', actorId: userId
             });
             this.updateTotals(scope, BigInt(amount));
-            this.#prepare(`UPDATE economy_labs SET stored_amount = 0, last_accrual_at = ?, updated_at = ? WHERE id = ?`)
-                .run(this.now(), this.now(), row.id);
+            this.recordDailyEarnings(userId, amount);
+            const left = projected.stored - taken;
+            this.#prepare(`UPDATE economy_labs SET stored_amount = ?, last_accrual_at = ?, updated_at = ? WHERE id = ?`)
+                .run(left, this.now(), this.now(), row.id);
             return this.recordLabOperation({
                 operationId, labId: row.id, guildId, userId, kind: 'collect', resultAmount: amount,
-                result: { id: row.id, collected: amount, stored: 0, wallet: balance.wallet }
+                result: { id: row.id, collected: amount, stored: left, wallet: balance.wallet }
             });
         }).immediate();
     }
@@ -1065,6 +1079,21 @@ class EconomyService {
         return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + 1);
     }
 
+    // What is left of today's earning cap for this user, shared by every earning source.
+    remainingDailyEarnings(userId, config) {
+        const earned = this.#prepare(`SELECT amount FROM economy_earned_totals
+            WHERE user_id = ? AND utc_day = ?`).get(userId, this.utcDay())?.amount || 0;
+        const remaining = config.daily_cap - earned;
+        if (remaining < 1) throw new Error(`You have hit the daily earning cap of ${config.daily_cap}.`);
+        return remaining;
+    }
+
+    recordDailyEarnings(userId, amount) {
+        this.#prepare(`INSERT INTO economy_earned_totals (user_id, utc_day, amount, updated_at)
+            VALUES (?, ?, ?, ?) ON CONFLICT (user_id, utc_day) DO UPDATE SET
+            amount = amount + excluded.amount, updated_at = excluded.updated_at`).run(userId, this.utcDay(), amount, this.now());
+    }
+
     earn({ guildId, userId, action, subjectId, cooldownSubjectId = subjectId, baseAmount, cooldownMs, guildCreatedAt, memberJoinedAt }) {
         return this.sqlite.transaction(() => {
             this.checkAges(guildCreatedAt, memberJoinedAt);
@@ -1081,10 +1110,7 @@ class EconomyService {
             const guildCount = this.#prepare(`SELECT COUNT(*) AS count FROM economy_earning_guilds
                 WHERE user_id = ? AND utc_day = ?`).get(userId, day).count;
             if (guildCount > MAX_EARNING_GUILDS) throw new Error(`You can earn in at most ${MAX_EARNING_GUILDS} servers per day.`);
-            const earned = this.#prepare(`SELECT amount FROM economy_earned_totals
-                WHERE user_id = ? AND utc_day = ?`).get(userId, day)?.amount || 0;
-            const remaining = config.daily_cap - earned;
-            if (remaining < 1) throw new Error(`You have hit the daily earning cap of ${config.daily_cap}.`);
+            const remaining = this.remainingDailyEarnings(userId, config);
             const amount = Math.min(Math.floor(baseAmount * 3 / 2), remaining);
             if (this.supply(scope) + amount > MAX_SCOPE_SUPPLY) throw new Error('This economy has reached its circulation limit.');
             const result = this.apply(account, {
@@ -1092,9 +1118,7 @@ class EconomyService {
                 supplyDelta: amount, kind: action, actorId: userId, reason: String(subjectId)
             });
             this.updateTotals(scope, BigInt(amount));
-            this.#prepare(`INSERT INTO economy_earned_totals (user_id, utc_day, amount, updated_at)
-                VALUES (?, ?, ?, ?) ON CONFLICT (user_id, utc_day) DO UPDATE SET
-                amount = amount + excluded.amount, updated_at = excluded.updated_at`).run(userId, day, amount, this.now());
+            this.recordDailyEarnings(userId, amount);
             this.#setCooldown(cooldownScope, userId, action, cooldownSubject, cooldownMs);
             return { ...result, amount, baseAmount };
         }).immediate();

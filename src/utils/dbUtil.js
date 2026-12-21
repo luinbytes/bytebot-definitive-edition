@@ -1,5 +1,5 @@
 const { db } = require('../database');
-const { sql } = require('drizzle-orm');
+const { sql, getTableName: drizzleTableName } = require('drizzle-orm');
 const { dbLog } = require('./dbLogger');
 const logger = require('./logger');
 
@@ -24,10 +24,18 @@ const logger = require('./logger');
  */
 function getTableName(table) {
     try {
-        return table?._config?.name || 'unknown';
+        return drizzleTableName(table) || 'unknown';
     } catch {
         return 'unknown';
     }
+}
+
+function isUniqueViolation(error) {
+    for (let current = error; current; current = current.cause) {
+        if (current.code === 'SQLITE_CONSTRAINT_UNIQUE' || current.code === 'SQLITE_CONSTRAINT_PRIMARYKEY'
+            || /UNIQUE constraint failed/.test(current.message || '')) return true;
+    }
+    return false;
 }
 
 /**
@@ -68,18 +76,29 @@ async function upsert(table, whereClause, updateValues, insertValues = null, met
         } else {
             // Insert new record
             const valuesToInsert = insertValues || updateValues;
-            const result = await dbLog.insert(getTableName(table),
-                () => db.insert(table)
-                    .values(valuesToInsert)
-                    .returning(),
-                { ...metadata, operation: 'upsert-insert' }
-            );
-
-            return {
-                success: true,
-                record: result[0] || valuesToInsert,
-                created: true
-            };
+            try {
+                const result = await dbLog.insert(getTableName(table),
+                    () => db.insert(table)
+                        .values(valuesToInsert)
+                        .returning(),
+                    { ...metadata, operation: 'upsert-insert' }
+                );
+                return {
+                    success: true,
+                    record: result[0] || valuesToInsert,
+                    created: true
+                };
+            } catch (error) {
+                // Someone inserted the same row between the check and this insert; the unique index
+                // caught it, so update that row instead.
+                if (!isUniqueViolation(error)) throw error;
+                await dbLog.update(getTableName(table),
+                    () => db.update(table).set(updateValues).where(whereClause()),
+                    { ...metadata, operation: 'upsert-update-after-race' }
+                );
+                const record = db.select().from(table).where(whereClause()).get();
+                return { success: true, record, created: false };
+            }
         }
     } catch (error) {
         logger.error(`Failed to upsert in ${getTableName(table)}:`, error);
@@ -133,6 +152,14 @@ async function insertIfNotExists(table, whereClause, values, metadata = {}, dupl
             duplicate: false
         };
     } catch (error) {
+        // A concurrent insert won the race; the unique index makes that a duplicate, not a failure.
+        if (isUniqueViolation(error)) {
+            return {
+                success: false,
+                duplicate: true,
+                error: duplicateMessage || 'A record with these criteria already exists.'
+            };
+        }
         logger.error(`Failed to insert into ${getTableName(table)}:`, error);
         return {
             success: false,
