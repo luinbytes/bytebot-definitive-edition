@@ -10,8 +10,8 @@ const data = new SlashCommandBuilder().setName('reactionrole').setDescription('M
     .addSubcommand(sub => sub.setName('remove').setDescription('Remove a reaction role').addStringOption(link).addStringOption(emoji))
     .addSubcommand(sub => sub.setName('list').setDescription('List reaction roles'))
     .addSubcommand(sub => sub.setName('clear').setDescription('Clear reaction roles')
-        .addStringOption(option => option.setName('message_link').setDescription('Optional message to clear'))
-        .addBooleanOption(option => option.setName('confirm').setDescription('Confirm removal').setRequired(true)));
+        .addBooleanOption(option => option.setName('confirm').setDescription('Confirm removal').setRequired(true))
+        .addStringOption(option => option.setName('message_link').setDescription('Optional message to clear')));
 
 module.exports = {
     data, permissions: [PermissionFlagsBits.ManageRoles], cooldown: 2, longRunning: true, deferEphemeral: true,

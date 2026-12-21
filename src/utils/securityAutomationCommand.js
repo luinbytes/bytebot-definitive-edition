@@ -80,12 +80,12 @@ function addAntiraidGroup(builder) {
             .addStringOption(opt => opt.setName('mode').setDescription('Selection').setRequired(true).addChoices(
                 { name: 'Most recent members', value: 'recent' }, { name: 'Joined within duration', value: 'joined' }
             ))
-            .addIntegerOption(opt => opt.setName('amount').setDescription('Recent member count').setMinValue(1).setMaxValue(1000))
-            .addIntegerOption(opt => opt.setName('minutes').setDescription('Joined within minutes').setMinValue(1).setMaxValue(43200))
             .addStringOption(opt => opt.setName('punishment').setDescription('ban or kick').setRequired(true).addChoices(
                 { name: 'ban', value: 'ban' }, { name: 'kick', value: 'kick' }
             ))
-            .addBooleanOption(opt => opt.setName('confirm').setDescription('Confirm destructive cleanup').setRequired(true))));
+            .addBooleanOption(opt => opt.setName('confirm').setDescription('Confirm destructive cleanup').setRequired(true))
+            .addIntegerOption(opt => opt.setName('amount').setDescription('Recent member count').setMinValue(1).setMaxValue(1000))
+            .addIntegerOption(opt => opt.setName('minutes').setDescription('Joined within minutes').setMinValue(1).setMaxValue(43200))));
 }
 
 function addAutomodGroup(builder) {
