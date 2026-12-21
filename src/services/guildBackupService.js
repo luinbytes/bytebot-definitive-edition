@@ -218,6 +218,9 @@ function liveMatch(guild, backup, section, item) {
     return live;
 }
 
+// Discord's maximum number of guild roles / channels reached.
+const CAPACITY_CODES = { roles: 30005, channels: 30013 };
+
 class GuildBackupService {
     constructor(options) {
         this.sqlite = options.sqlite;
@@ -527,7 +530,8 @@ class GuildBackupService {
 
         if (plan.sections.includes('roles')) {
             const owner = actor.id === guild.ownerId;
-            for (const role of backup.payload.roles) {
+            const waiting = [];
+            const restoreOne = async (role, retrying = false) => {
                 const match = liveMatch(guild, backup, 'roles', role);
                 // Only reuse a live role the actor could still manage, so grants never point above them.
                 const live = match && (owner || match.position < actor.roles?.highest?.position) ? match : null;
@@ -546,7 +550,7 @@ class GuildBackupService {
                             updated.roles++;
                             await this.sleep(250);
                         }
-                        continue;
+                        return;
                     }
                     const restored = await guild.roles.create({
                         name: role.name,
@@ -562,14 +566,26 @@ class GuildBackupService {
                     reused.roles.add(restored.id);
                     created.roles++;
                 } catch (error) {
-                    failures.push({ section: 'roles', name: role.name, error: error.message });
+                    if (mode === 'destructive' && !retrying && error.code === CAPACITY_CODES.roles) waiting.push(role);
+                    else failures.push({ section: 'roles', name: role.name, error: error.message });
                 }
                 await this.sleep(250);
+            };
+            for (const role of backup.payload.roles) await restoreOne(role);
+            // At the server's roles limit: clear the stale ones now (the snapshot has them) and try once more.
+            if (waiting.length) {
+                if (failures.some(failure => failure.section === 'roles')) {
+                    for (const role of waiting) failures.push({ section: 'roles', name: role.name, error: 'Server is at its limit.' });
+                } else {
+                    await removeStale('roles');
+                    for (const role of waiting) await restoreOne(role, true);
+                }
             }
         }
 
         if (plan.sections.includes('channels')) {
-            for (const channel of backup.payload.channels) {
+            const waiting = [];
+            const restoreOne = async (channel, retrying = false) => {
                 const live = liveMatch(guild, backup, 'channels', channel);
                 try {
                     const permissionOverwrites = channel.overwrites.map(overwrite => {
@@ -581,6 +597,11 @@ class GuildBackupService {
                     });
                     const parent = channel.parentSourceId ? channelIds.get(channel.parentSourceId) : null;
                     if (channel.parentSourceId && !parent) {
+                        // Its category is waiting for room, so this one waits with it.
+                        if (!retrying && waiting.some(item => item.sourceId === channel.parentSourceId)) {
+                            waiting.push(channel);
+                            return;
+                        }
                         throw new Error(`Parent category ${channel.parentSourceId} was not restored.`);
                     }
                     const options = { name: channel.name, parent, permissionOverwrites, reason };
@@ -593,20 +614,36 @@ class GuildBackupService {
                         channelIds.set(channel.sourceId, live.id);
                         reused.channels.add(live.id);
                         if (mode === 'destructive') {
-                            await live.edit({ ...options, position: channel.position });
+                            const edit = { ...options, position: channel.position };
+                            // Text and announcement channels convert into each other; other types cannot change.
+                            if (live.type !== channel.type && [0, 5].includes(live.type) && [0, 5].includes(channel.type)) {
+                                edit.type = channel.type;
+                            }
+                            await live.edit(edit);
                             updated.channels++;
                             await this.sleep(250);
                         }
-                        continue;
+                        return;
                     }
                     const restored = await guild.channels.create({ ...options, type: channel.type, position: channel.position });
                     channelIds.set(channel.sourceId, restored.id);
                     reused.channels.add(restored.id);
                     created.channels++;
                 } catch (error) {
-                    failures.push({ section: 'channels', name: channel.name, error: error.message });
+                    if (mode === 'destructive' && !retrying && error.code === CAPACITY_CODES.channels) waiting.push(channel);
+                    else failures.push({ section: 'channels', name: channel.name, error: error.message });
                 }
                 await this.sleep(250);
+            };
+            for (const channel of backup.payload.channels) await restoreOne(channel);
+            // At the server's channels limit: clear the stale ones now (the snapshot has them) and try once more.
+            if (waiting.length) {
+                if (failures.some(failure => failure.section === 'channels')) {
+                    for (const channel of waiting) failures.push({ section: 'channels', name: channel.name, error: 'Server is at its limit.' });
+                } else {
+                    await removeStale('channels');
+                    for (const channel of waiting) await restoreOne(channel, true);
+                }
             }
         }
 

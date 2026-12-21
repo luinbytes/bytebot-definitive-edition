@@ -673,6 +673,54 @@ describe('guild backups', () => {
         expect(snapshot.payload.roles.map(role => role.sourceId)).toEqual(expect.arrayContaining(['role1', 'stale-role']));
     });
 
+    test('destructive restore at the role limit clears stale roles and retries the missing ones', async () => {
+        const vip = { id: 'vip', name: 'VIP', managed: false, editable: true, position: 1, color: 0,
+            permissions: { bitfield: 0n }, hoist: false, mentionable: false };
+        const create = jest.fn()
+            .mockRejectedValueOnce(Object.assign(new Error('Maximum number of guild roles reached (250)'), { code: 30005 }))
+            .mockResolvedValue({ id: 'vip-new' });
+        const guild = {
+            id: 'guild1', ownerId: 'admin1',
+            members: { fetch: jest.fn().mockResolvedValue({ id: 'admin1' }), me: { permissions: { has: () => true }, roles: { highest: { position: 100 } } } },
+            roles: { everyone: { id: 'guild1' }, cache: new Map([[vip.id, vip]]), create },
+            channels: { cache: new Map(), create: jest.fn() },
+            emojis: { cache: new Map(), create: jest.fn() }, stickers: { cache: new Map(), create: jest.fn() }
+        };
+        service.create({ guild, creatorId: 'admin1', name: 'Base' });
+        guild.roles.cache.delete('vip');
+        const stale = { id: 'stale', name: 'Stale', managed: false, editable: true, position: 2,
+            permissions: { bitfield: 0n }, delete: jest.fn(async () => { guild.roles.cache.delete('stale'); }) };
+        guild.roles.cache.set(stale.id, stale);
+
+        const result = await service.restore({ guild, creatorId: 'admin1', id: 'backup-1', mode: 'destructive',
+            sections: ['roles'], confirmed: true });
+
+        expect(result.failures).toEqual([]);
+        expect(stale.delete).toHaveBeenCalled();
+        expect(create).toHaveBeenCalledTimes(2);
+        expect(result).toMatchObject({ created: { roles: 1 }, removed: { roles: 1 } });
+    });
+
+    test('destructive restore converts a kept channel back to its saved type', async () => {
+        const channel = { id: 'news', name: 'news', type: 0, position: 0, parentId: null, topic: null,
+            rateLimitPerUser: 0, nsfw: false, permissionOverwrites: { cache: new Map() }, edit: jest.fn(async () => {}) };
+        const guild = {
+            id: 'guild1', ownerId: 'admin1',
+            members: { fetch: jest.fn().mockResolvedValue({ id: 'admin1' }), me: { permissions: { has: () => true }, roles: { highest: { position: 100 } } } },
+            roles: { everyone: { id: 'guild1' }, cache: new Map(), create: jest.fn() },
+            channels: { cache: new Map([[channel.id, channel]]), create: jest.fn() },
+            emojis: { cache: new Map(), create: jest.fn() }, stickers: { cache: new Map(), create: jest.fn() }
+        };
+        service.create({ guild, creatorId: 'admin1', name: 'Base' });
+        channel.type = 5;
+
+        const result = await service.restore({ guild, creatorId: 'admin1', id: 'backup-1', mode: 'destructive',
+            sections: ['channels'], confirmed: true });
+
+        expect(result.failures).toEqual([]);
+        expect(channel.edit).toHaveBeenCalledWith(expect.objectContaining({ type: 0 }));
+    });
+
     test('destructive restore points a kept emoji at the recreated version of its restricted role', async () => {
         const vip = { id: 'vip', name: 'VIP', managed: false, editable: true, position: 1, color: 0,
             permissions: { bitfield: 0n }, hoist: false, mentionable: false };
