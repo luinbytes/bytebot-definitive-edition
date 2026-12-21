@@ -11,7 +11,7 @@ const { countPresets, listPresets, addPreset } = require('../../utils/bytepodPre
 const { sendPaginatedMessage } = require('../../utils/paginationUtil');
 const { formatDurationSeconds } = require('../../utils/timeParser');
 const { getPodState, OWNER_PERMISSIONS, transferPodPermissions } = require('../../utils/voice/bytepodPermissions');
-const { sendControlPanel } = require('../../utils/voice/bytepodPanel');
+const { replaceControlPanel, postPanelForNewOwner } = require('../../utils/voice/bytepodPanel');
 const { withPodLock, scheduleOwnerReconcile } = require('../../utils/voice/bytepodOwnershipState');
 const { departureFor, armOwnerDeparture } = require('../../events/voiceStateUpdate');
 
@@ -189,25 +189,7 @@ module.exports = {
                 return interaction.editReply({ embeds: [embeds.error('Error', 'Your BytePod channel was not found. It may have been deleted.')], flags: [MessageFlags.Ephemeral] });
             }
 
-            // Delete old panel if it exists (prevent stale panels)
-            if (userPod.panelMessageId) {
-                try {
-                    const oldPanel = await channel.messages.fetch(userPod.panelMessageId).catch(() => null);
-                    if (oldPanel) {
-                        await oldPanel.delete().catch(() => { });
-                        logger.debug(`[BytePod] Deleted old panel ${userPod.panelMessageId} for ${interaction.user.tag}`);
-                    }
-                } catch (e) {
-                    // Ignore errors - message may already be deleted
-                }
-            }
-
-            const panelMessage = await sendControlPanel(channel, interaction.user.id);
-
-            // Store the new panel message ID for future cleanup
-            await db.update(bytepods)
-                .set({ panelMessageId: panelMessage.id })
-                .where(eq(bytepods.channelId, userPod.channelId));
+            await replaceControlPanel(channel, interaction.user.id);
 
             return interaction.editReply({
                 embeds: [embeds.success('Panel Sent', `Your BytePod control panel was posted in ${channel}.`)]
@@ -595,8 +577,9 @@ module.exports = {
                     // Notify and cleanup
                     await channel.send({
                         embeds: [embeds.success('Ownership Transferred', `<@${oldOwnerId}> accepted the request. <@${requesterId}> is now the owner.`)],
-                        content: `<@${requesterId}>, run \`/pod panel\` to access controls.`
+                        content: `<@${requesterId}>, your controls are below.`
                     });
+                    await postPanelForNewOwner(channel, requesterId);
 
                     await interaction.message.delete().catch(() => { });
                 } catch (e) {

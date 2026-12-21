@@ -14,7 +14,7 @@ const {
 const { dbLog } = require('../utils/dbLogger');
 const { createSummaryEmbed } = require('../utils/bytepodSummaryUtil');
 const { getRandomPodName } = require('../utils/podNameGenerator');
-const { sendControlPanel } = require('../utils/voice/bytepodPanel');
+const { sendControlPanel, postPanelForNewOwner } = require('../utils/voice/bytepodPanel');
 const { MAX_PRESETS, listPresets } = require('../utils/bytepodPresets');
 
 // --- OWNERSHIP TRANSFER SYSTEM ---
@@ -165,8 +165,9 @@ async function transferOwnership(guild, channel, podData, newOwnerId) {
 
         await channel.send({
             embeds: [embed],
-            content: `<@${newOwnerId}>, you are now the owner! Run \`/pod panel\` to access controls.`
+            content: `<@${newOwnerId}>, you are now the owner! Your controls are below.`
         });
+        await postPanelForNewOwner(channel, newOwnerId);
         logger.info(`BytePod ownership transferred: ${channel.id} from ${oldOwnerId} to ${newOwnerId}`);
         return true;
     } catch (error) {

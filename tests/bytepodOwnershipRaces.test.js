@@ -141,12 +141,12 @@ describe('B1: the DB owner is granted after the commit, failures reconcile', () 
         await advance(0);
         expect(readPod()).toMatchObject({ owner_id: 'new', owner_left_at: null });
         expect(pod.managers()).toEqual([]);
-        expect(pod.sent()).toEqual(['Ownership Transferred']);
+        expect(pod.sent()).toEqual(['Ownership Transferred', 'BytePod Controls']);
         expect(jest.getTimerCount()).toBe(1);
 
         await advance(30 * 1000);
         expect(pod.managers()).toEqual(['new']);
-        expect(pod.sent()).toEqual(['Ownership Transferred']);
+        expect(pod.sent()).toEqual(['Ownership Transferred', 'BytePod Controls']);
         expect(jest.getTimerCount()).toBe(0);
     });
 
@@ -356,7 +356,7 @@ describe('reclaim accept and automatic transfers', () => {
         await advance(5 * 60 * 1000);
         expect(readPod().owner_id).toBe('creator');
         expect(pod.managers()).toEqual(['creator']);
-        expect(pod.sent()).toEqual(['Ownership Transferred']);
+        expect(pod.sent()).toEqual(['Ownership Transferred', 'BytePod Controls']);
     });
 });
 
@@ -550,7 +550,7 @@ describe('round 5: presence record stays consistent', () => {
 
         expect(readPod()).toMatchObject({ owner_id: 'creator', owner_left_at: expect.any(Number), reclaim_request_pending: 0 });
         expect(accept.interaction.followUp).not.toHaveBeenCalled();
-        expect(pod.sent()).toEqual(['Ownership Transferred']);
+        expect(pod.sent()).toEqual(['Ownership Transferred', 'BytePod Controls']);
         expect(pod.managers()).toEqual([]);
 
         await advance(30 * 1000);
@@ -583,7 +583,7 @@ describe('round 5: presence record stays consistent', () => {
         await advance(0);
         expect(readPod()).toMatchObject({ owner_id: 'human', owner_left_at: null });
         expect(pod.managers()).toEqual(['human']);
-        expect(pod.sent()).toEqual(['Ownership Transferred']);
+        expect(pod.sent()).toEqual(['Ownership Transferred', 'BytePod Controls']);
     });
 
     test('F2a: bots are never picked as successors', async () => {
