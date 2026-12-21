@@ -237,6 +237,26 @@ describe('database migrations', () => {
         }
     });
 
+    test.each(['fresh', 'upgraded'])('%s databases index level leaderboards by guild and XP', async mode => {
+        database = require('../src/database');
+        await database.runMigrations();
+        if (mode === 'upgraded') {
+            const leaderboardMigration = migrationJournal.find(entry => entry.tag === '0045_member_level_leaderboards');
+            database.sqlite.exec(`DROP INDEX member_levels_guild_xp_idx; DROP INDEX member_levels_guild_text_xp_idx;
+                DROP INDEX member_levels_guild_voice_xp_idx;`);
+            database.sqlite.prepare('DELETE FROM __drizzle_migrations WHERE created_at = ?').run(leaderboardMigration.when);
+            await database.runMigrations();
+        }
+
+        const plan = database.sqlite.prepare(`EXPLAIN QUERY PLAN
+            SELECT user_id, xp FROM member_levels WHERE guild_id = ? ORDER BY xp DESC LIMIT 10`).all('guild1');
+        expect(plan.map(step => step.detail).join(' ')).toContain('member_levels_guild_xp_idx');
+        expect(database.sqlite.prepare("PRAGMA index_list('member_levels')").all().map(index => index.name))
+            .toEqual(expect.arrayContaining([
+                'member_levels_guild_xp_idx', 'member_levels_guild_text_xp_idx', 'member_levels_guild_voice_xp_idx'
+            ]));
+    });
+
     test('an existing database gains economy scope constraints without data loss', async () => {
         const seed = new Database(process.env.DATABASE_URL);
         seed.exec(`

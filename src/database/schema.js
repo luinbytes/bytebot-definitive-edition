@@ -1249,7 +1249,13 @@ const memberLevels = sqliteTable('member_levels', {
     voiceSeconds: integer('voice_seconds').default(0).notNull(),
     lastTextXpAt: integer('last_text_xp_at'),
     updatedAt: integer('updated_at').notNull()
-}, table => ({ pk: primaryKey({ columns: [table.guildId, table.userId] }) }));
+}, table => ({
+    pk: primaryKey({ columns: [table.guildId, table.userId] }),
+    // Rank and leaderboards filter by guild and order by an XP column.
+    xpIdx: index('member_levels_guild_xp_idx').on(table.guildId, table.xp, table.userId),
+    textXpIdx: index('member_levels_guild_text_xp_idx').on(table.guildId, table.textXp, table.xp, table.userId),
+    voiceXpIdx: index('member_levels_guild_voice_xp_idx').on(table.guildId, table.voiceXp, table.xp, table.userId)
+}));
 
 const levelConfigs = sqliteTable('level_configs', {
     guildId: text('guild_id').primaryKey(),
