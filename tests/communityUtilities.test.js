@@ -572,6 +572,22 @@ describe('community utilities', () => {
         expect(fetch.mock.calls.filter(([id]) => id === 'flaky')).toHaveLength(1);
     });
 
+    test('polls in backoff do not crowd later due polls out of the batch', async () => {
+        const insert = database.sqlite.prepare(`INSERT INTO community_polls
+            (guild_id, channel_id, message_id, creator_id, question, options_json, status, ends_at, created_at)
+            VALUES ('guild1','channel1',?,'creator','Question?','["Yes","No"]','active',?,1) RETURNING id`);
+        for (let index = 0; index < 25; index++) {
+            service.pollRetries.set(insert.get(`stuck${index}`, 1).id, { attempts: 3, at: Number.MAX_SAFE_INTEGER });
+        }
+        insert.get('later', 2);
+        const fetch = jest.fn(async () => { throw Object.assign(new Error('Unknown Message'), { code: 10008 }); });
+        service.client = { guilds: { fetch: jest.fn().mockResolvedValue({ channels: { fetch: jest.fn().mockResolvedValue({ messages: { fetch } }) } }) } };
+
+        await service.runDuePolls();
+
+        expect(fetch.mock.calls.map(([id]) => id)).toEqual(['later']);
+    });
+
     test('claims and ends a timed poll once with durable results', async () => {
         const row = database.sqlite.prepare(`INSERT INTO community_polls
             (guild_id, channel_id, message_id, creator_id, question, options_json, status, ends_at, created_at)

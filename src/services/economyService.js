@@ -207,15 +207,11 @@ class EconomyService {
         return row;
     }
 
-    // Read from the running totals rather than summing every account on each earn; only scopes that predate
-    // the totals table fall back to the full sum.
+    // Summed from the balances, not the running totals: callers check it mid-transaction, after a debit but
+    // before its totals update, and only the balances reflect that. The sum is a range scan on the key.
     supply({ scopeType, scopeId }) {
-        const totals = this.#prepare(`SELECT minted_text, destroyed_text FROM economy_scope_totals
-            WHERE scope_type = ? AND scope_id = ?`).get(scopeType, scopeId);
-        const value = totals
-            ? Number(BigInt(totals.minted_text) - BigInt(totals.destroyed_text))
-            : this.#prepare(`SELECT COALESCE(SUM(wallet + bank), 0) AS value FROM economy_accounts
-                WHERE scope_type = ? AND scope_id = ?`).get(scopeType, scopeId).value;
+        const value = this.#prepare(`SELECT COALESCE(SUM(wallet + bank), 0) AS value FROM economy_accounts
+            WHERE scope_type = ? AND scope_id = ?`).get(scopeType, scopeId).value;
         if (!Number.isSafeInteger(value)) throw new Error('Economy circulation exceeds the safe integer limit.');
         return value;
     }

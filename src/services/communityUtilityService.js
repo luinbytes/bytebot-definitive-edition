@@ -574,10 +574,12 @@ class CommunityUtilityService {
         this.running = true;
         try {
             const now = this.now();
-            const due = this.sqlite.prepare("SELECT id FROM community_polls WHERE status = 'active' AND ends_at IS NOT NULL AND ends_at <= ? ORDER BY ends_at LIMIT 25").all(now);
+            // Polls waiting out a backoff are left out before the batch limit, so they cannot crowd out others.
+            const waiting = [...this.pollRetries].filter(([, retry]) => retry.at > now).map(([id]) => id);
+            const due = this.sqlite.prepare(`SELECT id FROM community_polls WHERE status = 'active' AND ends_at IS NOT NULL
+                AND ends_at <= ? AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY ends_at LIMIT 25`).all(now, JSON.stringify(waiting));
             for (const row of due) {
                 const retry = this.pollRetries.get(row.id);
-                if (retry && retry.at > now) continue;
                 try {
                     await this.finishPoll(row.id);
                     this.pollRetries.delete(row.id);
