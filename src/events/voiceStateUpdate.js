@@ -250,6 +250,145 @@ function scheduleOwnershipTransfer(guild, channelId, delayMs = OWNERSHIP_TRANSFE
     return timeoutId;
 }
 
+// Bots (the music bot) never keep a pod alive.
+function hasHumans(channel) {
+    return [...channel.members.values()].some(member => !member.user.bot);
+}
+
+/**
+ * Delete a BytePod nobody is in. Serialized per pod and rechecked under the lock, so two last leavers
+ * delete it once and someone who joined while it waited is not kicked by the delete.
+ */
+async function deleteEmptyPod(guild, podId, channel, leavingUserDuration, client) {
+    await withPodLock(podId, async () => {
+        const podData = await dbLog.select('bytepods',
+            () => db.select().from(bytepods).where(and(eq(bytepods.channelId, podId), isNull(bytepods.sourceChannelId))).get(),
+            { podId, guildId: guild.id, operation: 'emptyPodRecheck' }
+        );
+        if (!podData || hasHumans(channel)) return;
+
+        if (pendingOwnershipTransfers.has(podId)) {
+            clearTimeout(pendingOwnershipTransfers.get(podId));
+            pendingOwnershipTransfers.delete(podId);
+        }
+
+        // Read stats before the sessions are finalized; the restart fallback rebuilds them from those rows.
+        const sessions = await selectPodSessions(podId, 'finalCleanup');
+        const tracked = podStatsTracker.get(podId);
+        const stats = tracked ? withOpenSessions(tracked, sessions) : fallbackPodStats(sessions, leavingUserDuration);
+        const podName = channel.name;
+
+        try {
+            await channel.delete();
+        } catch (error) {
+            // 10003: already deleted (manually or by Discord); anything else keeps the pod for a later leave.
+            if (error.code !== 10003) {
+                logger.error(`Failed to cleanup BytePod ${podId}: ${error}`);
+                return;
+            }
+            logger.info(`BytePod ${podId} already deleted during cleanup, reconciling DB`);
+        }
+        podStatsTracker.delete(podId);
+        await dbLog.delete('bytepods',
+            () => db.delete(bytepods).where(eq(bytepods.channelId, podId)),
+            { podId, guildId: guild.id, operation: 'deletePod' }
+        );
+        for (const session of sessions) {
+            await finalizeVoiceSession(session, client).catch(error => {
+                logger.error(`Failed to finalize voice session ${session.id}:`, error);
+            });
+        }
+
+        try {
+            await archivePodSummary(guild, podId, podData, podName, stats, client);
+        } catch (error) {
+            logger.error('Failed to generate BytePod summary:', error);
+        }
+    });
+}
+
+// The tracker only holds durations of leaves already processed; sessions still open here (a leave this
+// cleanup overtook) are added so the summary keeps them.
+function withOpenSessions(stats, sessions) {
+    const durations = new Map(stats.userDurations || []);
+    const visitors = new Set(stats.visitors);
+    for (const session of sessions) {
+        const seconds = Math.floor((Date.now() - session.startTime) / 1000);
+        durations.set(session.userId, (durations.get(session.userId) || 0) + seconds);
+        visitors.add(session.userId);
+    }
+    return { ...stats, visitors, userDurations: durations };
+}
+
+// Bot restart fallback: past durations are gone, so use the sessions still open plus the final leaver.
+function fallbackPodStats(sessions, leavingUserDuration) {
+    const durations = new Map();
+    for (const session of sessions) {
+        const seconds = Math.floor((Date.now() - session.startTime) / 1000);
+        durations.set(session.userId, (durations.get(session.userId) || 0) + seconds);
+    }
+    if (leavingUserDuration) {
+        durations.set(leavingUserDuration.userId,
+            (durations.get(leavingUserDuration.userId) || 0) + leavingUserDuration.durationSeconds);
+    }
+    return {
+        peakUsers: durations.size || 1,
+        currentUsers: sessions.length,
+        visitors: new Set(durations.keys()),
+        userDurations: durations
+    };
+}
+
+async function archivePodSummary(guild, podId, podData, podName, stats, client) {
+    const userDurations = new Map(stats.userDurations || []);
+    const summaryData = {
+        podName,
+        ownerId: podData.ownerId,
+        guildId: guild.id,
+        startedAt: podData.createdAt,
+        endedAt: new Date(),
+        peakUsers: stats.peakUsers,
+        uniqueVisitors: stats.visitors.size,
+        userDurations: Array.from(userDurations.entries())
+            .map(([userId, durationSeconds]) => ({ userId, durationSeconds }))
+    };
+
+    // Owners opt in to summary DMs (default off).
+    const ownerSettings = await dbLog.select('bytepodUserSettings',
+        () => db.select().from(bytepodUserSettings)
+            .where(and(
+                eq(bytepodUserSettings.userId, podData.ownerId),
+                eq(bytepodUserSettings.guildId, guild.id)
+            )).get(),
+        { userId: podData.ownerId, guildId: guild.id }
+    );
+    if (ownerSettings?.summaryEnabled) {
+        const owner = await client.users.fetch(podData.ownerId).catch(() => null);
+        if (owner) {
+            await owner.send({ embeds: [createSummaryEmbed(summaryData)] }).catch(() => {
+                logger.debug(`Could not DM BytePod summary to ${podData.ownerId}`);
+            });
+        }
+    }
+
+    const totalSeconds = [...userDurations.values()].reduce((a, b) => a + b, 0);
+    await dbLog.insert('bytepodSessionHistory',
+        () => db.insert(bytepodSessionHistory).values({
+            podId,
+            guildId: guild.id,
+            ownerId: podData.ownerId,
+            podName: summaryData.podName,
+            startedAt: summaryData.startedAt,
+            endedAt: summaryData.endedAt,
+            peakUsers: summaryData.peakUsers,
+            uniqueVisitors: summaryData.uniqueVisitors,
+            totalVoiceMinutes: Math.floor(totalSeconds / 60),
+            visitorData: JSON.stringify(summaryData.userDurations)
+        }),
+        { podId, guildId: guild.id }
+    );
+}
+
 module.exports = {
     name: Events.VoiceStateUpdate,
     scheduleOwnershipTransfer,
@@ -282,7 +421,16 @@ module.exports = {
             });
         });
 
-        if (member.user.bot) return;
+        if (member.user.bot) {
+            // The last one out of a pod may be the music bot; humans run this from the leave branch below.
+            const leftId = oldState.channelId;
+            if (leftId && leftId !== newState.channelId && oldState.channel && !hasHumans(oldState.channel)) {
+                await deleteEmptyPod(guild, leftId, oldState.channel, null, newState.client).catch(error => {
+                    logger.errorContext('BytePod empty cleanup failed', error, { channelId: leftId });
+                });
+            }
+            return;
+        }
 
         try {
             const activity = await newState.client.levelAnalyticsService?.reconcileVoiceState(oldState, newState);
@@ -773,137 +921,8 @@ module.exports = {
                         () => db.delete(bytepods).where(eq(bytepods.channelId, leftChannelId)),
                         { podId: leftChannelId, guildId: guild.id, operation: 'orphanedChannelCleanup' }
                     );
-                } else if (channel.members.size === 0) {
-                    // --- CHANNEL EMPTY: DELETE POD ---
-                    // Cancel any pending ownership transfer
-                    if (pendingOwnershipTransfers.has(leftChannelId)) {
-                        clearTimeout(pendingOwnershipTransfers.get(leftChannelId));
-                        pendingOwnershipTransfers.delete(leftChannelId);
-                    }
-
-                    // --- GENERATE SESSION SUMMARY ---
-                    try {
-                        // Get stats from tracker or reconstruct
-                        let stats = podStatsTracker.get(leftChannelId);
-                        if (!stats) {
-                            // Bot restart fallback: can't recover past durations, use active sessions for what's left
-                            const sessions = await selectPodSessions(leftChannelId, 'summaryFallback');
-                            const activeDurations = new Map();
-                            const visitorIds = new Set();
-                            for (const s of sessions) {
-                                const d = Math.floor((Date.now() - s.startTime) / 1000);
-                                activeDurations.set(s.userId, (activeDurations.get(s.userId) || 0) + d);
-                                visitorIds.add(s.userId);
-                            }
-                            if (leavingUserDuration) {
-                                activeDurations.set(
-                                    leavingUserDuration.userId,
-                                    (activeDurations.get(leavingUserDuration.userId) || 0) + leavingUserDuration.durationSeconds
-                                );
-                                visitorIds.add(leavingUserDuration.userId);
-                            }
-                            stats = {
-                                peakUsers: visitorIds.size || 1,
-                                currentUsers: sessions.length || 0,
-                                visitors: visitorIds,
-                                userDurations: activeDurations
-                            };
-                        }
-
-                        // Use durations accumulated in podStatsTracker as users left throughout the session.
-                        // sessions[] is empty here because each user's row is deleted from bytepodActiveSessions
-                        // when they leave — so we can't recalculate from DB at this point.
-                        const userDurations = new Map(stats.userDurations || []);
-
-                        // Build summary data
-                        const summaryData = {
-                            podName: channel.name,
-                            ownerId: podData.ownerId,
-                            guildId: guild.id,
-                            startedAt: podData.createdAt,
-                            endedAt: new Date(),
-                            peakUsers: stats.peakUsers,
-                            uniqueVisitors: stats.visitors.size,
-                            userDurations: Array.from(userDurations.entries())
-                                .map(([userId, durationSeconds]) => ({ userId, durationSeconds }))
-                        };
-
-                        // Check if owner wants summaries (default: off)
-                        const ownerSettings = await dbLog.select('bytepodUserSettings',
-                            () => db.select().from(bytepodUserSettings)
-                                .where(and(
-                                    eq(bytepodUserSettings.userId, podData.ownerId),
-                                    eq(bytepodUserSettings.guildId, guild.id)
-                                )).get(),
-                            { userId: podData.ownerId, guildId: guild.id }
-                        );
-
-                        // Only DM if explicitly enabled
-                        if (ownerSettings?.summaryEnabled) {
-                            const owner = await newState.client.users.fetch(podData.ownerId).catch(() => null);
-                            if (owner) {
-                                const summaryEmbed = createSummaryEmbed(summaryData);
-                                await owner.send({ embeds: [summaryEmbed] }).catch(() => {
-                                    logger.debug(`Could not DM BytePod summary to ${podData.ownerId}`);
-                                });
-                            }
-                        }
-
-                        // Archive to history table
-                        const totalSeconds = [...userDurations.values()].reduce((a, b) => a + b, 0);
-                        await dbLog.insert('bytepodSessionHistory',
-                            () => db.insert(bytepodSessionHistory).values({
-                                podId: leftChannelId,
-                                guildId: guild.id,
-                                ownerId: podData.ownerId,
-                                podName: summaryData.podName,
-                                startedAt: summaryData.startedAt,
-                                endedAt: summaryData.endedAt,
-                                peakUsers: summaryData.peakUsers,
-                                uniqueVisitors: summaryData.uniqueVisitors,
-                                totalVoiceMinutes: Math.floor(totalSeconds / 60),
-                                visitorData: JSON.stringify(summaryData.userDurations)
-                            }),
-                            { podId: leftChannelId, guildId: guild.id }
-                        );
-
-                        // Clean up tracker
-                        podStatsTracker.delete(leftChannelId);
-
-                    } catch (error) {
-                        logger.error(`Failed to generate BytePod summary:`, error);
-                        // Continue with deletion regardless
-                    }
-
-                    try {
-                        // Finalize any remaining sessions
-                        for (const s of await selectPodSessions(leftChannelId, 'finalCleanup')) {
-                            await finalizeVoiceSession(s, newState.client);
-                        }
-
-                        // Delete channel and pod record
-                        await channel.delete();
-                        await dbLog.delete('bytepods',
-                            () => db.delete(bytepods).where(eq(bytepods.channelId, leftChannelId)),
-                            { podId: leftChannelId, guildId: guild.id, operation: 'deletePod' }
-                        );
-                    } catch (error) {
-                        // 10003: channel was already deleted (manually, or by a racing cleanup).
-                        // Benign — just reconcile the DB. Don't log at error level.
-                        if (error.code === 10003) {
-                            logger.info(`BytePod ${leftChannelId} already deleted during cleanup, reconciling DB`);
-                            await dbLog.delete('bytepods',
-                                () => db.delete(bytepods).where(eq(bytepods.channelId, leftChannelId)),
-                                { podId: leftChannelId, operation: 'cleanupError' }
-                            );
-                            await dbLog.delete('bytepodActiveSessions',
-                                () => db.delete(bytepodActiveSessions).where(eq(bytepodActiveSessions.podId, leftChannelId)),
-                                { podId: leftChannelId, operation: 'cleanupError' }
-                            );
-                        } else {
-                            logger.error(`Failed to cleanup BytePod ${leftChannelId}: ${error}`);
-                        }
-                    }
+                } else if (!hasHumans(channel)) {
+                    await deleteEmptyPod(guild, leftChannelId, channel, leavingUserDuration, newState.client);
                 }
             }
         }
