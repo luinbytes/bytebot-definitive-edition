@@ -1,3 +1,5 @@
+const fs = require('fs');
+const path = require('path');
 const { drizzle } = require('drizzle-orm/better-sqlite3');
 const { getTableConfig } = require('drizzle-orm/sqlite-core');
 const { readMigrationFiles } = require('drizzle-orm/migrator');
@@ -7,7 +9,6 @@ const { drizzleClient } = require('../utils/runtime/drizzleClient');
 const { isValidSQLIdentifier, isValidSQLType } = require('../utils/validationUtil');
 require('dotenv').config();
 
-const { migrate } = require('drizzle-orm/better-sqlite3/migrator');
 
 const sqlite = new Database(process.env.DATABASE_URL || 'sqlite.db');
 
@@ -1952,6 +1953,52 @@ function backfillLegacyWelcome() {
     `).run(Date.now()).changes;
 }
 
+// A statement that only re-adds what an earlier compatibility repair already created.
+const ALREADY_APPLIED = /duplicate column name|already exists/i;
+
+/**
+ * Apply pending Drizzle migrations one at a time, in the same journal format as drizzle-orm's migrator.
+ * Drizzle runs the whole batch in one transaction, so a single failure rolled back every later migration,
+ * and once compatibility repair had added a column, that migration failed on "duplicate column" every boot.
+ * Each migration now commits on its own and tolerates objects a repair already created, so the journal
+ * converges. Any other failure stops at that migration and is reported with its tag.
+ */
+function applyMigrations(migrationsFolder = './drizzle') {
+    const tags = JSON.parse(fs.readFileSync(path.join(migrationsFolder, 'meta', '_journal.json'), 'utf8'))
+        .entries.map(entry => entry.tag);
+    const migrations = readMigrationFiles({ migrationsFolder });
+    sqlite.exec(`CREATE TABLE IF NOT EXISTS "__drizzle_migrations" (
+        id SERIAL PRIMARY KEY,
+        hash text NOT NULL,
+        created_at numeric
+    )`);
+    const last = sqlite.prepare('SELECT created_at FROM "__drizzle_migrations" ORDER BY created_at DESC LIMIT 1').get();
+    const record = sqlite.prepare('INSERT INTO "__drizzle_migrations" ("hash", "created_at") VALUES (?, ?)');
+    const applied = [];
+    for (const [index, migration] of migrations.entries()) {
+        if (last && Number(last.created_at) >= migration.folderMillis) continue;
+        const tag = tags[index] || String(migration.folderMillis);
+        try {
+            sqlite.transaction(() => {
+                for (const statement of migration.sql) {
+                    if (!statement.trim()) continue;
+                    try {
+                        sqlite.exec(statement);
+                    } catch (error) {
+                        if (!ALREADY_APPLIED.test(error.message)) throw error;
+                    }
+                }
+                record.run(migration.hash, migration.folderMillis);
+            })();
+            applied.push(tag);
+        } catch (error) {
+            error.message = `Migration ${tag} failed: ${error.message}`;
+            return { applied, failed: error };
+        }
+    }
+    return { applied, failed: null };
+}
+
 const runMigrations = async () => {
     const logger = require('../utils/logger');
     const config = require('../utils/config');
@@ -1968,15 +2015,12 @@ const runMigrations = async () => {
 
     // Run authoritative migrations before compatibility repairs so fresh databases
     // receive every primary key, unique constraint, and index from the SQL files.
-    try {
-        await migrate(db, { migrationsFolder: './drizzle' });
-        if (dbLoggingEnabled) {
-            logger.info('Database migrations completed successfully', 'Database');
-        }
-    } catch (error) {
-        if (dbLoggingEnabled) {
-            logger.warn(`Drizzle migration warning; applying compatibility repairs: ${error.message}`, 'Database');
-        }
+    const migrationResult = applyMigrations();
+    if (migrationResult.failed) {
+        // Always reported: later migrations wait for this one, so the schema stays behind until it is fixed.
+        logger.error('Database migration stopped; applying compatibility repairs and retrying on next start:', migrationResult.failed);
+    } else if (dbLoggingEnabled) {
+        logger.info(`Database migrations completed successfully (${migrationResult.applied.length} applied)`, 'Database');
     }
 
     // Older installations may predate the migration journal. Preserve their data by
@@ -2000,4 +2044,4 @@ const runMigrations = async () => {
     }
 };
 
-module.exports = { db, sqlite, runMigrations };
+module.exports = { db, sqlite, runMigrations, applyMigrations };

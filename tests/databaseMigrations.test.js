@@ -185,6 +185,41 @@ describe('database migrations', () => {
             }
         });
 
+    test('migrations whose columns a repair already added still apply instead of wedging later ones', async () => {
+        database = require('../src/database');
+        await database.runMigrations();
+        const cutoff = migrationJournal.find(entry => entry.tag === '0040_lifecycle_source_drift').when;
+        database.sqlite.prepare('DELETE FROM __drizzle_migrations WHERE created_at >= ?').run(cutoff);
+        database.sqlite.exec('DROP INDEX IF EXISTS bytepod_active_sessions_pod_idx');
+
+        await database.runMigrations();
+
+        expect(database.sqlite.prepare('SELECT COUNT(*) AS count FROM __drizzle_migrations').get().count)
+            .toBe(migrationJournal.length);
+        expect(database.sqlite.prepare("PRAGMA index_list('bytepod_active_sessions')").all().map(index => index.name))
+            .toContain('bytepod_active_sessions_pod_idx');
+    });
+
+    test('a migration that genuinely fails stops there and is reported by name', async () => {
+        database = require('../src/database');
+        await database.runMigrations();
+        const folder = fs.mkdtempSync(path.join(tempDir, 'drizzle-'));
+        fs.mkdirSync(path.join(folder, 'meta'));
+        const entries = [
+            { idx: 0, version: '6', when: 4102444800000, tag: '9000_broken', breakpoints: true },
+            { idx: 1, version: '6', when: 4102444800001, tag: '9001_after', breakpoints: true }
+        ];
+        fs.writeFileSync(path.join(folder, 'meta', '_journal.json'), JSON.stringify({ version: '7', dialect: 'sqlite', entries }));
+        fs.writeFileSync(path.join(folder, '9000_broken.sql'), 'CREATE TABLE probe_one (id integer);\n--> statement-breakpoint\nINSERT INTO missing_table VALUES (1);');
+        fs.writeFileSync(path.join(folder, '9001_after.sql'), 'CREATE TABLE probe_two (id integer);');
+
+        const result = database.applyMigrations(folder);
+
+        expect(result.applied).toEqual([]);
+        expect(result.failed.message).toContain('Migration 9000_broken failed: no such table: missing_table');
+        expect(database.sqlite.prepare("SELECT name FROM sqlite_master WHERE name IN ('probe_one', 'probe_two')").all()).toEqual([]);
+    });
+
     test('an existing database gains economy scope constraints without data loss', async () => {
         const seed = new Database(process.env.DATABASE_URL);
         seed.exec(`
