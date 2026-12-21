@@ -289,6 +289,8 @@ class MediaService {
     }
 }
 
+const MAX_STUCK_TASKS = 2;
+
 class ProcessingQueue {
     constructor(concurrency = Number(process.env.MEDIA_PROCESSING_CONCURRENCY ?? 1), options = {}) {
         if (![0, 1].includes(concurrency)) throw new Error('Media processing concurrency must be 0 or 1.');
@@ -301,6 +303,8 @@ class ProcessingQueue {
         this.timeoutMs = timeoutMs;
         this.pending = 0;
         this.failed = null;
+        this.stuck = 0;
+        this.stuckFailure = null;
         this.waiting = new Set();
         this.tail = Promise.resolve();
         this.controller = null;
@@ -330,27 +334,39 @@ class ProcessingQueue {
             const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'bytebot-media-'));
             const controller = new AbortController();
             this.controller = controller;
-            const timeout = setTimeout(() => {
+            const cleanup = () => fs.rm(directory, { recursive: true, force: true });
+            const work = Promise.resolve().then(() => task(directory, controller.signal))
+                .then(value => ({ value }), error => ({ error }));
+            let timer;
+            const timedOut = new Promise(resolve => {
+                timer = setTimeout(() => resolve({ timedOut: true }), this.timeoutMs);
+                timer.unref?.();
+            });
+            const outcome = await Promise.race([work, timedOut]);
+            clearTimeout(timer);
+            if (this.controller === controller) this.controller = null;
+            if (outcome.timedOut) {
+                // One slow job only fails itself. The queue moves on, but if jobs keep ignoring the abort
+                // and pile up in the background, stop taking work so they cannot eat the CPU.
                 controller.abort();
-                this.failed = new Error('Media worker is unavailable after a processing timeout; restart ByteBot.');
-                for (const reject of this.waiting) reject(this.failed);
-            }, this.timeoutMs);
-            timeout.unref?.();
-            let value;
-            let error;
-            try {
-                value = await task(directory, controller.signal);
-            } catch (taskError) {
-                error = taskError;
-            } finally {
-                clearTimeout(timeout);
-                if (this.controller === controller) this.controller = null;
-                await fs.rm(directory, { recursive: true, force: true });
+                this.stuck++;
+                if (this.stuck >= MAX_STUCK_TASKS && !this.failed) {
+                    this.failed = this.stuckFailure = new Error('Media processing is paused while earlier jobs that timed out finish.');
+                    for (const reject of this.waiting) reject(this.failed);
+                }
+                fail(new Error('Media processing timed out.'));
+                work.finally(async () => {
+                    this.stuck--;
+                    if (this.failed && this.failed === this.stuckFailure && this.stuck < MAX_STUCK_TASKS) this.failed = null;
+                    await cleanup();
+                });
+                return;
             }
+            await cleanup();
             if (!settled) {
                 settled = true;
-                if (error) rejectResult(error);
-                else resolveResult(value);
+                if (outcome.error) rejectResult(outcome.error);
+                else resolveResult(outcome.value);
             }
         }).catch(error => {
             fail(error);

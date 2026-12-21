@@ -120,7 +120,7 @@ class BirthdayService {
     }
 
     /**
-     * Check if bot missed yesterday's check (was offline)
+     * Run today's check for any guild that has not had it yet (the bot was offline at midnight)
      */
     async checkMissedBirthdays() {
         try {
@@ -131,14 +131,14 @@ class BirthdayService {
                 { enabled: 1 }
             );
 
-            const yesterdayMidnight = new Date();
-            yesterdayMidnight.setUTCHours(0, 0, 0, 0);
-            yesterdayMidnight.setUTCDate(yesterdayMidnight.getUTCDate() - 1);
+            // Anything not checked since today's UTC midnight missed today's run, even after a short outage.
+            const todayMidnight = new Date();
+            todayMidnight.setUTCHours(0, 0, 0, 0);
 
             let missedCount = 0;
 
             for (const config of configs) {
-                if (!config.lastCheck || new Date(config.lastCheck) < yesterdayMidnight) {
+                if (!config.lastCheck || new Date(config.lastCheck) < todayMidnight) {
                     logger.info(`Missed birthday check for guild ${config.guildId}, running now`);
                     await this.checkBirthdaysForGuild(config.guildId);
                     missedCount++;

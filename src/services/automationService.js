@@ -233,12 +233,22 @@ class AutomationService {
         const oldText = oldPresence?.activities?.map(activity => activity.state || activity.name).join(' ') || '';
         const matches = config.strict ? text === config.vanity : text.toLowerCase().includes(String(config.vanity || '').toLowerCase());
         const oldMatches = config.strict ? oldText === config.vanity : oldText.toLowerCase().includes(String(config.vanity || '').toLowerCase());
+        // Only touch roles that need changing: every presence update lands here, and blind removes burn the rate limit.
+        let granted = false;
         for (const roleId of config.roleIds || []) {
             if (!editableRole(member.guild, roleId)) continue;
-            if (matches) await RoleManager.addRole(member, roleId, { reason: 'Vanity reward', logContext: 'vanity' });
-            else await member.roles.remove(roleId, 'Vanity removed').catch(() => null);
+            const has = member.roles.cache.has(roleId);
+            if (matches && !has) {
+                const result = await RoleManager.addRole(member, roleId, { reason: 'Vanity reward', logContext: 'vanity' });
+                if (result.success) granted = true;
+            } else if (!matches && has) {
+                await member.roles.remove(roleId, 'Vanity removed').catch(() => null);
+            }
         }
-        if (matches && !oldMatches && config.channelId) {
+        // After a restart the old presence is unknown, so announce only when a reward role was really new,
+        // or when there are no reward roles and we saw the status change ourselves.
+        const newlySupporting = (config.roleIds || []).length ? granted : Boolean(oldPresence) && !oldMatches;
+        if (matches && newlySupporting && config.channelId) {
             const channel = member.guild.channels.cache.get(config.channelId);
             if (channel) await sendPayload(channel, payloadFor(config.message || '{user} is supporting {vanity}', { member, guild: member.guild, channel, vanity: config.vanity }), `Vanity reward ${member.user.username}`).catch(() => null);
         }

@@ -8,8 +8,10 @@ const { fetchMember, fetchChannel, safeDMUser } = require('../utils/discordApiUt
 
 // Max safe timeout for setTimeout (24.8 days in ms)
 const MAX_SAFE_TIMEOUT = 2147483647;
-const GRACE_PERIOD = 5 * 60 * 1000; // 5 minutes
-const RETRY_DELAY = 60 * 1000;
+// Overdue reminders are still delivered (marked late) for a week; a restart or short outage shouldn't eat them.
+const GRACE_PERIOD = 7 * 24 * 60 * 60 * 1000;
+// Undeliverable reminders back off and then give up instead of retrying every minute forever.
+const RETRY_DELAYS = [60 * 1000, 5 * 60 * 1000, 15 * 60 * 1000, 60 * 60 * 1000, 6 * 60 * 60 * 1000];
 
 /**
  * ReminderService - Handles scheduled user notifications
@@ -25,6 +27,7 @@ class ReminderService {
     constructor(client) {
         this.client = client;
         this.activeTimers = new Map(); // reminderId -> timeoutId
+        this.deliveryAttempts = new Map(); // reminderId -> failed deliveries since this process started
         this.longDelayChecks = new Map(); // reminderId -> intervalId
 
         // Cleanup on process exit
@@ -84,6 +87,8 @@ class ReminderService {
      * Schedule a reminder
      */
     scheduleReminder(reminder) {
+        if (this.activeTimers.has(reminder.id)) clearTimeout(this.activeTimers.get(reminder.id));
+        this.activeTimers.delete(reminder.id);
         const delay = reminder.triggerAt - Date.now();
 
         if (delay <= 0) {
@@ -133,10 +138,11 @@ class ReminderService {
             }
 
             const reminder = result[0];
+            const lateMs = Date.now() - new Date(reminder.triggerAt).getTime();
 
             // Build embed
             const embed = embeds.brand('⏰ Reminder', reminder.message);
-            embed.setFooter({ text: `Set ${this.getRelativeTime(reminder.createdAt)}` });
+            embed.setFooter({ text: `Set ${this.getRelativeTime(reminder.createdAt)}${lateMs > 5 * 60 * 1000 ? ' • Delivered late' : ''}` });
             embed.setTimestamp(reminder.createdAt);
 
             // Determine where to send
@@ -150,7 +156,14 @@ class ReminderService {
             }
 
             if (!delivered) {
-                const retryAt = new Date(Date.now() + RETRY_DELAY);
+                const attempt = this.deliveryAttempts.get(reminderId) || 0;
+                if (attempt >= RETRY_DELAYS.length) {
+                    this.deliveryAttempts.delete(reminderId);
+                    logger.warn(`Reminder ${reminderId} could not be delivered after ${attempt + 1} attempts; giving up`);
+                    return false;
+                }
+                this.deliveryAttempts.set(reminderId, attempt + 1);
+                const retryAt = new Date(Date.now() + RETRY_DELAYS[attempt]);
                 await dbLog.update('reminders',
                     () => db.update(reminders)
                         .set({ active: true, triggerAt: retryAt })
@@ -158,13 +171,14 @@ class ReminderService {
                     { reminderId, operation: 'retryDelivery' }
                 );
                 this.scheduleReminder({ ...reminder, active: true, triggerAt: retryAt });
-                logger.warn(`Reminder ${reminderId} delivery failed; retrying in 60s`);
+                logger.warn(`Reminder ${reminderId} delivery failed; retrying in ${Math.round(RETRY_DELAYS[attempt] / 1000)}s`);
                 return false;
             }
 
             logger.info(`Fired reminder ${reminderId} for user ${reminder.userId}`);
 
             // Clear from active timers
+            this.deliveryAttempts.delete(reminderId);
             this.activeTimers.delete(reminderId);
             this.longDelayChecks.delete(reminderId);
             return true;

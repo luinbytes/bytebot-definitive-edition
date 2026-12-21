@@ -418,6 +418,31 @@ describe('starboard updates through Discord and disposable database boundaries',
         expect(db.select().from(starboardMessages).get().starboardMessageId).toBe('replacement-post');
     });
 
+    test('does not repost from an NSFW thread or a private channel, and a failed board fetch keeps starboard on', async () => {
+        const { service, reaction, users, source, board, client, message } = fixture;
+        const { PermissionFlagsBits } = require('discord.js');
+        source.isThread = () => true;
+        source.parent = { nsfw: true };
+        await service.handleReactionAdd(reaction, users[0]);
+        await jest.advanceTimersByTimeAsync(2000);
+        expect(board.send).not.toHaveBeenCalled();
+
+        source.isThread = () => false;
+        delete source.parent;
+        message.guild.roles = { everyone: { id: 'guild-1' } };
+        board.permissionsFor = () => ({ has: () => true });
+        source.permissionsFor = () => ({ has: permission => permission !== PermissionFlagsBits.ViewChannel });
+        await service.handleReactionAdd(reaction, users[0]);
+        await jest.advanceTimersByTimeAsync(2000);
+        expect(board.send).not.toHaveBeenCalled();
+
+        delete source.permissionsFor;
+        delete board.permissionsFor;
+        client.channels.fetch.mockImplementationOnce(async () => { throw Object.assign(new Error('Service unavailable'), { code: 0 }); });
+        await service.postToStarboard(message, 3, { channelId: board.id, emoji: '⭐' });
+        expect(db.select().from(starboardConfig).get().enabled).toBe(true);
+    });
+
     test('preserves the original-message deletion warning', async () => {
         const { service, message, posted } = fixture;
         seedEntry();

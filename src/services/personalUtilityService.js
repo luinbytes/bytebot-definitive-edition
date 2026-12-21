@@ -1,3 +1,4 @@
+const { PermissionFlagsBits } = require('discord.js');
 const { and, desc, eq, inArray } = require('drizzle-orm');
 const { db } = require('../database');
 const { afkStatuses, diaryEntries, personalSettings } = require('../database/schema');
@@ -136,7 +137,11 @@ async function handleAfkMessage(message, clearedStatus) {
         const settings = await getSettings(user.id);
         const fallback = `<@${user.id}> is AFK: **${afk.status}** — since <t:${Math.floor(afk.setAt / 1000)}:R>.`;
         let payload = { content: fallback, allowedMentions: SAFE_MENTIONS };
-        if (settings?.afkTemplate) {
+        // A custom template is the AFK user's own content, so only use it where they could post embeds themselves.
+        const authorMember = message.guild?.members?.cache?.get(user.id) || null;
+        const canUseTemplate = !message.guild || Boolean(authorMember
+            && message.channel?.permissionsFor?.(authorMember)?.has([PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks]));
+        if (settings?.afkTemplate && canUseTemplate) {
             try {
                 payload = renderScript(settings.afkTemplate, {
                     user,
