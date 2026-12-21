@@ -272,6 +272,29 @@ describe('LevelAnalyticsService', () => {
         ]);
     });
 
+    test('a voice event only settles sessions in the channels it touched', () => {
+        const member = id => ({ id, user: { id, bot: false }, roles: { cache: new Map() } });
+        const cache = new Map();
+        const guild = { id: 'guild1', voiceStates: { cache } };
+        const states = [['a', 'voice1'], ['b', 'voice2'], ['c', 'voice2']].map(([id, channelId]) =>
+            ({ guild, member: member(id), channelId, mute: false, deaf: false }));
+        for (const state of states) {
+            cache.set(state.member.id, state);
+            service.reconcileVoiceState({ guild, member: state.member, channelId: null }, state);
+        }
+        const observed = () => Object.fromEntries(database.sqlite.prepare(
+            "SELECT user_id, last_observed_at FROM level_voice_sessions WHERE guild_id = 'guild1'").all()
+            .map(row => [row.user_id, row.last_observed_at]));
+        const before = observed();
+
+        now += 61_000;
+        const muted = { ...states[0], mute: true };
+        cache.set('a', muted);
+        service.reconcileVoiceState(states[0], muted);
+
+        expect(observed()).toEqual({ a: now, b: before.b, c: before.c });
+    });
+
     test('voice transitions settle eligible peer time exactly once', () => {
         const first = { id: 'user1', user: { id: 'user1', bot: false }, roles: { cache: new Map() } };
         const second = { id: 'user2', user: { id: 'user2', bot: false }, roles: { cache: new Map() } };

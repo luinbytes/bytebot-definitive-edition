@@ -1,0 +1,1 @@
+CREATE INDEX `reaction_placements_added_idx` ON `reaction_placements` (`added_at`);

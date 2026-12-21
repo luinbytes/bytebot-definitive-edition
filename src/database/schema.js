@@ -1379,7 +1379,11 @@ const reactionPlacements = sqliteTable('reaction_placements', {
     userId: text('user_id').notNull(),
     emoji: text('emoji').notNull(),
     addedAt: integer('added_at').notNull()
-}, table => ({ pk: primaryKey({ columns: [table.guildId, table.messageId, table.userId, table.emoji] }) }));
+}, table => ({
+    pk: primaryKey({ columns: [table.guildId, table.messageId, table.userId, table.emoji] }),
+    // Retention pruning deletes by age.
+    addedIdx: index('reaction_placements_added_idx').on(table.addedAt)
+}));
 
 const levelVoiceSessions = sqliteTable('level_voice_sessions', {
     guildId: text('guild_id').notNull(),

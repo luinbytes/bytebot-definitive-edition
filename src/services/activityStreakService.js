@@ -10,7 +10,7 @@ const {
     guilds,
     users
 } = require('../database/schema');
-const { eq, and, or, lt, isNull, desc, sql } = require('drizzle-orm');
+const { eq, and, or, lt, gte, isNull, desc, sql } = require('drizzle-orm');
 const { PermissionFlagsBits, escapeMarkdown } = require('discord.js');
 const logger = require('../utils/logger');
 const embeds = require('../utils/embeds');
@@ -38,6 +38,8 @@ for (const { id, category, checkType, criteria } of CORE_ACHIEVEMENTS) {
  * Achievement Manager - Loads and caches achievement definitions from database
  * Cache expires every hour to stay fresh with any definition updates
  */
+const MISSED_ACHIEVEMENT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
 class AchievementManager {
     constructor() {
         this.achievements = new Map(); // id -> achievement definition
@@ -400,8 +402,10 @@ class ActivityStreakService {
     async checkMissedDays() {
         try {
             const allStreaks = await dbLog.select('activityStreaks',
+                // Only live streaks can miss a day; reconcileMissedStreakDays skips the rest anyway.
                 () => db.select()
-                    .from(activityStreaks),
+                    .from(activityStreaks)
+                    .where(sql`${activityStreaks.currentStreak} > 0`),
                 { operation: 'checkMissedDays' }
             );
 
@@ -432,47 +436,43 @@ class ActivityStreakService {
         try {
             logger.info('Checking for achievements earned while bot was offline...');
 
-            // Get all users with activity data
+            // Activity is only recorded while the bot runs, so only members active recently can have an
+            // unchecked milestone. Checking everyone on every restart does not scale with old servers.
+            const since = new Date(Date.now() - MISSED_ACHIEVEMENT_WINDOW_MS);
             const allStreaks = await dbLog.select('activityStreaks',
-                () => db.select()
-                    .from(activityStreaks),
+                () => db.select({ userId: activityStreaks.userId, guildId: activityStreaks.guildId })
+                    .from(activityStreaks)
+                    .where(gte(activityStreaks.updatedAt, since)),
                 { operation: 'processMissedAchievements' }
             );
+            const countFor = streak => db.select({ count: sql`count(*)` })
+                .from(activityAchievements)
+                .where(and(
+                    eq(activityAchievements.userId, streak.userId),
+                    eq(activityAchievements.guildId, streak.guildId)
+                ))
+                .get().count;
 
             let checkedUsers = 0;
             let awardsGranted = 0;
 
             for (const streak of allStreaks) {
                 try {
-                    const beforeCount = await dbLog.select('activityAchievements',
-                        () => db.select()
-                            .from(activityAchievements)
-                            .where(and(
-                                eq(activityAchievements.userId, streak.userId),
-                                eq(activityAchievements.guildId, streak.guildId)
-                            )),
-                        { userId: streak.userId, guildId: streak.guildId, operation: 'before' }
-                    );
+                    const beforeCount = countFor(streak);
 
                     // Check all achievements for this user
                     await this.checkAllAchievements(streak.userId, streak.guildId);
 
-                    const afterCount = await dbLog.select('activityAchievements',
-                        () => db.select()
-                            .from(activityAchievements)
-                            .where(and(
-                                eq(activityAchievements.userId, streak.userId),
-                                eq(activityAchievements.guildId, streak.guildId)
-                            )),
-                        { userId: streak.userId, guildId: streak.guildId, operation: 'after' }
-                    );
+                    const afterCount = countFor(streak);
 
-                    const newAchievements = afterCount.length - beforeCount.length;
+                    const newAchievements = afterCount - beforeCount;
                     if (newAchievements > 0) {
                         awardsGranted += newAchievements;
                     }
 
                     checkedUsers++;
+                    // Let messages and interactions through between batches.
+                    if (checkedUsers % 100 === 0) await new Promise(resolve => setImmediate(resolve));
                 } catch (error) {
                     logger.debug(`Error checking achievements for user ${streak.userId}:`, error.message);
                 }
@@ -539,8 +539,10 @@ class ActivityStreakService {
             await this.resetMonthlyFreezes();
 
             const allStreaks = await dbLog.select('activityStreaks',
+                // Only live streaks can miss a day; reconcileMissedStreakDays skips the rest anyway.
                 () => db.select()
-                    .from(activityStreaks),
+                    .from(activityStreaks)
+                    .where(sql`${activityStreaks.currentStreak} > 0`),
                 { operation: 'processDailyStreaks' }
             );
 

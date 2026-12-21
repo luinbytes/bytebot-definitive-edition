@@ -21,7 +21,8 @@ module.exports = {
         // Guild only (auto-responder doesn't work in DMs)
         if (!message.guild) return;
 
-        let clearedAfk;
+        // null, not undefined, if the clear fails, so a failure does not run the AFK handler for every message.
+        let clearedAfk = null;
         try { clearedAfk = await clearAfk(message.author.id); }
         catch (error) { logger.error('AFK clear error:', error); }
 

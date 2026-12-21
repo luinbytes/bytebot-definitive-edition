@@ -441,8 +441,12 @@ class LevelAnalyticsService {
         const guild = newState?.guild || oldState?.guild;
         if (!guild?.id) return { settledSeconds: 0, xpAwarded: 0 };
         const now = this.now();
+        // Only the channels this event touched can change anyone's eligibility (peer counts are per
+        // channel), so settle those and the member who moved instead of everyone in voice.
+        const channelIds = [...new Set([oldState?.channelId, newState?.channelId].filter(Boolean))];
+        const movedUserId = newState?.member?.id || oldState?.member?.id || newState?.id || oldState?.id || null;
         const states = [...(guild.voiceStates?.cache?.values?.() || [])]
-            .filter(state => state.channelId && !state.member?.user?.bot);
+            .filter(state => state.channelId && !state.member?.user?.bot && channelIds.includes(state.channelId));
 
         return this.sqlite.transaction(() => {
             this.sqlite.prepare(`INSERT OR IGNORE INTO level_configs (guild_id, updated_at) VALUES (?, ?)`)
@@ -472,7 +476,8 @@ class LevelAnalyticsService {
 
             const sessions = this.sqlite.prepare(`
                 SELECT * FROM level_voice_sessions WHERE guild_id = ?
-            `).all(guild.id);
+                  AND (user_id = ? OR channel_id IN (SELECT value FROM json_each(?)))
+            `).all(guild.id, movedUserId, JSON.stringify(channelIds));
             for (const session of sessions) {
                 let remainder = session.remainder_seconds;
                 let sessionAwarded = session.awarded_xp;

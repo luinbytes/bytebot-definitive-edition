@@ -66,9 +66,18 @@ async function setAfkTemplate(userId, template) {
         .returning().get();
 }
 
+// Who is AFK, mirrored in memory so the per message check does not hit the database for everyone else.
+// Loaded once from the table; every write below goes through these functions and keeps it in step.
+let afkUsers = null;
+function knownAfkUsers() {
+    if (!afkUsers) afkUsers = new Set(db.select({ userId: afkStatuses.userId }).from(afkStatuses).all().map(row => row.userId));
+    return afkUsers;
+}
+
 async function setAfk(userId, status = 'AFK', setAt = Date.now()) {
     const value = String(status || 'AFK').trim() || 'AFK';
     if (value.length > 25) throw new Error('AFK status can contain at most 25 characters.');
+    knownAfkUsers().add(userId);
     return db.insert(afkStatuses).values({ userId, status: value, setAt })
         .onConflictDoUpdate({ target: afkStatuses.userId, set: { status: value, setAt } })
         .returning().get();
@@ -79,6 +88,9 @@ async function getAfk(userId) {
 }
 
 async function clearAfk(userId) {
+    const known = knownAfkUsers();
+    if (!known.has(userId)) return null;
+    known.delete(userId);
     return db.delete(afkStatuses).where(eq(afkStatuses.userId, userId)).returning().get() || null;
 }
 
@@ -123,7 +135,8 @@ async function handleAfkMessage(message, clearedStatus) {
     if (message.mentions?.repliedUser) mentioned.set(message.mentions.repliedUser.id, message.mentions.repliedUser);
     mentioned.delete(message.author.id);
 
-    const users = [...mentioned.values()];
+    const known = knownAfkUsers();
+    const users = [...mentioned.values()].filter(user => known.has(user.id));
     if (!users.length) return;
     const active = await db.select().from(afkStatuses)
         .where(inArray(afkStatuses.userId, users.map(user => user.id))).all();
