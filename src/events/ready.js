@@ -5,7 +5,7 @@ const { bytepodActiveSessions, bytepods } = require('../database/schema');
 const { eq, and, isNull } = require('drizzle-orm');
 const { dbLog } = require('../utils/dbLogger');
 const { resumeOwnershipTransfer } = require('./voiceStateUpdate');
-const { finalizeVoiceSession } = require('../utils/voice/voiceSessionFinalize');
+const { finalizeVoiceSession, touchActiveSessions, recoveredSessionEnd, SESSION_SEEN_INTERVAL_MS } = require('../utils/voice/voiceSessionFinalize');
 const {
     reclaimReservationsSinceBoot, endReclaimRecovery, scheduleOwnerReconcile, withPodLock
 } = require('../utils/voice/bytepodOwnershipState');
@@ -207,7 +207,7 @@ module.exports = {
                     );
                     if (guildResult.missing) {
                         // Guild no longer accessible, cleanup session
-                        await finalizeVoiceSession(session, client);
+                        await finalizeVoiceSession(session, client, recoveredSessionEnd(session));
                         finalized++;
                         continue;
                     }
@@ -219,7 +219,7 @@ module.exports = {
                     );
                     if (channelResult.missing) {
                         // Channel deleted while bot was offline, finalize session
-                        await finalizeVoiceSession(session, client);
+                        await finalizeVoiceSession(session, client, recoveredSessionEnd(session));
                         finalized++;
                         continue;
                     }
@@ -228,7 +228,7 @@ module.exports = {
                     const member = channel.members.get(session.userId);
                     if (!member) {
                         // User left while bot was offline, finalize session
-                        await finalizeVoiceSession(session, client);
+                        await finalizeVoiceSession(session, client, recoveredSessionEnd(session));
                         finalized++;
                     } else {
                         // User is still in channel, session continues
@@ -245,6 +245,18 @@ module.exports = {
         } catch (e) {
             logger.error(`Failed to validate BytePod sessions on startup: ${e}`);
         }
+
+        // Mark open sessions as seen from now on, so the next restart credits only time the bot was up.
+        // Started after recovery so it cannot overwrite the marks recovery reads.
+        const markSessionsSeen = () => {
+            try {
+                touchActiveSessions();
+            } catch (error) {
+                logger.error('Failed to mark BytePod sessions as seen:', error);
+            }
+        };
+        markSessionsSeen();
+        scheduleReadyTask(client, markSessionsSeen, SESSION_SEEN_INTERVAL_MS, true);
 
         // --- Validate BytePod Channels (Cleanup orphans & empty pods) ---
         try {

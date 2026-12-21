@@ -3,9 +3,21 @@ const { bytepodActiveSessions, bytepodVoiceStats } = require('../../database/sch
 const { eq, and, sql } = require('drizzle-orm');
 const logger = require('../logger');
 
+// How often open sessions are marked as seen; a restart credits at most this much past the last mark.
+const SESSION_SEEN_INTERVAL_MS = 60 * 1000;
+
+function touchActiveSessions(now = Date.now()) {
+    return db.update(bytepodActiveSessions).set({ lastSeenAt: now }).run().changes;
+}
+
+// When a session found after a restart really ended: shortly after it was last seen, never later than now.
+function recoveredSessionEnd(session, now = Date.now()) {
+    return session.lastSeenAt == null ? now : Math.min(now, session.lastSeenAt + SESSION_SEEN_INTERVAL_MS);
+}
+
 // Finalize a voice session and update stats. Callers may omit client (ready recovery).
-async function finalizeVoiceSession(session, client) {
-    const durationSeconds = Math.floor((Date.now() - session.startTime) / 1000);
+async function finalizeVoiceSession(session, client, endedAt = Date.now()) {
+    const durationSeconds = Math.max(0, Math.floor((endedAt - session.startTime) / 1000));
 
     // One transaction: whoever deletes the session row credits it, so a racing second finalize adds nothing.
     const credited = db.transaction(tx => {
@@ -47,4 +59,4 @@ async function finalizeVoiceSession(session, client) {
     return durationSeconds;
 }
 
-module.exports = { finalizeVoiceSession };
+module.exports = { finalizeVoiceSession, touchActiveSessions, recoveredSessionEnd, SESSION_SEEN_INTERVAL_MS };
