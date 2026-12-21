@@ -608,13 +608,30 @@ class GuildBackupService {
         }
 
         if (plan.sections.includes('emojis')) {
+            const kept = [];
             const missing = backup.payload.emojis.filter(emoji => {
                 const live = liveMatch(guild, backup, 'emojis', emoji);
-                if (live) reused.emojis.add(live.id);
+                if (live) {
+                    reused.emojis.add(live.id);
+                    kept.push([emoji, live]);
+                }
                 return !live;
             });
             // Expression slots are capped, so stale ones are cleared first. They are in the snapshot.
-            if (mode === 'destructive') await removeStale('emojis');
+            if (mode === 'destructive') {
+                await removeStale('emojis');
+                // Kept emojis get their saved name and role restrictions back, pointing at any recreated roles.
+                for (const [emoji, live] of kept) {
+                    try {
+                        const roles = emoji.roleSourceIds.map(sourceId => roleIds.get(sourceId) || guild.roles.cache.get(sourceId)?.id);
+                        if (roles.some(role => !role)) throw new Error('A restricted role was not restored.');
+                        await live.edit({ name: emoji.name, roles, reason });
+                        updated.emojis++;
+                    } catch (error) {
+                        failures.push({ section: 'emojis', name: emoji.name, error: error.message });
+                    }
+                }
+            }
             for (const emoji of missing) {
                 try {
                     const roles = emoji.roleSourceIds.map(sourceId => roleIds.get(sourceId) || guild.roles.cache.get(sourceId)?.id)

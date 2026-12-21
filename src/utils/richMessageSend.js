@@ -16,10 +16,11 @@ async function sendRichMessage(interaction, payload) {
     }
     if (access.has(PermissionFlagsBits.ManageMessages)) {
         await channel.send(payload);
-    } else {
-        await interaction.followUp(payload);
+        return interaction.editReply('Rich message sent.');
     }
-    return interaction.editReply('Rich message sent.');
+    // The first follow up after a defer would replace the private "thinking" reply, so finish that first.
+    await interaction.editReply('Rich message sent.');
+    return interaction.followUp(payload);
 }
 
 module.exports = { sendRichMessage };

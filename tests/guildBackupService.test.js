@@ -670,6 +670,30 @@ describe('guild backups', () => {
         expect(snapshot.payload.roles.map(role => role.sourceId)).toEqual(expect.arrayContaining(['role1', 'stale-role']));
     });
 
+    test('destructive restore points a kept emoji at the recreated version of its restricted role', async () => {
+        const vip = { id: 'vip', name: 'VIP', managed: false, editable: true, position: 1, color: 0,
+            permissions: { bitfield: 0n }, hoist: false, mentionable: false };
+        const emoji = { id: 'emoji1', name: 'wave', managed: false, animated: false, url: 'https://cdn.example/wave.png',
+            roles: { cache: new Map([['vip', vip]]) }, edit: jest.fn(async () => {}), delete: jest.fn() };
+        const guild = {
+            id: 'guild1', ownerId: 'admin1',
+            members: { fetch: jest.fn().mockResolvedValue({ id: 'admin1' }), me: { permissions: { has: () => true }, roles: { highest: { position: 100 } } } },
+            roles: { everyone: { id: 'guild1' }, cache: new Map([[vip.id, vip]]), create: jest.fn(async () => ({ id: 'vip-new' })) },
+            channels: { cache: new Map(), create: jest.fn() },
+            emojis: { cache: new Map([[emoji.id, emoji]]), create: jest.fn() }, stickers: { cache: new Map(), create: jest.fn() }
+        };
+        service.create({ guild, creatorId: 'admin1', name: 'Base' });
+        guild.roles.cache.delete('vip');
+        emoji.name = 'renamed';
+
+        const result = await service.restore({ guild, creatorId: 'admin1', id: 'backup-1', mode: 'destructive',
+            sections: ['roles', 'emojis'], confirmed: true });
+
+        expect(result.failures).toEqual([]);
+        expect(guild.emojis.create).not.toHaveBeenCalled();
+        expect(emoji.edit).toHaveBeenCalledWith(expect.objectContaining({ name: 'wave', roles: ['vip-new'] }));
+    });
+
     test('destructive restore keeps the old roles when any replacement role fails', async () => {
         const source = {
             id: 'guild1', roles: { cache: new Map([['role1', { id: 'role1', name: 'Helpers', managed: false, position: 1,

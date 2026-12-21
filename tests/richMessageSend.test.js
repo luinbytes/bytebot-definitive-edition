@@ -31,6 +31,7 @@ describe('rich message sending', () => {
         await sendRichMessage(interaction, payload);
         expect(channel.send).not.toHaveBeenCalled();
         expect(interaction.followUp).toHaveBeenCalledWith(payload);
+        expect(interaction.editReply.mock.invocationCallOrder[0]).toBeLessThan(interaction.followUp.mock.invocationCallOrder[0]);
     });
 
     test('a member who can manage messages may post a clean bot message', async () => {
