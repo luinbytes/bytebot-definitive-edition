@@ -1,7 +1,6 @@
 const fs = require('fs');
 const path = require('path');
 const { drizzle } = require('drizzle-orm/better-sqlite3');
-const { is, SQL } = require('drizzle-orm');
 const { getTableConfig } = require('drizzle-orm/sqlite-core');
 const { readMigrationFiles } = require('drizzle-orm/migrator');
 const Database = require('better-sqlite3');
@@ -47,84 +46,6 @@ function tableExists(tableName) {
 
 function sqlIdentifier(identifier) {
     return `"${identifier.replace(/"/g, '""')}"`;
-}
-
-function sqlDefault(value) {
-    if (is(value, SQL)) {
-        const query = db.dialect.sqlToQuery(value);
-        if (query.params.length) throw new Error('Fresh-schema defaults must not use parameters');
-        return query.sql;
-    }
-    if (value instanceof Date) return String(value.getTime());
-    if (typeof value === 'boolean') return value ? '1' : '0';
-    if (typeof value === 'number') return String(value);
-    return `'${String(value).replace(/'/g, "''")}'`;
-}
-
-function createFreshSchema() {
-    const tables = Object.values(schema).map(table => getTableConfig(table));
-    const migrations = readMigrationFiles({ migrationsFolder: './drizzle' });
-
-    sqlite.transaction(() => {
-        for (const table of tables) {
-            const compositePrimaryKeys = table.primaryKeys.map(key => key.columns);
-            const definitions = table.columns.map(column => {
-                const parts = [sqlIdentifier(column.name), column.getSQLType()];
-                if (column.primary) parts.push('PRIMARY KEY');
-                if (column.autoIncrement) parts.push('AUTOINCREMENT');
-                if (column.notNull) parts.push('NOT NULL');
-                if (column.default !== undefined) parts.push('DEFAULT', sqlDefault(column.default));
-                return parts.join(' ');
-            });
-
-            for (const columns of compositePrimaryKeys) {
-                definitions.push(`PRIMARY KEY (${columns.map(column => sqlIdentifier(column.name)).join(', ')})`);
-            }
-            for (const constraint of table.uniqueConstraints) {
-                definitions.push(`UNIQUE (${constraint.columns.map(column => sqlIdentifier(column.name)).join(', ')})`);
-            }
-            for (const constraint of table.checks) {
-                const query = db.dialect.sqlToQuery(constraint.value);
-                if (query.params.length) throw new Error(`Fresh-schema check ${constraint.name} must not use parameters`);
-                definitions.push(`CONSTRAINT ${sqlIdentifier(constraint.name)} CHECK (${query.sql.replaceAll(`${sqlIdentifier(table.name)}.`, '')})`);
-            }
-            for (const foreignKey of table.foreignKeys) {
-                const reference = foreignKey.reference();
-                const foreignTableName = reference.foreignTable[Symbol.for('drizzle:Name')];
-                const onDelete = foreignKey.onDelete ? ` ON DELETE ${foreignKey.onDelete.toUpperCase()}` : '';
-                const onUpdate = foreignKey.onUpdate ? ` ON UPDATE ${foreignKey.onUpdate.toUpperCase()}` : '';
-                definitions.push(`CONSTRAINT ${sqlIdentifier(foreignKey.getName())} FOREIGN KEY (${reference.columns.map(column => sqlIdentifier(column.name)).join(', ')}) REFERENCES ${sqlIdentifier(foreignTableName)} (${reference.foreignColumns.map(column => sqlIdentifier(column.name)).join(', ')})${onDelete}${onUpdate}`);
-            }
-
-            sqlite.exec(`CREATE TABLE ${sqlIdentifier(table.name)} (${definitions.join(', ')})`);
-        }
-
-        for (const table of tables) {
-            for (const index of table.indexes) {
-                const unique = index.config.unique ? 'UNIQUE ' : '';
-                const columns = index.config.columns.map(column => sqlIdentifier(column.name)).join(', ');
-                let where = '';
-                if (index.config.where) {
-                    const query = db.dialect.sqlToQuery(index.config.where);
-                    if (query.params.length) throw new Error(`Fresh-schema index ${index.config.name} must not use parameters`);
-                    where = ` WHERE ${query.sql.replaceAll(`${sqlIdentifier(table.name)}.`, '')}`;
-                }
-                sqlite.exec(`CREATE ${unique}INDEX ${sqlIdentifier(index.config.name)} ON ${sqlIdentifier(table.name)} (${columns})${where}`);
-            }
-        }
-
-        sqlite.exec(`CREATE TABLE "__drizzle_migrations" (
-            id SERIAL PRIMARY KEY,
-            hash TEXT NOT NULL,
-            created_at NUMERIC
-        )`);
-        const recordMigration = sqlite.prepare(
-            'INSERT INTO "__drizzle_migrations" (hash, created_at) VALUES (?, ?)'
-        );
-        for (const migration of migrations) {
-            recordMigration.run(migration.hash, migration.folderMillis);
-        }
-    })();
 }
 
 function hasApplicationTables() {
@@ -1978,6 +1899,11 @@ function backfillLegacyWelcome() {
 
 // A statement that only re-adds what an earlier compatibility repair already created.
 const ALREADY_APPLIED = /duplicate column name|already exists/i;
+// History up to migration 0046, still run for installs that are behind it.
+const LEGACY_MIGRATIONS = './drizzle/legacy';
+// One baseline generated from schema.js: builds every fresh database, and on an upgraded one creates
+// only what is missing. New migrations go here.
+const BASELINE_MIGRATIONS = './drizzle';
 // Drizzle's table rebuild: copy the listed columns into __new_<table>, then drop the original.
 const TABLE_REBUILD = /^\s*INSERT INTO `__new_([^`]+)`\s*\(([^)]*)\)\s*SELECT[\s\S]*FROM `([^`]+)`/i;
 
@@ -1985,9 +1911,11 @@ function columnsDroppedByRebuild(statement) {
     const rebuild = TABLE_REBUILD.exec(statement);
     if (!rebuild) return null;
     const copied = new Set(rebuild[2].split(',').map(column => column.trim().replace(/^["`]|["`]$/g, '')));
+    // Only a column the current schema still has is data loss; history may drop columns on purpose.
+    const current = new Set(Object.keys(expectedSchema[rebuild[3]] || {}));
     const dropped = sqlite.prepare(`PRAGMA table_info(${sqlIdentifier(rebuild[3])})`).all()
         .map(column => column.name)
-        .filter(column => !copied.has(column));
+        .filter(column => !copied.has(column) && current.has(column));
     return dropped.length ? { table: rebuild[3], dropped } : null;
 }
 
@@ -1998,7 +1926,7 @@ function columnsDroppedByRebuild(statement) {
  * Each migration now commits on its own and tolerates objects a repair already created, so the journal
  * converges. Any other failure stops at that migration and is reported with its tag.
  */
-function applyMigrations(migrationsFolder = './drizzle') {
+function applyMigrations(migrationsFolder = LEGACY_MIGRATIONS, { legacy = migrationsFolder === LEGACY_MIGRATIONS } = {}) {
     const tags = JSON.parse(fs.readFileSync(path.join(migrationsFolder, 'meta', '_journal.json'), 'utf8'))
         .entries.map(entry => entry.tag);
     const migrations = readMigrationFiles({ migrationsFolder });
@@ -2010,7 +1938,7 @@ function applyMigrations(migrationsFolder = './drizzle') {
     const last = sqlite.prepare('SELECT created_at FROM "__drizzle_migrations" ORDER BY created_at DESC LIMIT 1').get();
     // A populated database with no journal predates migrations; replaying history over it would rebuild
     // newer tables from old column lists. Compatibility repair brings it up to date instead.
-    if (!last && hasApplicationTables()) return { applied: [], failed: null, unjournalled: true };
+    if (legacy && !last && hasApplicationTables()) return { applied: [], failed: null, unjournalled: true };
     const record = sqlite.prepare('INSERT INTO "__drizzle_migrations" ("hash", "created_at") VALUES (?, ?)');
     const applied = [];
     for (const [index, migration] of migrations.entries()) {
@@ -2048,24 +1976,26 @@ const runMigrations = async () => {
     const dbLoggingEnabled = config.logging?.database !== false;
 
     if (!hasApplicationTables()) {
-        createFreshSchema();
-        if (dbLoggingEnabled) {
-            logger.info('Fresh database schema created successfully', 'Database');
-        }
+        const created = applyMigrations(BASELINE_MIGRATIONS, { legacy: false });
+        if (created.failed) throw created.failed;
+        if (dbLoggingEnabled) logger.info('Fresh database schema created successfully', 'Database');
         return;
     }
 
-    // Run authoritative migrations before compatibility repairs so fresh databases
-    // receive every primary key, unique constraint, and index from the SQL files.
-    const migrationResult = applyMigrations();
-    if (migrationResult.failed) {
+    const legacy = applyMigrations(LEGACY_MIGRATIONS);
+    if (legacy.failed) {
         // Always reported: later migrations wait for this one, so the schema stays behind until it is fixed.
-        logger.error('Database migration stopped; applying compatibility repairs and retrying on next start:', migrationResult.failed);
-    } else if (migrationResult.unjournalled) {
+        logger.error('Database migration stopped; applying compatibility repairs and retrying on next start:', legacy.failed);
+    } else if (legacy.unjournalled) {
         if (dbLoggingEnabled) logger.info('Database has no migration journal; relying on compatibility repairs', 'Database');
     } else if (dbLoggingEnabled) {
-        logger.info(`Database migrations completed successfully (${migrationResult.applied.length} applied)`, 'Database');
+        logger.info(`Database migrations completed successfully (${legacy.applied.length} applied)`, 'Database');
     }
+
+    // The baseline waits for history: recording it would mark the rest of history as applied.
+    // Tried before repair so tables it creates keep their constraints, and again after repair
+    // when an index needed a column only repair adds.
+    let baseline = legacy.failed ? null : applyMigrations(BASELINE_MIGRATIONS, { legacy: false });
 
     // Older installations may predate the migration journal. Preserve their data by
     // adding missing tables/columns after the migration attempt instead of rebuilding.
@@ -2086,6 +2016,9 @@ const runMigrations = async () => {
         }
         throw error;
     }
+
+    if (baseline?.failed) baseline = applyMigrations(BASELINE_MIGRATIONS, { legacy: false });
+    if (baseline?.failed) logger.error('Database baseline migration failed; retrying on next start:', baseline.failed);
 };
 
-module.exports = { db, sqlite, runMigrations, applyMigrations };
+module.exports = { db, sqlite, runMigrations, applyMigrations, LEGACY_MIGRATIONS, BASELINE_MIGRATIONS };

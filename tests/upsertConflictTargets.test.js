@@ -120,7 +120,7 @@ describe('upsert conflict targets', () => {
             ${setup}
         `);
         const record = seed.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)');
-        for (const migration of readMigrationFiles({ migrationsFolder: './drizzle' })) record.run(migration.hash, migration.folderMillis);
+        for (const migration of readMigrationFiles({ migrationsFolder: './drizzle/legacy' })) record.run(migration.hash, migration.folderMillis);
         return seed;
     }
 
@@ -183,8 +183,8 @@ describe('upsert conflict targets', () => {
         const missing = declaredUniqueKeys().filter(({ table, columns }) =>
             !databaseUniqueKeys(sqlite, table).includes(columns.slice().sort().join(',')));
 
-        // Legacy installs keep the original partial ticket channel index; no upsert targets it.
-        expect(missing).toEqual([{ table: 'tickets', columns: ['channel_id'] }]);
+        // Legacy installs keep the original partial ticket channel index, and the baseline adds the declared key.
+        expect(missing).toEqual([]);
         expect(sqlite.prepare("SELECT partial FROM pragma_index_list('tickets') WHERE name = 'tickets_channel_unique'").get())
             .toEqual({ partial: 1 });
     });
@@ -315,7 +315,11 @@ describe('upsert conflict targets', () => {
             INSERT INTO uwu_lock_members VALUES ('user1', 'guild1', 'locked');
         `);
 
-        expect(sqlite.prepare('PRAGMA index_list(uwu_lock_members)').all().map(index => index.origin)).toEqual(['pk']);
+        // Repair adds no key of its own; only the primary key and the baseline's declared indexes remain.
+        const declared = [...fs.readFileSync(path.join(__dirname, '../drizzle/0000_baseline.sql'), 'utf8')
+            .matchAll(/INDEX `([^`]+)` ON `uwu_lock_members`/g)].map(match => match[1]);
+        expect(sqlite.prepare('PRAGMA index_list(uwu_lock_members)').all()
+            .filter(index => index.origin !== 'pk').map(index => index.name).sort()).toEqual(declared.sort());
         expect(sqlite.prepare('SELECT user_id, guild_id, state FROM uwu_lock_members').all())
             .toEqual([{ user_id: 'user1', guild_id: 'guild1', state: 'locked' }]);
     });

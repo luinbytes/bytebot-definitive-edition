@@ -22,6 +22,8 @@ CREATE TABLE `__new_bytepods` (
 	`created_at` integer DEFAULT '"2025-12-20T01:20:40.573Z"'
 );
 --> statement-breakpoint
+ALTER TABLE `bytepods` ADD `original_owner_id` text;--> statement-breakpoint
+ALTER TABLE `bytepods` ADD `owner_left_at` integer;--> statement-breakpoint
 INSERT INTO `__new_bytepods`("channel_id", "guild_id", "owner_id", "original_owner_id", "owner_left_at", "created_at") SELECT "channel_id", "guild_id", "owner_id", "original_owner_id", "owner_left_at", "created_at" FROM `bytepods`;--> statement-breakpoint
 DROP TABLE `bytepods`;--> statement-breakpoint
 ALTER TABLE `__new_bytepods` RENAME TO `bytepods`;

@@ -3,7 +3,17 @@ const os = require('os');
 const path = require('path');
 const Database = require('better-sqlite3');
 const { readMigrationFiles } = require('drizzle-orm/migrator');
-const { entries: migrationJournal } = require('../drizzle/meta/_journal.json');
+const { entries: migrationJournal } = require('../drizzle/legacy/meta/_journal.json');
+const { entries: baselineJournal } = require('../drizzle/meta/_journal.json');
+
+// Make a database look like an install whose history stopped just before cutoff.
+function rewindToLegacy(sqlite, cutoff) {
+    sqlite.exec('DELETE FROM __drizzle_migrations');
+    const record = sqlite.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)');
+    for (const migration of readMigrationFiles({ migrationsFolder: './drizzle/legacy' })) {
+        if (migration.folderMillis < cutoff) record.run(migration.hash, migration.folderMillis);
+    }
+}
 
 describe('database migrations', () => {
     let tempDir;
@@ -24,7 +34,7 @@ describe('database migrations', () => {
 
     test.each(['fresh', 'legacy', 'missing-table'])(
         '%s startup separates actual activity from freeze coverage durably', async mode => {
-            const migrations = readMigrationFiles({ migrationsFolder: './drizzle' });
+            const migrations = readMigrationFiles({ migrationsFolder: './drizzle/legacy' });
             let previousRow;
             if (mode !== 'fresh') {
                 const seed = new Database(process.env.DATABASE_URL);
@@ -55,10 +65,11 @@ describe('database migrations', () => {
             await database.runMigrations();
 
             expect(database.sqlite.prepare('SELECT MAX(created_at) AS applied FROM __drizzle_migrations').get().applied)
-                .toBe(migrationJournal.at(-1).when);
+                .toBe(baselineJournal.at(-1).when);
+            // A fresh database starts from the baseline; the others must have run the streak migration itself.
             const streakMigration = migrations.find(migration => migration.folderMillis === 1787745600000);
             expect(database.sqlite.prepare('SELECT hash FROM __drizzle_migrations WHERE created_at = ?')
-                .get(1787745600000)).toEqual({ hash: streakMigration.hash });
+                .get(1787745600000)).toEqual(mode === 'fresh' ? undefined : { hash: streakMigration.hash });
             expect(database.sqlite.prepare("PRAGMA table_info('activity_streaks')").all())
                 .toEqual(expect.arrayContaining([
                     expect.objectContaining({ name: 'last_activity_date', notnull: 0 }),
@@ -126,7 +137,7 @@ describe('database migrations', () => {
             .toEqual(expect.arrayContaining([
                 expect.objectContaining({ name: 'guild_id', pk: 1, notnull: 1 }),
                 expect.objectContaining({ name: 'dj_role_id' }),
-                expect.objectContaining({ name: 'autoplay', notnull: 1, dflt_value: '0' })
+                expect.objectContaining({ name: 'autoplay', notnull: 1, dflt_value: 'false' })
             ]));
         expect(database.sqlite.prepare("PRAGMA index_list('diary_entries')").all()
             .some(index => index.unique === 1)).toBe(true);
@@ -156,7 +167,7 @@ describe('database migrations', () => {
                     seed.exec(`CREATE TABLE __drizzle_migrations (id INTEGER PRIMARY KEY,
                         hash TEXT NOT NULL, created_at NUMERIC);`);
                     const record = seed.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)');
-                    for (const migration of readMigrationFiles({ migrationsFolder: './drizzle' }).slice(0, -1)) {
+                    for (const migration of readMigrationFiles({ migrationsFolder: './drizzle/legacy' }).slice(0, -1)) {
                         record.run(migration.hash, migration.folderMillis);
                     }
                 }
@@ -189,13 +200,13 @@ describe('database migrations', () => {
         database = require('../src/database');
         await database.runMigrations();
         const cutoff = migrationJournal.find(entry => entry.tag === '0040_lifecycle_source_drift').when;
-        database.sqlite.prepare('DELETE FROM __drizzle_migrations WHERE created_at >= ?').run(cutoff);
+        rewindToLegacy(database.sqlite, cutoff);
         database.sqlite.exec('DROP INDEX IF EXISTS bytepod_active_sessions_pod_idx');
 
         await database.runMigrations();
 
         expect(database.sqlite.prepare('SELECT COUNT(*) AS count FROM __drizzle_migrations').get().count)
-            .toBe(migrationJournal.length);
+            .toBe(migrationJournal.length + baselineJournal.length);
         expect(database.sqlite.prepare("PRAGMA index_list('bytepod_active_sessions')").all().map(index => index.name))
             .toContain('bytepod_active_sessions_pod_idx');
     });
@@ -217,7 +228,7 @@ describe('database migrations', () => {
     });
 
     test('a table rebuild that would drop existing columns stops instead of losing data', async () => {
-        const [first, rebuild] = readMigrationFiles({ migrationsFolder: './drizzle' });
+        const [first, rebuild] = readMigrationFiles({ migrationsFolder: './drizzle/legacy' });
         const seed = new Database(process.env.DATABASE_URL);
         for (const statement of first.sql) seed.exec(statement);
         seed.exec('ALTER TABLE bytepods ADD original_owner_id text');
@@ -245,7 +256,7 @@ describe('database migrations', () => {
         const tracks = migrationJournal.find(entry => entry.tag === '0029_level_tracks').when;
         database.sqlite.prepare(`INSERT INTO member_levels (guild_id, user_id, xp, level, text_xp, voice_xp, updated_at)
             VALUES ('g1', 'tracked', 100, 1, 80, 20, 1), ('g1', 'legacy', 500, 3, 0, 0, 1)`).run();
-        database.sqlite.prepare('DELETE FROM __drizzle_migrations WHERE created_at >= ?').run(tracks);
+        rewindToLegacy(database.sqlite, tracks);
 
         await database.runMigrations();
 
@@ -268,6 +279,68 @@ describe('database migrations', () => {
 
         expect(database.sqlite.prepare('SELECT xp, text_xp, manual_adjustment, level_floor FROM member_levels').get())
             .toEqual({ xp: 500, text_xp: 0, manual_adjustment: 500, level_floor: 3 });
+    });
+
+    test('the legacy history replays on an empty database', () => {
+        const replay = new Database(':memory:');
+        const failures = [];
+        for (const migration of readMigrationFiles({ migrationsFolder: './drizzle/legacy' })) {
+            for (const statement of migration.sql) {
+                if (!statement.trim()) continue;
+                try {
+                    replay.exec(statement);
+                } catch (error) {
+                    // 0045 re-adds columns 0029 created, as it must for repaired installs.
+                    if (!/duplicate column name/.test(error.message)) failures.push(error.message);
+                }
+            }
+        }
+        replay.close();
+        expect(failures).toEqual([]);
+    });
+
+    test('the newest snapshot matches schema.js, so drizzle-kit generate starts from the real schema', async () => {
+        const { generateSQLiteDrizzleJson } = require('drizzle-kit/api');
+        const latest = baselineJournal.at(-1);
+        const snapshot = JSON.parse(fs.readFileSync(path.join('drizzle', 'meta', `${String(latest.idx).padStart(4, '0')}_snapshot.json`), 'utf8'));
+        const current = await generateSQLiteDrizzleJson(require('../src/database/schema'));
+        expect(current.tables).toEqual(snapshot.tables);
+    });
+
+    test('a fresh database keeps column-level unique constraints', async () => {
+        database = require('../src/database');
+        await database.runMigrations();
+        const uniqueColumns = table => database.sqlite.prepare(`SELECT name FROM pragma_index_list('${table}') WHERE "unique" = 1`).all()
+            .flatMap(({ name }) => database.sqlite.prepare(`SELECT name FROM pragma_index_info('${name}')`).all().map(column => column.name));
+        expect(uniqueColumns('starboard_messages')).toContain('original_message_id');
+        expect(uniqueColumns('honeypot_config')).toContain('channel_id');
+    });
+
+    test('an install at the end of history gains tables it is missing with their constraints', async () => {
+        database = require('../src/database');
+        await database.runMigrations();
+        rewindToLegacy(database.sqlite, Infinity);
+        database.sqlite.exec('DROP TABLE economy_gang_invites');
+
+        await database.runMigrations();
+
+        expect(database.sqlite.prepare("PRAGMA foreign_key_list('economy_gang_invites')").all())
+            .toContainEqual(expect.objectContaining({ table: 'economy_gangs', on_delete: 'SET NULL' }));
+        expect(database.sqlite.prepare('SELECT MAX(created_at) AS applied FROM __drizzle_migrations').get().applied)
+            .toBe(baselineJournal.at(-1).when);
+    });
+
+    test('the baseline waits while history is stuck, so the rest of history still runs later', async () => {
+        database = require('../src/database');
+        await database.runMigrations();
+        const tracks = migrationJournal.find(entry => entry.tag === '0029_level_tracks').when;
+        rewindToLegacy(database.sqlite, tracks);
+        database.sqlite.exec("CREATE TABLE IF NOT EXISTS probe_block (id integer); DROP TABLE member_levels; CREATE VIEW member_levels AS SELECT 1 AS guild_id");
+
+        await database.runMigrations();
+
+        expect(database.sqlite.prepare('SELECT MAX(created_at) AS applied FROM __drizzle_migrations').get().applied)
+            .toBeLessThan(tracks);
     });
 
     test('a migration that genuinely fails stops there and is reported by name', async () => {
@@ -339,7 +412,7 @@ describe('database migrations', () => {
             );
         `);
         const appliedMigration = seed.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)');
-        readMigrationFiles({ migrationsFolder: './drizzle' })
+        readMigrationFiles({ migrationsFolder: './drizzle/legacy' })
             .filter(migration => migration.folderMillis < 1787605200000)
             .forEach(migration => appliedMigration.run(migration.hash, migration.folderMillis));
         seed.close();
@@ -397,7 +470,7 @@ describe('database migrations', () => {
         const appliedMigration = seed.prepare(
             'INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)'
         );
-        const migrations = readMigrationFiles({ migrationsFolder: './drizzle' });
+        const migrations = readMigrationFiles({ migrationsFolder: './drizzle/legacy' });
         migrations.filter(migration => migration.folderMillis < 1787445064215).forEach(migration => {
             appliedMigration.run(migration.hash, migration.folderMillis);
         });
@@ -476,7 +549,7 @@ describe('database migrations', () => {
         seed.exec(`${setup}
             CREATE TABLE __drizzle_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, hash TEXT NOT NULL, created_at NUMERIC);`);
         const record = seed.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)');
-        for (const migration of readMigrationFiles({ migrationsFolder: './drizzle' })) record.run(migration.hash, migration.folderMillis);
+        for (const migration of readMigrationFiles({ migrationsFolder: './drizzle/legacy' })) record.run(migration.hash, migration.folderMillis);
         const columns = seed.prepare(`PRAGMA table_info(${table})`).all().map(column => column.name).join(', ');
         const existing = seed.prepare(`SELECT ${columns} FROM ${table} ORDER BY rowid`).all();
         seed.close();
@@ -503,7 +576,7 @@ describe('database migrations', () => {
             );
         `);
         const appliedMigration = seed.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)');
-        readMigrationFiles({ migrationsFolder: './drizzle' }).forEach(migration => {
+        readMigrationFiles({ migrationsFolder: './drizzle/legacy' }).forEach(migration => {
             appliedMigration.run(migration.hash, migration.folderMillis);
         });
         seed.close();
@@ -590,7 +663,7 @@ describe('database migrations', () => {
             VALUES ('guild1', 'actor1', 'ban', 'audit1', 1);
         `);
         const appliedMigration = seed.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)');
-        readMigrationFiles({ migrationsFolder: './drizzle' }).forEach(migration => {
+        readMigrationFiles({ migrationsFolder: './drizzle/legacy' }).forEach(migration => {
             appliedMigration.run(migration.hash, migration.folderMillis);
         });
         seed.close();

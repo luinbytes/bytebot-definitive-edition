@@ -40,7 +40,7 @@ describe('level and analytics persistence', () => {
             );
         `);
         const applied = seed.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)');
-        readMigrationFiles({ migrationsFolder: './drizzle' })
+        readMigrationFiles({ migrationsFolder: './drizzle/legacy' })
             .filter(migration => migration.folderMillis <= 1787608800000)
             .forEach(migration => applied.run(migration.hash, migration.folderMillis));
         seed.close();
