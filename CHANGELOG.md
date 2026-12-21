@@ -11,5 +11,5 @@ What's new. The first part of each section is for everyone; "Technical notes" is
 
 ### Technical notes
 - tests/commands.test.js now fails if a required option follows an optional one or a command exceeds Discord's 8000 character limit.
-- Command permission rules saved for the old `/server security|antiraid|automod|welcome|goodbye|boost|system` paths need to be set again on the new paths.
+- Migration 0002 moves saved command permission rules from the old `/server security|antiraid|automod|welcome|goodbye|boost|system` paths to the new ones, and copies whole-`/server` rules to `/security` and `/greet`.
 - Synced the shared workflow files from luinbytes/workflow.

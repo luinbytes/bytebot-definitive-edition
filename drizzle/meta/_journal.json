@@ -15,6 +15,13 @@
       "when": 1797870287416,
       "tag": "0001_reaction_placements_added_idx",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797879112660,
+      "tag": "0002_split_server_command_paths",
+      "breakpoints": true
     }
   ]
 }
