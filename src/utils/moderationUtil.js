@@ -107,7 +107,8 @@ const DANGEROUS_ROLE_PERMISSIONS = [
 function validateManageableRole(executor, guild, role, { adding = false } = {}) {
     if (!role || role.id === guild.id || role.managed) throw new Error('That role cannot be managed.');
     if (role.position >= guild.members.me.roles.highest.position) throw new Error('That role is higher than or equal to my highest role.');
-    if (!executor.permissions.has(PermissionFlagsBits.Administrator) && role.position >= executor.roles.highest.position) {
+    // Discord's own hierarchy has no Administrator exemption, and the bot acts with its higher role, so only the owner skips this.
+    if (executor.id !== guild.ownerId && role.position >= executor.roles.highest.position) {
         throw new Error('That role is higher than or equal to your highest role.');
     }
     const protection = validateProtectedTarget(guild.id, '', [role.id]);
@@ -151,15 +152,12 @@ function validateHierarchy(executor, target, { allowBots = false } = {}) {
     const protection = validateProtectedTarget(target.guild.id, target.id, target.roles.cache?.keys() || []);
     if (!protection.valid) return protection;
 
-    // Administrators bypass actor hierarchy, never the bot's hierarchy.
-    if (!executor.permissions.has(PermissionFlagsBits.Administrator)) {
-        if (executor.roles.highest.position <= target.roles.highest.position) {
-            return {
-                valid: false,
-                error: 'You cannot moderate users with equal or higher roles than you.'
-            };
-        }
-
+    // Only the owner bypasses actor hierarchy, never the bot's hierarchy. Administrator does not, as in Discord itself.
+    if (executor.id !== target.guild.ownerId && executor.roles.highest.position <= target.roles.highest.position) {
+        return {
+            valid: false,
+            error: 'You cannot moderate users with equal or higher roles than you.'
+        };
     }
 
     const botMember = target.guild.members.me;

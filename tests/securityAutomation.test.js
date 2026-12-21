@@ -312,7 +312,7 @@ describe('AntiRaid and advanced AutoMod', () => {
         const target = member('target', server);
         automod.ensureConfig(server.id);
         database.sqlite.prepare('UPDATE automod_config SET enabled = 1, strikes_enabled = 1 WHERE guild_id = ?').run(server.id);
-        await automod.addRegex(server.id, 'slow', '(a+)+$');
+        automod.addRule(server.id, 'regex', '(a+)+$', 'slow');
         const incoming = message(target, `${'a'.repeat(1999)}!`);
 
         const result = await automod.handleMessage(incoming);
@@ -320,6 +320,36 @@ describe('AntiRaid and advanced AutoMod', () => {
         expect(result).toEqual(expect.objectContaining({ filter: 'regex:unavailable', action: 'delete', status: 'applied' }));
         expect(incoming.delete).toHaveBeenCalledTimes(1);
         expect(automod.getActiveStrikes(server.id, target.id).count).toBe(0);
+    });
+
+    test('catastrophic regex patterns are refused when they are added', async () => {
+        const server = guild();
+        automod.ensureConfig(server.id);
+        await expect(automod.addRegex(server.id, 'slow', '(a+)+$')).rejects.toThrow('too slow on long messages');
+        await expect(automod.addRegex(server.id, 'nested', '^(\\w+\\s?)*$')).rejects.toThrow('too slow on long messages');
+        await expect(automod.addRegex(server.id, 'fine', '^hello\\d+$')).resolves.toBe('^hello\\d+$');
+    });
+
+    test('one server filling its regex budget does not take over other servers', async () => {
+        const busy = guild('busy-guild');
+        const quiet = guild('quiet-guild');
+        const target = member('target', quiet);
+        automod.ensureConfig(quiet.id);
+        database.sqlite.prepare('UPDATE automod_config SET enabled = 1 WHERE guild_id = ?').run(quiet.id);
+        await automod.addRegex(quiet.id, 'blocked', '^blocked$');
+
+        const flood = Array.from({ length: 11 }, () => automod.testRegexRules([{ name: 'x', pattern: '^a$' }], 'a', 50, busy.id));
+        const incoming = message(target, 'hello there');
+        let result;
+        try {
+            result = await automod.handleMessage(incoming);
+        } finally {
+            const flooded = await Promise.all(flood);
+            expect(flooded.filter(entry => entry.error === "This server's regex queue is full.")).toHaveLength(1);
+        }
+
+        expect(result).toBeNull();
+        expect(incoming.delete).not.toHaveBeenCalled();
     });
 
     test('worker construction failures remove unchecked messages without strikes', async () => {

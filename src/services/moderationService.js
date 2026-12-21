@@ -173,7 +173,11 @@ async function executeMemberAction({ guild, executor, target, action, reason, du
             ? [...target.roles.cache.values()].filter(role => staffRoleIds.has(role.id))
             : [];
 
-    if (action === 'JAIL') await validateRoleAdditions(guild, executor, target, [jailConfig.jail_role_id]);
+    if (roleAction) validateManageableRole(executor, guild, guild.roles.cache.get(roleId), { adding: roleAction[1] === 'add' });
+    if (action === 'JAIL') {
+        await validateRoleAdditions(guild, executor, target, [jailConfig.jail_role_id]);
+        validateManageableRole(executor, guild, guild.roles.cache.get(jailConfig.jail_role_id), { adding: true });
+    }
     if (action === 'UNJAIL') await validateRoleAdditions(guild, executor, target, previousRoleIds);
 
     const caseNumber = createPendingCase({

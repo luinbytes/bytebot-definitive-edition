@@ -4,7 +4,7 @@
  */
 
 const { PermissionFlagsBits } = require('discord.js');
-const { logModerationAction, notifyUser, validateHierarchy, executeModerationAction } = require('../src/utils/moderationUtil');
+const { logModerationAction, notifyUser, validateHierarchy, validateManageableRole, executeModerationAction } = require('../src/utils/moderationUtil');
 
 jest.mock('../src/services/moderationService', () => ({ recordCompletedCase: jest.fn() }));
 
@@ -207,6 +207,51 @@ describe('Moderation Utility', () => {
                 valid: false,
                 error: 'I cannot moderate this user. They have a higher or equal role than me.'
             });
+        });
+
+        test('should reject an administrator moderating someone above them', () => {
+            const guild = { ownerId: '999', members: { me: { roles: { highest: { position: 30 } } } } };
+            const executor = {
+                id: '123', user: { bot: false }, guild,
+                roles: { highest: { position: 5 } },
+                permissions: { has: perm => perm === PermissionFlagsBits.Administrator }
+            };
+            const target = {
+                id: '456', user: { bot: false }, guild,
+                roles: { cache: new Map(), highest: { position: 20 } }
+            };
+
+            expect(validateHierarchy(executor, target)).toEqual({
+                valid: false,
+                error: 'You cannot moderate users with equal or higher roles than you.'
+            });
+        });
+
+        test('should let the server owner moderate anyone below the bot', () => {
+            const guild = { ownerId: '123', members: { me: { roles: { highest: { position: 30 } } } } };
+            const executor = {
+                id: '123', user: { bot: false }, guild,
+                roles: { highest: { position: 1 } },
+                permissions: { has: () => true }
+            };
+            const target = {
+                id: '456', user: { bot: false }, guild,
+                roles: { cache: new Map(), highest: { position: 20 } }
+            };
+
+            expect(validateHierarchy(executor, target)).toEqual({ valid: true });
+        });
+
+        test('should stop an administrator managing a role above their own', () => {
+            const guild = { id: 'guild1', ownerId: '999', members: { me: { roles: { highest: { position: 30 } } } } };
+            const executor = {
+                id: '123', roles: { highest: { position: 5 } },
+                permissions: { has: perm => perm === PermissionFlagsBits.Administrator }
+            };
+            const role = { id: 'role1', position: 20, managed: false };
+
+            expect(() => validateManageableRole(executor, guild, role))
+                .toThrow('That role is higher than or equal to your highest role.');
         });
 
         test('should reject guild owner moderation', () => {
