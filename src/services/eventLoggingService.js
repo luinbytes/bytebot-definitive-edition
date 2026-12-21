@@ -13,6 +13,7 @@ const MODULES = [
 const ALIASES = Object.fromEntries(MODULES.flatMap(name => [[name, name], [name.replace(/s$/, ''), name]]));
 const MAX_GUILD_OUTBOX_ROWS = 5000;
 const MAX_OUTBOX_ROWS = 20000;
+const BACKLOG_STATS_TTL_MS = 5000;
 const MAX_GUILD_OUTBOX_BYTES = 16 * 1024 * 1024;
 const MAX_OUTBOX_BYTES = 64 * 1024 * 1024;
 const UNDELIVERED = "status IN ('pending', 'claimed', 'sending', 'uncertain')";
@@ -333,6 +334,25 @@ class EventLoggingService {
         if (!allowed) throw new Error('This event-log action is disabled for you here.');
     }
 
+    // Backlog size for the caps, cached briefly so a busy server does not sum the whole outbox on every
+    // event. log() adds its own inserts to the cached object; deliveries only shrink the backlog, so a stale
+    // value can only be too high.
+    backlogStats(guildId) {
+        this.backlogCache ??= new Map();
+        const key = guildId ?? '*';
+        const cached = this.backlogCache.get(key);
+        // Near a cap the answer matters, so the cache is only trusted while the backlog is well below it.
+        const [maxRows, maxBytes] = guildId ? [MAX_GUILD_OUTBOX_ROWS, MAX_GUILD_OUTBOX_BYTES] : [MAX_OUTBOX_ROWS, MAX_OUTBOX_BYTES];
+        if (cached && this.now() - cached.at < BACKLOG_STATS_TTL_MS
+            && cached.stats.rows < maxRows * 0.8 && cached.stats.bytes < maxBytes * 0.8) return cached.stats;
+        const stats = guildId
+            ? this.sqlite.prepare(`SELECT COUNT(*) AS rows, COALESCE(SUM(length(CAST(payload AS BLOB))), 0) AS bytes FROM event_log_outbox WHERE guild_id = ? AND ${UNDELIVERED}`).get(guildId)
+            : this.sqlite.prepare(`SELECT COUNT(*) AS rows, COALESCE(SUM(length(CAST(payload AS BLOB))), 0) AS bytes FROM event_log_outbox WHERE ${UNDELIVERED}`).get();
+        if (this.backlogCache.size > 1000) this.backlogCache.clear();
+        this.backlogCache.set(key, { at: this.now(), stats });
+        return stats;
+    }
+
     async log(guild, module, eventKey, { title, description, actorId = null, channelId = null } = {}) {
         if (!guild?.id || !eventKey) return 0;
         module = this.module(module);
@@ -349,8 +369,8 @@ class EventLoggingService {
         const inserted = this.sqlite.transaction(() => {
             if (!rows.length) return 0;
             // Sent and failed rows stay only as a replay guard, so they never count against the backlog caps.
-            const guildStats = this.sqlite.prepare(`SELECT COUNT(*) AS rows, COALESCE(SUM(length(CAST(payload AS BLOB))), 0) AS bytes FROM event_log_outbox WHERE guild_id = ? AND ${UNDELIVERED}`).get(guild.id);
-            const globalStats = this.sqlite.prepare(`SELECT COUNT(*) AS rows, COALESCE(SUM(length(CAST(payload AS BLOB))), 0) AS bytes FROM event_log_outbox WHERE ${UNDELIVERED}`).get();
+            const guildStats = this.backlogStats(guild.id);
+            const globalStats = this.backlogStats(null);
             let count = 0;
             for (const row of rows) {
                 const duplicate = this.sqlite.prepare(`SELECT 1 FROM event_log_outbox WHERE guild_id = ? AND event_key = ? AND channel_id = ?`)

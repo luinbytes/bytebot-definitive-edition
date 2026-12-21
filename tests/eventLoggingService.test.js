@@ -341,6 +341,8 @@ describe('EventLoggingService', () => {
         const bytes = database.sqlite.prepare("SELECT length(CAST(payload AS BLOB)) AS bytes FROM event_log_outbox LIMIT 1").get().bytes;
         database.sqlite.exec('DELETE FROM event_log_outbox');
         insert.run('bytes', 'x'.repeat(16 * 1024 * 1024 - 2 * bytes), now);
+        // Rows written behind the service's back; in the bot only log() inserts, and it keeps its cache in step.
+        service.backlogCache?.clear();
         expect(await service.log(server, 'messages', 'byte-bound', { title: 'Event', description: '🦉'.repeat(500) })).toBe(2);
         expect(database.sqlite.prepare('SELECT SUM(length(CAST(payload AS BLOB))) AS bytes FROM event_log_outbox').get().bytes)
             .toBe(16 * 1024 * 1024);

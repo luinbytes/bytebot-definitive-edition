@@ -170,7 +170,7 @@ describe('media service', () => {
         expect(fs.existsSync(workspace)).toBe(false);
     });
 
-    test('rejects excess queued work and aborts a timed-out processor', async () => {
+    test('rejects excess queued work and a timed out job only fails itself', async () => {
         const { ProcessingQueue } = require('../src/services/mediaService');
         const queue = new ProcessingQueue(1, { maxPending: 2, timeoutMs: 1000 });
         let observedSignal;
@@ -178,17 +178,28 @@ describe('media service', () => {
             observedSignal = signal;
             return new Promise(resolve => setTimeout(resolve, 1100));
         });
-        const queuedTask = jest.fn();
+        const queuedTask = jest.fn(() => 'next');
         const queued = queue.run(queuedTask);
         await expect(queue.run(() => {})).rejects.toThrow('full');
-        const [blockedResult, queuedResult] = await Promise.allSettled([blocked, queued]);
-        expect(blockedResult.reason.message).toContain('restart ByteBot');
-        expect(queuedResult.reason.message).toContain('restart ByteBot');
-        await expect(queue.run(() => {})).rejects.toThrow('restart ByteBot');
-        expect(queuedTask).not.toHaveBeenCalled();
+        await expect(blocked).rejects.toThrow('timed out');
         expect(observedSignal.aborted).toBe(true);
+        await expect(queued).resolves.toBe('next');
         await new Promise(resolve => setTimeout(resolve, 150));
+        await expect(queue.run(() => 'later')).resolves.toBe('later');
     });
+
+    test('jobs that ignore the abort pause the queue until they finish', async () => {
+        const { ProcessingQueue } = require('../src/services/mediaService');
+        const queue = new ProcessingQueue(1, { maxPending: 4, timeoutMs: 1000 });
+        const releases = [];
+        const stubborn = () => new Promise(resolve => releases.push(resolve));
+        await expect(queue.run(stubborn)).rejects.toThrow('timed out');
+        await expect(queue.run(stubborn)).rejects.toThrow('timed out');
+        await expect(queue.run(() => 'blocked')).rejects.toThrow('paused');
+        releases.forEach(release => release());
+        await new Promise(resolve => setTimeout(resolve, 20));
+        await expect(queue.run(() => 'back')).resolves.toBe('back');
+    }, 10000);
 
     test('close aborts active work and drains the queue', async () => {
         const { ProcessingQueue } = require('../src/services/mediaService');

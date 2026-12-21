@@ -224,6 +224,44 @@ describe('music playback', () => {
         sqlite.close();
     });
 
+    test('forgets the player even when teardown throws', () => {
+        const { MusicLibrary, MusicService } = require('../src/services/musicService');
+        const sqlite = new Database(':memory:');
+        const service = new MusicService({ library: new MusicLibrary(libraryRoot), db: testDb(sqlite), probe: testProbe });
+        const state = {
+            idleTimer: null, process: null, suppressIdle: false,
+            player: { stop: jest.fn(() => { throw new Error('already stopped'); }) },
+            connection: { destroy: jest.fn(() => { throw new Error('already destroyed'); }) }
+        };
+        service.players.set('guild1', state);
+
+        service.destroy('guild1');
+
+        expect(service.players.has('guild1')).toBe(false);
+        expect(state.connection.destroy).toHaveBeenCalled();
+        sqlite.close();
+    });
+
+    test('follows the bot when it is moved and stops when it is disconnected', () => {
+        const { MusicLibrary, MusicService } = require('../src/services/musicService');
+        const sqlite = new Database(':memory:');
+        const service = new MusicService({ library: new MusicLibrary(libraryRoot), db: testDb(sqlite), probe: testProbe });
+        const guild = { id: 'guild1', members: { me: { id: 'bot' } }, channels: { cache: new Map() } };
+        const state = {
+            guild, channelId: 'voice1', idleTimer: null, process: null, suppressIdle: false, current: { id: 'one' }, queue: [],
+            player: { stop: jest.fn(), state: { status: 'playing' } }, connection: { destroy: jest.fn() }
+        };
+        service.players.set('guild1', state);
+        service.voiceAdapter = () => fakeVoice().adapter;
+
+        service.handleVoiceStateUpdate({ id: 'bot', guild, channelId: 'voice1' }, { id: 'bot', guild, channelId: 'voice2' });
+        expect(state.channelId).toBe('voice2');
+
+        service.handleVoiceStateUpdate({ id: 'bot', guild, channelId: 'voice2' }, { id: 'bot', guild, channelId: null });
+        expect(service.players.has('guild1')).toBe(false);
+        sqlite.close();
+    });
+
     test('persists DJ and universal autoplay settings only for Manage Server members', async () => {
         const { MusicLibrary, MusicService } = require('../src/services/musicService');
         const sqlite = new Database(':memory:');

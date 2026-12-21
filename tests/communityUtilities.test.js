@@ -552,6 +552,42 @@ describe('community utilities', () => {
             .every(button => button.data.disabled)).toBe(true);
     });
 
+    test('a poll whose message is gone ends instead of retrying forever, and outages back off', async () => {
+        const gone = database.sqlite.prepare(`INSERT INTO community_polls
+            (guild_id, channel_id, message_id, creator_id, question, options_json, status, ends_at, created_at)
+            VALUES ('guild1','channel1','gone','creator','Question?','["Yes","No"]','active',1,1) RETURNING id`).get();
+        const flaky = database.sqlite.prepare(`INSERT INTO community_polls
+            (guild_id, channel_id, message_id, creator_id, question, options_json, status, ends_at, created_at)
+            VALUES ('guild1','channel1','flaky','creator','Question?','["Yes","No"]','active',1,1) RETURNING id`).get();
+        const fetch = jest.fn(async id => {
+            throw Object.assign(new Error(id === 'gone' ? 'Unknown Message' : 'Service Unavailable'), { code: id === 'gone' ? 10008 : 0 });
+        });
+        service.client = { guilds: { fetch: jest.fn().mockResolvedValue({ channels: { fetch: jest.fn().mockResolvedValue({ messages: { fetch } }) } }) } };
+
+        await service.runDuePolls();
+        await service.runDuePolls();
+
+        expect(database.sqlite.prepare('SELECT status FROM community_polls WHERE id = ?').get(gone.id).status).toBe('ended');
+        expect(database.sqlite.prepare('SELECT status FROM community_polls WHERE id = ?').get(flaky.id).status).toBe('active');
+        expect(fetch.mock.calls.filter(([id]) => id === 'flaky')).toHaveLength(1);
+    });
+
+    test('polls in backoff do not crowd later due polls out of the batch', async () => {
+        const insert = database.sqlite.prepare(`INSERT INTO community_polls
+            (guild_id, channel_id, message_id, creator_id, question, options_json, status, ends_at, created_at)
+            VALUES ('guild1','channel1',?,'creator','Question?','["Yes","No"]','active',?,1) RETURNING id`);
+        for (let index = 0; index < 25; index++) {
+            service.pollRetries.set(insert.get(`stuck${index}`, 1).id, { attempts: 3, at: Number.MAX_SAFE_INTEGER });
+        }
+        insert.get('later', 2);
+        const fetch = jest.fn(async () => { throw Object.assign(new Error('Unknown Message'), { code: 10008 }); });
+        service.client = { guilds: { fetch: jest.fn().mockResolvedValue({ channels: { fetch: jest.fn().mockResolvedValue({ messages: { fetch } }) } }) } };
+
+        await service.runDuePolls();
+
+        expect(fetch.mock.calls.map(([id]) => id)).toEqual(['later']);
+    });
+
     test('claims and ends a timed poll once with durable results', async () => {
         const row = database.sqlite.prepare(`INSERT INTO community_polls
             (guild_id, channel_id, message_id, creator_id, question, options_json, status, ends_at, created_at)

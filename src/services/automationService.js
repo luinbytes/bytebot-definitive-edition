@@ -1,5 +1,5 @@
 const crypto = require('crypto');
-const { and, count, eq, isNull, lte, or, sql } = require('drizzle-orm');
+const { and, count, eq, inArray, isNull, lte, or, sql } = require('drizzle-orm');
 const { db } = require('../database');
 const { automationRules } = require('../database/schema');
 const logger = require('../utils/logger');
@@ -10,6 +10,7 @@ const DISBOARD_ID = '302050872383242240';
 const SAFE_MENTIONS = { parse: [], repliedUser: false };
 const SCHEDULED_KINDS = new Set(['timer', 'bumpreminder', 'sticky', 'revive', 'counter', 'delete-message', 'tracking', 'temp-role', 'booster-role']);
 const MAX_PENDING_DELETES = 250;
+const MESSAGE_RULE_KINDS = ['counter', 'autoreact', 'sticky', 'revive'];
 
 function parseInterval(value) {
     const match = /^(\d+)\s*([smhdw])$/i.exec(String(value || ''));
@@ -135,7 +136,12 @@ class AutomationService {
         if (message.author.id === DISBOARD_ID) return this.handleBump(message);
         if (message.author.bot) return;
 
-        const rules = await this.list(message.guild.id, null, true);
+        // Only the kinds that react to messages; delete jobs and tracking rows can be numerous and never
+        // match here. Uses the (guild_id, kind) index.
+        const rules = db.select().from(automationRules).where(and(
+            eq(automationRules.guildId, message.guild.id), eq(automationRules.enabled, true),
+            inArray(automationRules.kind, MESSAGE_RULE_KINDS)
+        )).orderBy(automationRules.id).all();
         for (const rule of rules) {
             const config = configOf(rule);
             if (rule.kind === 'counter' && rule.key === message.channel.id && config.mode === 'counting') {
@@ -233,12 +239,22 @@ class AutomationService {
         const oldText = oldPresence?.activities?.map(activity => activity.state || activity.name).join(' ') || '';
         const matches = config.strict ? text === config.vanity : text.toLowerCase().includes(String(config.vanity || '').toLowerCase());
         const oldMatches = config.strict ? oldText === config.vanity : oldText.toLowerCase().includes(String(config.vanity || '').toLowerCase());
+        // Only touch roles that need changing: every presence update lands here, and blind removes burn the rate limit.
+        let granted = false;
         for (const roleId of config.roleIds || []) {
             if (!editableRole(member.guild, roleId)) continue;
-            if (matches) await RoleManager.addRole(member, roleId, { reason: 'Vanity reward', logContext: 'vanity' });
-            else await member.roles.remove(roleId, 'Vanity removed').catch(() => null);
+            const has = member.roles.cache.has(roleId);
+            if (matches && !has) {
+                const result = await RoleManager.addRole(member, roleId, { reason: 'Vanity reward', logContext: 'vanity' });
+                if (result.success) granted = true;
+            } else if (!matches && has) {
+                await member.roles.remove(roleId, 'Vanity removed').catch(() => null);
+            }
         }
-        if (matches && !oldMatches && config.channelId) {
+        // After a restart the old presence is unknown, so announce only when a reward role was really new,
+        // or when there are no reward roles and we saw the status change ourselves.
+        const newlySupporting = (config.roleIds || []).length ? granted : Boolean(oldPresence) && !oldMatches;
+        if (matches && newlySupporting && config.channelId) {
             const channel = member.guild.channels.cache.get(config.channelId);
             if (channel) await sendPayload(channel, payloadFor(config.message || '{user} is supporting {vanity}', { member, guild: member.guild, channel, vanity: config.vanity }), `Vanity reward ${member.user.username}`).catch(() => null);
         }

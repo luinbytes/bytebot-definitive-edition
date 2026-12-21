@@ -600,6 +600,34 @@ describe('message and member automation platform', () => {
         expect(send).toHaveBeenCalledWith(expect.objectContaining({ content: 'Hi <@user1>', allowedMentions: { users: ['user1'], parse: [] } }));
     });
 
+    test('vanity only touches roles that need changing and announces only real new supporters', async () => {
+        const AutomationService = require('../src/services/automationService');
+        service = new AutomationService({ guilds: { cache: new Map() } });
+        const role = { id: 'reward', name: 'Reward', position: 1, editable: true, managed: false, permissions: new PermissionsBitField() };
+        const send = jest.fn().mockResolvedValue({});
+        const channel = { id: 'announce', send, isTextBased: () => true };
+        const member = { id: 'user1', user: { bot: false, tag: 'User', username: 'User' }, roles: { cache: new Map() }, guild: {
+            id: 'guild1', roles: { cache: new Map([[role.id, role]]) },
+            members: { me: { roles: { highest: { position: 10 } } } }, channels: { cache: new Map([[channel.id, channel]]) }
+        } };
+        member.roles.add = jest.fn(async added => member.roles.cache.set(added.id || added, role));
+        member.roles.remove = jest.fn(async removed => member.roles.cache.delete(removed));
+        await service.upsert({ guildId: 'guild1', kind: 'vanity', key: 'main',
+            config: { vanity: 'byte', roleIds: [role.id], channelId: channel.id }, createdBy: 'admin1' });
+
+        await service.handlePresence({ activities: [] }, { member, activities: [{ state: 'nothing' }] });
+        expect(member.roles.remove).not.toHaveBeenCalled();
+
+        await service.handlePresence(null, { member, activities: [{ state: 'byte' }] });
+        expect(member.roles.add).toHaveBeenCalledTimes(1);
+        expect(send).toHaveBeenCalledTimes(1);
+
+        // After a restart the old presence is unknown, but the member already has the reward.
+        await service.handlePresence(null, { member, activities: [{ state: 'byte' }] });
+        expect(member.roles.add).toHaveBeenCalledTimes(1);
+        expect(send).toHaveBeenCalledTimes(1);
+    });
+
     test('autorole and vanity grants apply current denied-role policy at execution', async () => {
         const AutomationService = require('../src/services/automationService');
         service = new AutomationService({ guilds: { cache: new Map() } });
@@ -617,7 +645,11 @@ describe('message and member automation platform', () => {
         await service.handlePresence({ activities: [] }, { member, activities: [{ state: 'byte' }] });
         expect(member.roles.add).not.toHaveBeenCalled();
         await service.handlePresence({ activities: [{ state: 'byte' }] }, { member, activities: [] });
+        expect(member.roles.remove).not.toHaveBeenCalled();
+        member.roles.cache.set(role.id, role);
+        await service.handlePresence({ activities: [{ state: 'byte' }] }, { member, activities: [] });
         expect(member.roles.remove).toHaveBeenCalledWith('reward', 'Vanity removed');
+        member.roles.cache.delete(role.id);
 
         database.sqlite.prepare("DELETE FROM denied_role_permissions WHERE guild_id = 'guild1'").run();
         await service.handleMemberAdd(member);

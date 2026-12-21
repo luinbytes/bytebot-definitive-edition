@@ -75,6 +75,9 @@ function pollFromRow(row) {
     return row && { ...row, options: JSON.parse(row.options_json) };
 }
 
+// Unknown Guild, Unknown Channel, Unknown Message.
+const GONE_CODES = new Set([10004, 10003, 10008]);
+
 class CommunityUtilityService {
     constructor(client, options = {}) {
         this.client = client;
@@ -83,6 +86,7 @@ class CommunityUtilityService {
         this.randomInt = options.randomInt || crypto.randomInt;
         this.interval = null;
         this.running = false;
+        this.pollRetries = new Map();
         this.reconciling = false;
         this.nextPendingReconcileAt = 0;
         this.memberRefreshes = new Map();
@@ -555,6 +559,11 @@ class CommunityUtilityService {
             this.sqlite.prepare("UPDATE community_polls SET status = 'ended', ended_at = ? WHERE id = ? AND status = 'ending'").run(this.now(), id);
             return pollFromRow(this.sqlite.prepare('SELECT * FROM community_polls WHERE id = ?').get(id));
         } catch (error) {
+            if (GONE_CODES.has(error?.code)) {
+                // The poll's message, channel or server is gone, so there is nothing left to update.
+                this.sqlite.prepare("UPDATE community_polls SET status = 'ended', ended_at = ? WHERE id = ? AND status = 'ending'").run(this.now(), id);
+                return pollFromRow(this.sqlite.prepare('SELECT * FROM community_polls WHERE id = ?').get(id));
+            }
             this.sqlite.prepare("UPDATE community_polls SET status = 'active' WHERE id = ? AND status = 'ending'").run(id);
             throw error;
         }
@@ -564,8 +573,23 @@ class CommunityUtilityService {
         if (this.running) return;
         this.running = true;
         try {
-            const due = this.sqlite.prepare("SELECT id FROM community_polls WHERE status = 'active' AND ends_at IS NOT NULL AND ends_at <= ? ORDER BY ends_at LIMIT 25").all(this.now());
-            for (const row of due) await this.finishPoll(row.id).catch(error => logger.warn(`Could not finish poll ${row.id}: ${error.message}`));
+            const now = this.now();
+            // Polls waiting out a backoff are left out before the batch limit, so they cannot crowd out others.
+            const waiting = [...this.pollRetries].filter(([, retry]) => retry.at > now).map(([id]) => id);
+            const due = this.sqlite.prepare(`SELECT id FROM community_polls WHERE status = 'active' AND ends_at IS NOT NULL
+                AND ends_at <= ? AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY ends_at LIMIT 25`).all(now, JSON.stringify(waiting));
+            for (const row of due) {
+                const retry = this.pollRetries.get(row.id);
+                try {
+                    await this.finishPoll(row.id);
+                    this.pollRetries.delete(row.id);
+                } catch (error) {
+                    // Back off from 5 seconds up to an hour so a Discord outage doesn't turn into a retry storm.
+                    const attempts = (retry?.attempts || 0) + 1;
+                    this.pollRetries.set(row.id, { attempts, at: now + Math.min(3600000, 5000 * 2 ** attempts) });
+                    logger.warn(`Could not finish poll ${row.id}: ${error.message}`);
+                }
+            }
         } finally {
             this.running = false;
         }

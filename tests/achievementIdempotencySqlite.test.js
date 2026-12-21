@@ -404,7 +404,7 @@ describe('streak and achievement behavior with SQLite', () => {
         await service.processDailyStreaks();
         expect(await service.getUserStreak('user-1', 'guild-1')).toMatchObject({
             lastActivityDate: '2026-10-23', streakCoveredThrough: '2026-10-24',
-            currentStreak: 0, longestStreak: 10, totalActiveDays: 25, freezesAvailable: 0
+            currentStreak: 0, longestStreak: 10, totalActiveDays: 25, freezesAvailable: 2
         });
         expect(await mockDb.select().from(activityLogs)).toHaveLength(0);
         expect(await mockDb.select().from(activityAchievements)).toHaveLength(0);
@@ -415,7 +415,7 @@ describe('streak and achievement behavior with SQLite', () => {
         await service.recordActivity('user-1', 'guild-1', 'message');
         expect(await service.getUserStreak('user-1', 'guild-1')).toMatchObject({
             lastActivityDate: '2026-10-25', streakCoveredThrough: '2026-10-25',
-            currentStreak: 1, longestStreak: 10, totalActiveDays: 26, freezesAvailable: 0
+            currentStreak: 1, longestStreak: 10, totalActiveDays: 26, freezesAvailable: 2
         });
     });
 
@@ -456,6 +456,23 @@ describe('streak and achievement behavior with SQLite', () => {
         expect(await service.getUserStreak('user-1', 'guild-1')).toMatchObject({
             currentStreak, totalActiveDays, lastActivityDate: '2026-10-23', streakCoveredThrough
         });
+    });
+
+    test('monthly freeze reset catches up on any day of the month, once, and keeps extra freezes', async () => {
+        jest.useFakeTimers().setSystemTime(new Date('2026-11-15T12:00:00Z'));
+        const service = createService(jest.fn());
+        const lastMonth = new Date('2026-10-01T00:00:00Z');
+        await mockDb.insert(activityStreaks).values([
+            { userId: 'spent', guildId: 'guild-1', freezesAvailable: 0, lastFreezeReset: lastMonth },
+            { userId: 'rich', guildId: 'guild-1', freezesAvailable: 3, lastFreezeReset: lastMonth },
+            { userId: 'current', guildId: 'guild-1', freezesAvailable: 0, lastFreezeReset: new Date('2026-11-02T00:00:00Z') }
+        ]);
+
+        await service.resetMonthlyFreezes();
+        await service.resetMonthlyFreezes();
+
+        const rows = Object.fromEntries((await mockDb.select().from(activityStreaks)).map(row => [row.userId, row.freezesAvailable]));
+        expect(rows).toEqual({ spent: 1, rich: 3, current: 0 });
     });
 
     test.each(['checkMissedDays', 'processDailyStreaks'])('%s protects a missed day exactly once without adding activity', async (sweep) => {
@@ -507,7 +524,8 @@ describe('streak and achievement behavior with SQLite', () => {
         await service[sweep]();
         expect(await mockDb.select().from(activityStreaks)).toEqual(expect.arrayContaining([
             expect.objectContaining({ userId: 'covered', currentStreak: 7, freezesAvailable: 1, totalActiveDays: 25 }),
-            expect.objectContaining({ userId: 'short', currentStreak: 0, freezesAvailable: 0, totalActiveDays: 25 })
+            // A streak that is lost anyway keeps its freezes.
+            expect.objectContaining({ userId: 'short', currentStreak: 0, freezesAvailable: 2, totalActiveDays: 25 })
         ]));
         expect(await mockDb.select().from(activityLogs)).toHaveLength(0);
 
@@ -518,7 +536,7 @@ describe('streak and achievement behavior with SQLite', () => {
         await service.recordActivity('short', 'guild-1', 'message');
         expect(await mockDb.select().from(activityStreaks)).toEqual(expect.arrayContaining([
             expect.objectContaining({ userId: 'covered', currentStreak: 8, freezesAvailable: 0, totalActiveDays: 26, longestStreak: 10 }),
-            expect.objectContaining({ userId: 'short', currentStreak: 1, freezesAvailable: 0, totalActiveDays: 26, longestStreak: 10 })
+            expect.objectContaining({ userId: 'short', currentStreak: 1, freezesAvailable: 2, totalActiveDays: 26, longestStreak: 10 })
         ]));
     });
 

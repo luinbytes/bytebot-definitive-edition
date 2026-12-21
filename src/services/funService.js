@@ -1,12 +1,16 @@
 const { randomInt, randomUUID } = require('crypto');
 const {
     ActionRowBuilder,
+    AuditLogEvent,
     ButtonBuilder,
     ButtonStyle,
     MessageFlags,
     PermissionFlagsBits
 } = require('discord.js');
 const embeds = require('../utils/embeds');
+
+const AUDIT_SETTLE_MS = 1500;
+const MODERATED_DELETE_WINDOW_MS = 5 * 60 * 1000;
 
 const ROLEPLAY_ACTIONS = Object.freeze([
     'slap', 'hug', 'kiss', 'pat', 'tickle', 'feed', 'punch', 'highfive', 'bite', 'shoot',
@@ -138,7 +142,31 @@ class FunService {
 
     captureDeleted(message) {
         if (!this._canCaptureMessage(message) || !message.content?.trim()) return false;
-        return this._pushSnipe(message.channelId, 'deleted', this._messageEntry(message));
+        const captured = this._pushSnipe(message.channelId, 'deleted', this._messageEntry(message));
+        if (captured) this._dropIfModerated(message);
+        return captured;
+    }
+
+    // Discord only writes a delete audit entry when someone removes another member's message, so a fresh
+    // entry for this author and channel means a moderator (or ByteBot) took it down. Those stay gone.
+    _dropIfModerated(message) {
+        const guild = message.guild;
+        if (!guild?.fetchAuditLogs || !guild.members?.me?.permissions?.has?.(PermissionFlagsBits.ViewAuditLog)) return;
+        const authorId = message.author.id;
+        const timer = setTimeout(() => {
+            guild.fetchAuditLogs({ type: AuditLogEvent.MessageDelete, limit: 5 }).then(logs => {
+                const moderated = [...logs.entries.values()].some(entry => (entry.targetId || entry.target?.id) === authorId
+                    && entry.extra?.channel?.id === message.channelId
+                    && this.now() - entry.createdTimestamp < MODERATED_DELETE_WINDOW_MS);
+                if (moderated) this.forgetDeleted(message.channelId, message.id);
+            }).catch(() => null);
+        }, AUDIT_SETTLE_MS);
+        timer.unref?.();
+    }
+
+    forgetDeleted(channelId, messageId) {
+        const bucket = this.snipes.get(channelId);
+        if (bucket) bucket.deleted = bucket.deleted.filter(entry => entry.messageId !== messageId);
     }
 
     captureEdited(oldMessage, newMessage) {

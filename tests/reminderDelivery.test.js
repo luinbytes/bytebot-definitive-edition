@@ -58,6 +58,15 @@ describe('reminder delivery', () => {
         sqlite.close();
     });
 
+    test('backs off failed deliveries and gives up after the last retry', async () => {
+        for (let attempt = 0; attempt < 6; attempt++) {
+            sqlite.prepare('UPDATE reminders SET trigger_at = ? WHERE id = 1').run(Date.now() - 1000);
+            await service.fireReminder(1);
+        }
+        const [reminder] = await mockDb.select().from(reminders);
+        expect(reminder.active).toBe(false);
+    });
+
     test('keeps a failed delivery active for retry', async () => {
         await service.fireReminder(1);
 

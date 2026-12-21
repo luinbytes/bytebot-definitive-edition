@@ -14,6 +14,9 @@ const logger = require('../utils/logger');
 const MAX_LEVEL = 999;
 const ANALYTICS_PRUNE_BATCH_SIZE = 1000;
 
+// Level 1000 worth of XP; admin adjustments stay below it so totals never run away.
+const MAX_MANAGED_XP = 100_000_000;
+
 function levelForXp(xp) {
     return Math.min(MAX_LEVEL, Math.floor(Math.sqrt(Math.max(0, xp) / 100)));
 }
@@ -438,8 +441,12 @@ class LevelAnalyticsService {
         const guild = newState?.guild || oldState?.guild;
         if (!guild?.id) return { settledSeconds: 0, xpAwarded: 0 };
         const now = this.now();
+        // Only the channels this event touched can change anyone's eligibility (peer counts are per
+        // channel), so settle those and the member who moved instead of everyone in voice.
+        const channelIds = [...new Set([oldState?.channelId, newState?.channelId].filter(Boolean))];
+        const movedUserId = newState?.member?.id || oldState?.member?.id || newState?.id || oldState?.id || null;
         const states = [...(guild.voiceStates?.cache?.values?.() || [])]
-            .filter(state => state.channelId && !state.member?.user?.bot);
+            .filter(state => state.channelId && !state.member?.user?.bot && channelIds.includes(state.channelId));
 
         return this.sqlite.transaction(() => {
             this.sqlite.prepare(`INSERT OR IGNORE INTO level_configs (guild_id, updated_at) VALUES (?, ?)`)
@@ -469,7 +476,8 @@ class LevelAnalyticsService {
 
             const sessions = this.sqlite.prepare(`
                 SELECT * FROM level_voice_sessions WHERE guild_id = ?
-            `).all(guild.id);
+                  AND (user_id = ? OR channel_id IN (SELECT value FROM json_each(?)))
+            `).all(guild.id, movedUserId, JSON.stringify(channelIds));
             for (const session of sessions) {
                 let remainder = session.remainder_seconds;
                 let sessionAwarded = session.awarded_xp;
@@ -1678,6 +1686,7 @@ class LevelAnalyticsService {
                 content = `Set level for <@${user.id}> to **${level}**.`;
             }
             if (total == null) throw new Error('Unknown XP management action.');
+            if (total > MAX_MANAGED_XP) throw new Error(`Total XP cannot go above ${MAX_MANAGED_XP.toLocaleString('en-US')}.`);
             const manual = total - current.text_xp - current.voice_xp;
             const level = Math.max(floor, levelForXp(total));
             this.sqlite.transaction(() => {
@@ -1702,4 +1711,5 @@ class LevelAnalyticsService {
 
 module.exports = LevelAnalyticsService;
 module.exports.levelForXp = levelForXp;
+module.exports.MAX_MANAGED_XP = MAX_MANAGED_XP;
 module.exports.utcSegments = utcSegments;

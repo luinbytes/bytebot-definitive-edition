@@ -1,175 +1,37 @@
 /**
- * Database Schema Synchronization Test
- * Ensures expectedSchema in database/index.js matches schema.js definitions
+ * The compatibility repair schema is generated from schema.js; these check the generator, not a copy.
  */
+const schema = require('../src/database/schema');
+const { buildExpectedSchema } = require('../src/database/expectedSchema');
+const { isValidSQLType } = require('../src/utils/validationUtil');
 
-const fs = require('fs');
-const path = require('path');
+const expected = buildExpectedSchema(schema);
+const tableNames = Object.values(schema)
+    .map(table => table?.[Symbol.for('drizzle:Name')])
+    .filter(Boolean);
 
-// Parse the schema.js file to extract table names
-function extractTableNamesFromSchema() {
-    const schemaPath = path.join(__dirname, '../src/database/schema.js');
-    const content = fs.readFileSync(schemaPath, 'utf8');
-
-    // Match all sqliteTable definitions
-    const tableMatches = content.matchAll(/const (\w+) = sqliteTable\('(\w+)'/g);
-    const tables = {};
-
-    for (const match of tableMatches) {
-        tables[match[1]] = match[2]; // variableName -> tableName
-    }
-
-    return tables;
-}
-
-// Extract exported table names from schema.js
-function extractExportedTables() {
-    const schemaPath = path.join(__dirname, '../src/database/schema.js');
-    const content = fs.readFileSync(schemaPath, 'utf8');
-
-    // Match module.exports = { ... }
-    const exportMatch = content.match(/module\.exports\s*=\s*\{([^}]+)\}/);
-    if (!exportMatch) return [];
-
-    // Extract exported variable names
-    return exportMatch[1].split(',').map(s => s.trim()).filter(Boolean);
-}
-
-// Extract table names from expectedSchema in database/index.js
-function extractExpectedSchemaTables() {
-    const indexPath = path.join(__dirname, '../src/database/index.js');
-    const content = fs.readFileSync(indexPath, 'utf8');
-
-    // Match all table keys in expectedSchema
-    const schemaMatch = content.match(/const expectedSchema\s*=\s*\{([\s\S]*?)\n\};/);
-    if (!schemaMatch) return [];
-
-    const tableMatches = schemaMatch[1].matchAll(/^\s{4}(\w+):\s*\{/gm);
-    return Array.from(tableMatches).map(m => m[1]);
-}
-
-function extractSchemaTableColumns() {
-    const schema = require('../src/database/schema');
-    const tableNameSymbol = Symbol.for('drizzle:Name');
-    const columnsSymbol = Symbol.for('drizzle:Columns');
-    const tables = {};
-
-    for (const exportedValue of Object.values(schema)) {
-        if (!exportedValue || !exportedValue[tableNameSymbol] || !exportedValue[columnsSymbol]) {
-            continue;
+describe('Generated repair schema', () => {
+    test('covers every table and column in schema.js', () => {
+        expect(Object.keys(expected).sort()).toEqual([...new Set(tableNames)].sort());
+        for (const table of Object.values(schema)) {
+            const name = table?.[Symbol.for('drizzle:Name')];
+            if (!name) continue;
+            const columns = Object.values(table[Symbol.for('drizzle:Columns')]).map(column => column.name).sort();
+            expect(Object.keys(expected[name]).sort()).toEqual(columns);
         }
-
-        tables[exportedValue[tableNameSymbol]] = Object.values(exportedValue[columnsSymbol])
-            .map(column => column.name)
-            .sort();
-    }
-
-    return tables;
-}
-
-function extractExpectedSchemaColumns() {
-    const indexPath = path.join(__dirname, '../src/database/index.js');
-    const content = fs.readFileSync(indexPath, 'utf8');
-    const schemaMatch = content.match(/const expectedSchema\s*=\s*\{([\s\S]*?)\n\};/);
-    if (!schemaMatch) return {};
-
-    const expected = {};
-    const tableRegex = /^\s{4}(\w+):\s*\{([\s\S]*?)^\s{4}\},?/gm;
-    let tableMatch;
-    while ((tableMatch = tableRegex.exec(schemaMatch[1])) !== null) {
-        const [, tableName, tableBody] = tableMatch;
-        expected[tableName] = Array.from(tableBody.matchAll(/^\s{8}(\w+):\s*['"]/gm))
-            .map(match => match[1])
-            .sort();
-    }
-
-    return expected;
-}
-
-describe('Database Schema Synchronization', () => {
-    test('expectedSchema should contain all tables from schema.js', () => {
-        const schemaTables = extractTableNamesFromSchema();
-        const expectedTables = extractExpectedSchemaTables();
-
-        const schemaTableNames = Object.values(schemaTables);
-        const missingTables = schemaTableNames.filter(t => !expectedTables.includes(t));
-
-        if (missingTables.length > 0) {
-            console.error('Tables in schema.js but missing from expectedSchema in database/index.js:');
-            missingTables.forEach(t => console.error(`- ${t}`));
-            console.error('Please add these tables to expectedSchema to enable auto-migration.');
-        }
-
-        expect(missingTables.length).toBe(0);
     });
 
-    test('expectedSchema should not have extra tables not in schema.js', () => {
-        const schemaTables = extractTableNamesFromSchema();
-        const expectedTables = extractExpectedSchemaTables();
-
-        const schemaTableNames = Object.values(schemaTables);
-        const extraTables = expectedTables.filter(t => !schemaTableNames.includes(t));
-
-        if (extraTables.length > 0) {
-            console.error('Tables in expectedSchema but not in schema.js:');
-            extraTables.forEach(t => console.error(`- ${t}`));
-            console.error('Please remove these tables from expectedSchema or add them to schema.js.');
-        }
-
-        expect(extraTables.length).toBe(0);
+    test('every definition passes the repair type check', () => {
+        const invalid = Object.entries(expected).flatMap(([table, columns]) => Object.entries(columns)
+            .filter(([, definition]) => !isValidSQLType(definition)).map(([column, definition]) => `${table}.${column}: ${definition}`));
+        expect(invalid).toEqual([]);
     });
 
-    test('expectedSchema object should exist in database/index.js', () => {
-        const indexPath = path.join(__dirname, '../src/database/index.js');
-        const content = fs.readFileSync(indexPath, 'utf8');
-
-        expect(content).toContain('const expectedSchema');
-        expect(content).toContain('validateAndFixSchema');
-    });
-
-    test('expectedSchema should contain all columns from schema.js', () => {
-        const schemaColumns = extractSchemaTableColumns();
-        const expectedColumns = extractExpectedSchemaColumns();
-
-        const missing = [];
-        for (const [tableName, columns] of Object.entries(schemaColumns)) {
-            const expectedTableColumns = expectedColumns[tableName] || [];
-            for (const columnName of columns) {
-                if (!expectedTableColumns.includes(columnName)) {
-                    missing.push(`${tableName}.${columnName}`);
-                }
-            }
-        }
-
-        if (missing.length > 0) {
-            console.error('Columns in schema.js but missing from expectedSchema in database/index.js:');
-            missing.forEach(column => console.error(`- ${column}`));
-            console.error('Please add these columns to expectedSchema so existing databases can be auto-fixed.');
-        }
-
-        expect(missing).toEqual([]);
-    });
-
-    test('expectedSchema should not have extra columns not in schema.js', () => {
-        const schemaColumns = extractSchemaTableColumns();
-        const expectedColumns = extractExpectedSchemaColumns();
-
-        const extra = [];
-        for (const [tableName, columns] of Object.entries(expectedColumns)) {
-            const schemaTableColumns = schemaColumns[tableName] || [];
-            for (const columnName of columns) {
-                if (!schemaTableColumns.includes(columnName)) {
-                    extra.push(`${tableName}.${columnName}`);
-                }
-            }
-        }
-
-        if (extra.length > 0) {
-            console.error('Columns in expectedSchema but not in schema.js:');
-            extra.forEach(column => console.error(`- ${column}`));
-            console.error('Please remove these columns from expectedSchema or add them to schema.js.');
-        }
-
-        expect(extra).toEqual([]);
+    test('keeps constant defaults and primary keys, drops SQL expression defaults', () => {
+        expect(expected.guilds.id).toBe('TEXT PRIMARY KEY');
+        expect(expected.guilds.prefix).toBe("TEXT DEFAULT '!'");
+        expect(expected.bytepods.reclaim_request_pending).toBe('INTEGER DEFAULT 0');
+        expect(expected.auto_responses.match_type).toBe("TEXT NOT NULL DEFAULT 'contains'");
+        expect(expected.activity_logs.updated_at).toBe('INTEGER');
     });
 });

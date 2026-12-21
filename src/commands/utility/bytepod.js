@@ -1,4 +1,5 @@
-const { SlashCommandBuilder, PermissionFlagsBits, ChannelType, ActionRowBuilder, UserSelectMenuBuilder, MessageFlags } = require('discord.js');
+const { SlashCommandBuilder, PermissionFlagsBits, ChannelType, ActionRowBuilder, UserSelectMenuBuilder, MessageFlags, OverwriteType } = require('discord.js');
+const { renameChannel } = require('../../utils/voice/channelRename');
 const { db } = require('../../database');
 const { guilds, bytepods, bytepodAutoWhitelist, bytepodUserSettings, bytepodVoiceStats, bytepodTemplates } = require('../../database/schema');
 const { eq, and, desc, isNull } = require('drizzle-orm');
@@ -26,6 +27,9 @@ const MEMBER_MENUS = new Map([
         action: 'kick', placeholder: 'Select user to kick', prompt: 'Select user to kick:', maxUsers: 1
     }]
 ]);
+
+// Reclaim prompts whose request button was already used (by prompt message id).
+const sentReclaimRequests = new Set();
 
 module.exports = {
     register: false,
@@ -425,15 +429,17 @@ module.exports = {
 
                 // Apply whitelist
                 const whitelistIds = template.whitelistUserIds ? JSON.parse(template.whitelistUserIds) : [];
+                // A bare id only resolves for cached users unless the overwrite type is given, so say it's a member.
+                let skipped = 0;
                 for (const userId of whitelistIds) {
                     try {
-                        await voiceChannel.permissionOverwrites.edit(userId, { Connect: true });
+                        await voiceChannel.permissionOverwrites.edit(userId, { Connect: true }, { type: OverwriteType.Member });
                     } catch (e) {
-                        // User may no longer exist or be fetchable
+                        skipped++;
                     }
                 }
 
-                return interaction.editReply({ embeds: [embeds.success('Template Loaded', `Template **${templateName}** has been applied to your BytePod.`)] });
+                return interaction.editReply({ embeds: [embeds.success('Template Loaded', `Template **${templateName}** has been applied to your BytePod.${skipped ? ` ${skipped} whitelisted user${skipped === 1 ? '' : 's'} could not be added.` : ''}`)] });
             }
 
             if (subdomain === 'list') {
@@ -503,6 +509,14 @@ module.exports = {
                 if (podData.originalOwnerId !== requesterId) {
                     return interaction.reply({ content: 'Only the original creator can request ownership back.', flags: [MessageFlags.Ephemeral] });
                 }
+
+                // A double click delivers two interactions for the same prompt; only the first sends a request.
+                const promptKey = interaction.message?.id || `${channel.id}:${requesterId}`;
+                if (sentReclaimRequests.has(promptKey)) {
+                    return interaction.reply({ content: 'Your request was already sent.', flags: [MessageFlags.Ephemeral] });
+                }
+                sentReclaimRequests.add(promptKey);
+                setTimeout(() => sentReclaimRequests.delete(promptKey), 10 * 60 * 1000).unref?.();
 
                 // Use reply instead of deferUpdate to avoid voice reconnect issue
                 await interaction.reply({
@@ -712,7 +726,12 @@ module.exports = {
                 if (newName.length === 0) return interaction.reply({ content: 'Name cannot be empty.', flags: [MessageFlags.Ephemeral] });
 
                 await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
-                await channel.setName(newName);
+                try {
+                    await renameChannel(channel, newName.slice(0, 100));
+                } catch (error) {
+                    if (/two renames/.test(error.message)) return interaction.editReply({ content: error.message });
+                    throw error;
+                }
                 await interaction.editReply({ content: `Renamed channel to **${newName}**.` });
             }
 
@@ -733,7 +752,9 @@ module.exports = {
                 // 1. Resolve Users & Determine Intent
                 for (const id of interaction.values) {
                     // Safety: Prevent Owner from modifying themselves via this menu
-                    if (id === podData.ownerId) continue;
+                    if (id === podData.ownerId || id === interaction.client.user?.id) continue;
+                    // Co-owners can manage the whitelist but not each other; only the owner demotes a co-owner.
+                    if (!isOwner && channel.permissionOverwrites.cache.get(id)?.allow?.has(PermissionFlagsBits.ManageChannels)) continue;
 
                     try {
                         const member = await interaction.guild.members.fetch(id).catch(() => null);
@@ -801,6 +822,9 @@ module.exports = {
                 const targetPanelId = customId.split('_')[3];
                 const targetId = interaction.values[0];
                 if (targetId === podData.ownerId) return interaction.reply({ content: 'You cannot kick the Owner.', flags: [MessageFlags.Ephemeral] });
+                if (!isOwner && channel.permissionOverwrites.cache.get(targetId)?.allow?.has(PermissionFlagsBits.ManageChannels)) {
+                    return interaction.reply({ content: 'Only the Owner can kick a Co-Owner.', flags: [MessageFlags.Ephemeral] });
+                }
 
                 await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
                 const member = await interaction.guild.members.fetch(targetId);

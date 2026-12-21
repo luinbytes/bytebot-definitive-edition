@@ -10,7 +10,7 @@ const {
     guilds,
     users
 } = require('../database/schema');
-const { eq, and, desc, sql } = require('drizzle-orm');
+const { eq, and, or, lt, gte, isNull, desc, sql } = require('drizzle-orm');
 const { PermissionFlagsBits, escapeMarkdown } = require('discord.js');
 const logger = require('../utils/logger');
 const embeds = require('../utils/embeds');
@@ -38,6 +38,8 @@ for (const { id, category, checkType, criteria } of CORE_ACHIEVEMENTS) {
  * Achievement Manager - Loads and caches achievement definitions from database
  * Cache expires every hour to stay fresh with any definition updates
  */
+const MISSED_ACHIEVEMENT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
 class AchievementManager {
     constructor() {
         this.achievements = new Map(); // id -> achievement definition
@@ -68,33 +70,15 @@ class AchievementManager {
                 {}
             );
 
-            // Auto-seed if database is empty OR has missing achievements
-            // Clear require cache to ensure fresh data
-            const achievementPath = require.resolve('../data/achievementDefinitions');
-            delete require.cache[achievementPath];
-
-            const { ALL_ACHIEVEMENTS } = require('../data/achievementDefinitions');
-            const expectedCount = ALL_ACHIEVEMENTS.length;
-
-            if (coreAchievements.length === 0) {
-                logger.info('Achievement database is empty - auto-seeding achievements...');
+            // Sync the shipped definitions once per process: new ones are inserted and edited ones
+            // (thresholds, names, rewards) replace what older databases stored.
+            if (!this.definitionsSynced) {
                 await this.seedAchievements();
-
-                // Reload after seeding
+                this.definitionsSynced = true;
                 coreAchievements = await dbLog.select('achievementDefinitions',
                     () => db.select()
                         .from(achievementDefinitions),
-                    { operation: 'reload after empty seed' }
-                );
-            } else if (coreAchievements.length < expectedCount) {
-                logger.info(`Achievement database incomplete (${coreAchievements.length}/${expectedCount}) - inserting missing achievements...`);
-                await this.seedAchievements();
-
-                // Reload after seeding
-                coreAchievements = await dbLog.select('achievementDefinitions',
-                    () => db.select()
-                        .from(achievementDefinitions),
-                    { operation: 'reload after incomplete seed' }
+                    { operation: 'reload after sync' }
                 );
             }
 
@@ -165,8 +149,10 @@ class AchievementManager {
                         logger.debug(`Achievement data: ${JSON.stringify(achievement, null, 2)}`);
                     }
 
+                    const { id: _id, createdAt: _createdAt, ...changes } = achievementData;
                     await dbLog.insert('achievementDefinitions',
-                        () => db.insert(achievementDefinitions).values(achievementData),
+                        () => db.insert(achievementDefinitions).values(achievementData)
+                            .onConflictDoUpdate({ target: achievementDefinitions.id, set: changes }),
                         { achievementId: achievement.id }
                     );
                     inserted++;
@@ -178,7 +164,7 @@ class AchievementManager {
                 }
             }
 
-            logger.success(`✅ Auto-seeded ${inserted} achievements (${ALL_ACHIEVEMENTS.length} total)`);
+            logger.success(`Synced ${inserted} achievement definitions`);
 
         } catch (error) {
             logger.error('Failed to auto-seed achievements:', error);
@@ -416,8 +402,10 @@ class ActivityStreakService {
     async checkMissedDays() {
         try {
             const allStreaks = await dbLog.select('activityStreaks',
+                // Only live streaks can miss a day; reconcileMissedStreakDays skips the rest anyway.
                 () => db.select()
-                    .from(activityStreaks),
+                    .from(activityStreaks)
+                    .where(sql`${activityStreaks.currentStreak} > 0`),
                 { operation: 'checkMissedDays' }
             );
 
@@ -448,47 +436,43 @@ class ActivityStreakService {
         try {
             logger.info('Checking for achievements earned while bot was offline...');
 
-            // Get all users with activity data
+            // Activity is only recorded while the bot runs, so only members active recently can have an
+            // unchecked milestone. Checking everyone on every restart does not scale with old servers.
+            const since = new Date(Date.now() - MISSED_ACHIEVEMENT_WINDOW_MS);
             const allStreaks = await dbLog.select('activityStreaks',
-                () => db.select()
-                    .from(activityStreaks),
+                () => db.select({ userId: activityStreaks.userId, guildId: activityStreaks.guildId })
+                    .from(activityStreaks)
+                    .where(gte(activityStreaks.updatedAt, since)),
                 { operation: 'processMissedAchievements' }
             );
+            const countFor = streak => db.select({ count: sql`count(*)` })
+                .from(activityAchievements)
+                .where(and(
+                    eq(activityAchievements.userId, streak.userId),
+                    eq(activityAchievements.guildId, streak.guildId)
+                ))
+                .get().count;
 
             let checkedUsers = 0;
             let awardsGranted = 0;
 
             for (const streak of allStreaks) {
                 try {
-                    const beforeCount = await dbLog.select('activityAchievements',
-                        () => db.select()
-                            .from(activityAchievements)
-                            .where(and(
-                                eq(activityAchievements.userId, streak.userId),
-                                eq(activityAchievements.guildId, streak.guildId)
-                            )),
-                        { userId: streak.userId, guildId: streak.guildId, operation: 'before' }
-                    );
+                    const beforeCount = countFor(streak);
 
                     // Check all achievements for this user
                     await this.checkAllAchievements(streak.userId, streak.guildId);
 
-                    const afterCount = await dbLog.select('activityAchievements',
-                        () => db.select()
-                            .from(activityAchievements)
-                            .where(and(
-                                eq(activityAchievements.userId, streak.userId),
-                                eq(activityAchievements.guildId, streak.guildId)
-                            )),
-                        { userId: streak.userId, guildId: streak.guildId, operation: 'after' }
-                    );
+                    const afterCount = countFor(streak);
 
-                    const newAchievements = afterCount.length - beforeCount.length;
+                    const newAchievements = afterCount - beforeCount;
                     if (newAchievements > 0) {
                         awardsGranted += newAchievements;
                     }
 
                     checkedUsers++;
+                    // Let messages and interactions through between batches.
+                    if (checkedUsers % 100 === 0) await new Promise(resolve => setImmediate(resolve));
                 } catch (error) {
                     logger.debug(`Error checking achievements for user ${streak.userId}:`, error.message);
                 }
@@ -550,9 +534,15 @@ class ActivityStreakService {
         logger.info('Running daily activity streak check...');
 
         try {
+            // Refill this month's freezes first, so a missed day in a new month can use the new freeze
+            // and a freeze spent below is not handed straight back.
+            await this.resetMonthlyFreezes();
+
             const allStreaks = await dbLog.select('activityStreaks',
+                // Only live streaks can miss a day; reconcileMissedStreakDays skips the rest anyway.
                 () => db.select()
-                    .from(activityStreaks),
+                    .from(activityStreaks)
+                    .where(sql`${activityStreaks.currentStreak} > 0`),
                 { operation: 'processDailyStreaks' }
             );
 
@@ -562,9 +552,6 @@ class ActivityStreakService {
             for (const streak of allStreaks) {
                 if (await this.reconcileMissedStreakDays(streak, today)) updatedCount++;
             }
-
-            // Reset monthly freezes (1st of each month)
-            await this.resetMonthlyFreezes();
 
             logger.success(`Daily streak check complete: ${updatedCount} streak(s) processed`);
         } catch (error) {
@@ -583,8 +570,11 @@ class ActivityStreakService {
         const result = await dbLog.update('activityStreaks',
             () => db.update(activityStreaks)
                 .set({
+                    // Freezes only spend when they save the streak; a streak that is lost anyway keeps them.
                     currentStreak: missedDays <= streak.freezesAvailable ? streak.currentStreak : 0,
-                    freezesAvailable: Math.max(0, streak.freezesAvailable - missedDays),
+                    freezesAvailable: missedDays <= streak.freezesAvailable
+                        ? streak.freezesAvailable - missedDays
+                        : streak.freezesAvailable,
                     streakCoveredThrough: yesterday.toISOString().slice(0, 10),
                     updatedAt: new Date()
                 })
@@ -926,7 +916,11 @@ class ActivityStreakService {
                 return this.updateStreak(userId, guildId, today);
             }
 
-            const yesterday = this.getYesterdayDateString();
+            // Derive yesterday from the day being recorded, not the clock, so a write that lands just
+            // after UTC midnight still continues the streak it belongs to.
+            const previous = new Date(`${today}T00:00:00Z`);
+            previous.setUTCDate(previous.getUTCDate() - 1);
+            const yesterday = previous.toISOString().slice(0, 10);
             let newStreak = existing.currentStreak;
             let newTotalDays = existing.totalActiveDays + 1;
 
@@ -1531,46 +1525,18 @@ class ActivityStreakService {
      */
     async resetMonthlyFreezes() {
         try {
+            // Idempotent: anyone not yet reset this UTC month is topped back up to one freeze (extras are kept), so a run on any day
+            // (startup catch up included) covers a bot that was down on the 1st.
             const now = new Date();
-            const firstOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-
-            // Only reset on the 1st of the month
-            if (now.getDate() !== 1) {
-                return;
-            }
-
-            const allStreaks = await dbLog.select('activityStreaks',
-                () => db.select()
-                    .from(activityStreaks),
+            const firstOfMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+            const result = await dbLog.update('activityStreaks',
+                () => db.update(activityStreaks)
+                    .set({ freezesAvailable: sql`max(${activityStreaks.freezesAvailable}, 1)`, lastFreezeReset: now, updatedAt: now })
+                    .where(or(isNull(activityStreaks.lastFreezeReset), lt(activityStreaks.lastFreezeReset, firstOfMonth))),
                 { operation: 'resetMonthlyFreezes' }
             );
-
-            let resetCount = 0;
-
-            for (const streak of allStreaks) {
-                // Check if last reset was in a previous month
-                const lastReset = streak.lastFreezeReset ? new Date(streak.lastFreezeReset) : null;
-
-                if (!lastReset || lastReset < firstOfMonth) {
-                    await dbLog.update('activityStreaks',
-                        () => db.update(activityStreaks)
-                            .set({
-                                freezesAvailable: 1,
-                                lastFreezeReset: now,
-                                updatedAt: now
-                            })
-                            .where(and(
-                                eq(activityStreaks.userId, streak.userId),
-                                eq(activityStreaks.guildId, streak.guildId)
-                            )),
-                        { userId: streak.userId, guildId: streak.guildId, operation: 'freezeReset' }
-                    );
-                    resetCount++;
-                }
-            }
-
-            if (resetCount > 0) {
-                logger.success(`Reset monthly freezes for ${resetCount} user(s)`);
+            if (result.changes > 0) {
+                logger.success(`Reset monthly freezes for ${result.changes} user(s)`);
             }
         } catch (error) {
             logger.error('Error resetting monthly freezes:', error);

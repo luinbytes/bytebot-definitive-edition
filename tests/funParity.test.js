@@ -38,6 +38,31 @@ describe('snipe, roleplay, and persistent fun state', () => {
         fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
+    test('drops a deleted snipe when the audit log shows a moderator removed it', async () => {
+        jest.useFakeTimers();
+        try {
+            const { AuditLogEvent, PermissionFlagsBits } = require('discord.js');
+            const fetchAuditLogs = jest.fn().mockResolvedValue({ entries: new Map([['entry1', {
+                targetId: 'user1', extra: { channel: { id: 'channel1' } }, createdTimestamp: now - 1000
+            }]]) });
+            const guild = { id: 'guild1', fetchAuditLogs,
+                members: { me: { permissions: { has: permission => permission === PermissionFlagsBits.ViewAuditLog } } } };
+            service.captureDeleted({
+                id: 'removed', guild, channelId: 'channel1', content: 'rule breaking', createdTimestamp: now - 1000,
+                author: { id: 'user1', bot: false, username: 'User', displayAvatarURL: () => null },
+                member: { displayName: 'User' }, webhookId: null, partial: false, system: false
+            });
+            expect(service.getSnipe('channel1', 'deleted', 1).content).toBe('rule breaking');
+
+            await jest.advanceTimersByTimeAsync(2000);
+
+            expect(fetchAuditLogs).toHaveBeenCalledWith({ type: AuditLogEvent.MessageDelete, limit: 5 });
+            expect(service.getSnipe('channel1', 'deleted', 1)).toBeNull();
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
     test('keeps only bounded, unprotected, recent snipe entries', () => {
         const message = index => ({
             id: `message-${index}`,

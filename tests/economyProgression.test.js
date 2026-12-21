@@ -175,6 +175,18 @@ describe('economy games and progression', () => {
         expect(service.balance({ guildId: 'guild1', userId: 'user1' }).wallet).toBe(10150);
     });
 
+    test('crime and laboratory collection count toward the daily earning cap', () => {
+        service.configure('guild1', 'admin1', { dailyCap: 200 });
+        const ages = { guildCreatedAt: now - 21600000, memberJoinedAt: now - 21600000 };
+        service.buyLab({ guildId: 'guild1', userId: 'user1', operationId: 'op-buy' });
+        draws.push(1, 500);
+        expect(service.crime({ guildId: 'guild1', userId: 'user1', ...ages })).toMatchObject({ status: 'won', amount: 200 });
+        now += 3600000;
+        expect(() => service.crime({ guildId: 'guild1', userId: 'user1', ...ages })).toThrow('daily earning cap');
+        expect(() => service.collectLab({ guildId: 'guild1', userId: 'user1', operationId: 'op-collect' })).toThrow('daily earning cap');
+        expect(service.labStatus({ guildId: 'guild1', userId: 'user1' })).toMatchObject({ stored: 100 });
+    });
+
     test('applies the fixed laboratory upgrade and ampoule tables atomically', () => {
         service.grant({ guildId: 'guild1', actorId: 'admin1', targetId: 'user1', amount: 20000, reason: 'Test funds' });
         service.buyLab({ guildId: 'guild1', userId: 'user1', operationId: 'op-buy' });

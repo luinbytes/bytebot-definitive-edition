@@ -59,6 +59,9 @@ function eligibleMember(giveaway, member, isBlacklisted, levelOf) {
     return { roles, level };
 }
 
+// Unknown Guild, Unknown Channel, Unknown Message.
+const GONE_CODES = new Set([10004, 10003, 10008]);
+
 class GiveawayService {
     constructor(client, options = {}) {
         this.client = client;
@@ -395,10 +398,17 @@ class GiveawayService {
     }
 
     async resourceFor(giveaway) {
-        const guild = this.client?.guilds.cache.get(giveaway.guildId) || await this.client?.guilds.fetch(giveaway.guildId).catch(() => null);
-        const channel = guild?.channels.cache.get(giveaway.channelId) || await guild?.channels.fetch?.(giveaway.channelId).catch(() => null);
-        const message = channel && giveaway.messageId ? await channel.messages.fetch(giveaway.messageId).catch(() => null) : null;
-        return { guild, channel, message };
+        // Only Discord's "unknown" errors mean something is gone. Anything else (timeouts, 5xx, rate limits)
+        // is reported as transient so callers can retry later instead of writing the giveaway off.
+        let transient = false;
+        const fetchOrNull = promise => Promise.resolve(promise).catch(error => {
+            if (!GONE_CODES.has(error?.code)) transient = true;
+            return null;
+        });
+        const guild = this.client?.guilds.cache.get(giveaway.guildId) || await fetchOrNull(this.client?.guilds.fetch(giveaway.guildId));
+        const channel = guild?.channels.cache.get(giveaway.channelId) || await fetchOrNull(guild?.channels.fetch?.(giveaway.channelId));
+        const message = channel && giveaway.messageId ? await fetchOrNull(channel.messages.fetch(giveaway.messageId)) : null;
+        return { guild, channel, message, transient };
     }
 
     completeEnd(id, actorId, deliveryToken) {
@@ -447,7 +457,8 @@ class GiveawayService {
         if (!claimed) return null;
         if (!claimed.claimed) throw new Error('That giveaway is already being finalized.');
         const giveaway = this.getGiveaway(id);
-        const { guild, channel, message } = await this.resourceFor(giveaway);
+        const { guild, channel, message, transient } = await this.resourceFor(giveaway);
+        if (!message && transient) throw new Error('Discord could not be reached for the giveaway message; try again shortly.');
         if (!message) {
             this.sqlite.prepare("UPDATE giveaways SET status = 'lost', updated_at = ? WHERE id = ? AND status = 'ending'").run(this.now(), id);
             this.recordAction(id, actorId, 'message_lost');
@@ -507,7 +518,8 @@ class GiveawayService {
         const delivery = this.createReroll(id, actorId, members);
         if (!delivery.claimed) throw new Error('That reroll is already being announced.');
         const { round } = delivery;
-        const { guild, channel, message } = await this.resourceFor(giveaway);
+        const { guild, channel, message, transient } = await this.resourceFor(giveaway);
+        if (!message && transient) throw new Error('Discord could not be reached for the giveaway message; try again shortly.');
         if (!message) {
             this.sqlite.prepare("UPDATE giveaways SET status = 'lost', updated_at = ? WHERE id = ? AND status = 'ended'").run(this.now(), id);
             this.recordAction(id, actorId, 'message_lost');
@@ -547,7 +559,8 @@ class GiveawayService {
     async editDiscordGiveaway(giveaway, changes, actorId) {
         if (changes.imageUrl !== undefined) changes.imageUrl = this.validateUrl(changes.imageUrl);
         if (changes.thumbnailUrl !== undefined) changes.thumbnailUrl = this.validateUrl(changes.thumbnailUrl);
-        const { guild, channel, message } = await this.resourceFor(giveaway);
+        const { guild, channel, message, transient } = await this.resourceFor(giveaway);
+        if (!message && transient) throw new Error('Discord could not be reached for the giveaway message; try again shortly.');
         if (!message) {
             this.sqlite.prepare("UPDATE giveaways SET status = 'lost', updated_at = ? WHERE id = ? AND status = 'active'").run(this.now(), giveaway.id);
             this.recordAction(giveaway.id, actorId, 'message_lost');
@@ -707,8 +720,9 @@ class GiveawayService {
                 resumed++;
                 continue;
             }
-            const { channel, message } = await this.resourceFor(giveaway);
+            const { channel, message, transient } = await this.resourceFor(giveaway);
             if (this.closed) break;
+            if (transient) continue;
             if (giveaway.status === 'pending' && channel) {
                 const recent = await channel.messages.fetch({ limit: 25 }).catch(() => new Map());
                 if (this.closed) break;

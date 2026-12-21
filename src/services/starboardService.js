@@ -4,7 +4,7 @@ const { eq } = require('drizzle-orm');
 const embeds = require('../utils/embeds');
 const logger = require('../utils/logger');
 const { dbLog } = require('../utils/dbLogger');
-const { ReactionType, Routes } = require('discord.js');
+const { ChannelType, PermissionFlagsBits, ReactionType, Routes } = require('discord.js');
 
 const UPDATE_DEBOUNCE_MS = 2000;
 const MAX_TRACKED_UPDATES = 500;
@@ -21,6 +21,14 @@ const REACTION_PAGE_SIZE = 100;
  * - NSFW content filtering
  * - Graceful error handling for deleted channels/messages
  */
+function isMorePublic(message, source, starboardChannel) {
+    if (message.channel.type === ChannelType.PrivateThread) return true;
+    const everyone = message.guild?.roles?.everyone;
+    if (!everyone || typeof starboardChannel.permissionsFor !== 'function' || typeof source?.permissionsFor !== 'function') return false;
+    const canSee = channel => Boolean(channel.permissionsFor(everyone)?.has(PermissionFlagsBits.ViewChannel));
+    return canSee(starboardChannel) && !canSee(source);
+}
+
 class StarboardService {
     constructor(client) {
         this.client = client;
@@ -409,8 +417,15 @@ class StarboardService {
     async postToStarboard(message, starCount, config) {
         try {
             // Fetch starboard channel
-            const starboardChannel = await this.client.channels.fetch(config.channelId).catch(() => null);
+            if (message.channelId === config.channelId) return null;
+            let channelGone = false;
+            const starboardChannel = await this.client.channels.fetch(config.channelId).catch(error => {
+                channelGone = error?.code === 10003;
+                return null;
+            });
 
+            // A fetch that failed for any other reason (outage, rate limit) is retried on the next star.
+            if (!starboardChannel && !channelGone) return null;
             if (!starboardChannel) {
                 // Channel deleted, disable starboard
                 await dbLog.update('starboardConfig',
@@ -437,9 +452,16 @@ class StarboardService {
                 return null;
             }
 
-            // NSFW content filtering
-            if (message.channel.nsfw && !starboardChannel.nsfw) {
+            // NSFW content filtering. Threads have no nsfw flag of their own, so use the parent's.
+            const source = message.channel.isThread?.() ? message.channel.parent : message.channel;
+            if ((message.channel.nsfw || source?.nsfw) && !starboardChannel.nsfw) {
                 logger.info(`Skipping NSFW message ${message.id} - starboard channel not NSFW`);
+                return null;
+            }
+
+            // Don't lift posts out of private channels or private threads into a channel more people can read.
+            if (isMorePublic(message, source, starboardChannel)) {
+                logger.info(`Skipping private message ${message.id} - starboard channel is more visible`);
                 return null;
             }
 

@@ -1,5 +1,6 @@
 const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
 const crypto = require('crypto');
+const { sendRichMessage } = require('../../utils/richMessageSend');
 const { boundedList, configOf } = require('../../services/roleAutomationService');
 
 const named = option => option.setName('name').setDescription('Tag name').setRequired(true).setMaxLength(32);
@@ -63,8 +64,8 @@ module.exports = {
             if (!rule) return interaction.editReply('No matching tag was found.');
             const payload = service.render(configOf(rule).script, { user: interaction.user, member: interaction.member,
                 guild: interaction.guild, channel: interaction.channel });
-            if (interaction.channel?.send) await interaction.channel.send(payload);
-            return interaction.editReply(`Sent tag **${rule.key}**.`);
+            // Tags are global and written by anyone, so they get the same channel checks and attribution as /embed.
+            return sendRichMessage(interaction, payload);
         }
         if (!rule) return interaction.editReply(`Tag **${name}** was not found.`);
         if (action === 'author') return interaction.editReply({ content: `**${rule.key}** was created by <@${rule.createdBy}>.`, allowedMentions: { parse: [] } });
