@@ -1,7 +1,7 @@
 const { SlashCommandBuilder, PermissionFlagsBits, ChannelType, ActionRowBuilder, UserSelectMenuBuilder, MessageFlags } = require('discord.js');
 const { db } = require('../../database');
 const { guilds, bytepods, bytepodAutoWhitelist, bytepodUserSettings, bytepodVoiceStats, bytepodTemplates } = require('../../database/schema');
-const { eq, and, desc } = require('drizzle-orm');
+const { eq, and, desc, isNull } = require('drizzle-orm');
 const embeds = require('../../utils/embeds');
 const logger = require('../../utils/logger');
 const { handleCommandError } = require('../../utils/errorHandlerUtil');
@@ -177,7 +177,8 @@ module.exports = {
             // Check if user owns a pod
             const userPod = await db.select().from(bytepods).where(and(
                 eq(bytepods.ownerId, interaction.user.id),
-                eq(bytepods.guildId, interaction.guild.id)
+                eq(bytepods.guildId, interaction.guild.id),
+                isNull(bytepods.sourceChannelId)
             )).get();
             // Also check if they are in the channel?
             if (!userPod) {
@@ -346,7 +347,8 @@ module.exports = {
                     return interaction.editReply({ embeds: [embeds.error('Not in Voice', 'You must be in your BytePod to save a template.')] });
                 }
 
-                const podData = await db.select().from(bytepods).where(eq(bytepods.channelId, voiceChannel.id)).get();
+                const podData = await db.select().from(bytepods)
+                    .where(and(eq(bytepods.channelId, voiceChannel.id), isNull(bytepods.sourceChannelId))).get();
                 if (!podData || podData.ownerId !== interaction.user.id) {
                     return interaction.editReply({ embeds: [embeds.error('Not Your Pod', 'You must be in a BytePod you own to save a template.')] });
                 }
@@ -397,7 +399,8 @@ module.exports = {
                     return interaction.editReply({ embeds: [embeds.error('Not in Voice', 'You must be in your BytePod to load a template.')] });
                 }
 
-                const podData = await db.select().from(bytepods).where(eq(bytepods.channelId, voiceChannel.id)).get();
+                const podData = await db.select().from(bytepods)
+                    .where(and(eq(bytepods.channelId, voiceChannel.id), isNull(bytepods.sourceChannelId))).get();
                 if (!podData || podData.ownerId !== interaction.user.id) {
                     return interaction.editReply({ embeds: [embeds.error('Not Your Pod', 'You must be in a BytePod you own to load a template.')] });
                 }
@@ -477,7 +480,8 @@ module.exports = {
 
         try {
             // Fetch pod data first
-            const podData = await db.select().from(bytepods).where(eq(bytepods.channelId, channel.id)).get();
+            const podData = await db.select().from(bytepods)
+                .where(and(eq(bytepods.channelId, channel.id), isNull(bytepods.sourceChannelId))).get();
             if (!podData) {
                 return interaction.reply({ content: 'This channel is not a valid BytePod.', flags: [MessageFlags.Ephemeral] });
             }

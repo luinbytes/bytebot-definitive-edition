@@ -14,6 +14,12 @@ const CHANNEL_OVERWRITES = new Map([
     ['lock', { Connect: false }], ['unlock', { Connect: null }],
     ['hide', { ViewChannel: false }], ['reveal', { ViewChannel: null }]
 ]);
+// With a default role, @everyone stays unable to connect and the role carries the open/closed state.
+const DEFAULT_ROLE_OVERWRITES = new Map([
+    ['lock', [{ Connect: false }, { Connect: false }]], ['unlock', [{ Connect: false }, { Connect: true }]],
+    ['hide', [{ ViewChannel: false }, { ViewChannel: false }]], ['reveal', [{ ViewChannel: null }, { ViewChannel: true }]]
+]);
+const DRAG_COOLDOWN_MS = 30 * 1000;
 const OWNER_ACTIONS = new Set([
     'bitrate', 'region', 'status', 'limit', 'rename', 'lock', 'unlock', 'hide',
     'reveal', 'claim', 'information', 'delete', 'drag', 'permit', 'reject'
@@ -29,6 +35,13 @@ class VoiceMasterService {
         this.cleanupTimer = null;
         this.accessLocks = new Map();
         this.roleLocks = new Map();
+        this.dragCooldowns = new Map();
+    }
+
+    // The configured default role, when it is a real role and not @everyone.
+    defaultRole(guildId) {
+        const roleId = this.config(guildId)?.default_role_id;
+        return roleId && roleId !== guildId ? roleId : null;
     }
 
     startCleanup() {
@@ -879,7 +892,14 @@ class VoiceMasterService {
             case 'hide':
             case 'reveal':
                 this.requireChannelPermissions(interaction.guild, channel, [PermissionFlagsBits.ManageRoles]);
-                await channel.permissionOverwrites.edit(interaction.guild.id, overwrite);
+                const defaultRoleId = this.defaultRole(interaction.guildId);
+                if (defaultRoleId) {
+                    const [everyone, role] = DEFAULT_ROLE_OVERWRITES.get(action);
+                    await channel.permissionOverwrites.edit(interaction.guild.id, everyone);
+                    await channel.permissionOverwrites.edit(defaultRoleId, role);
+                } else {
+                    await channel.permissionOverwrites.edit(interaction.guild.id, overwrite);
+                }
                 break;
             case 'limit': {
                 const limit = interaction.options.getInteger('limit');
@@ -937,8 +957,23 @@ class VoiceMasterService {
             case 'drag': {
                 const target = await this.targetMember(interaction);
                 if (!target.voice?.channelId) throw new Error('That user is not in a voice channel.');
+                if (target.voice.channelId === channel.id) throw new Error('That user is already in your channel.');
+                // The bot moves with its own guild-wide Move Members, so only reach into channels the owner could join.
+                const from = target.voice.channel?.permissionsFor?.(interaction.member);
+                if (!from?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect])) {
+                    throw new Error('You cannot join the channel that user is in, so you cannot drag them from it.');
+                }
+                const dragKey = `${interaction.guildId}:${interaction.user.id}:${target.id}`;
+                const lastDrag = this.dragCooldowns.get(dragKey);
+                if (lastDrag && this.now() - lastDrag < DRAG_COOLDOWN_MS) {
+                    throw new Error('You dragged that user recently. Try again in a moment.');
+                }
                 this.requireChannelPermissions(interaction.guild, channel, [PermissionFlagsBits.MoveMembers]);
                 await target.voice.setChannel(channel);
+                this.dragCooldowns.set(dragKey, this.now());
+                for (const [key, at] of this.dragCooldowns) {
+                    if (this.now() - at >= DRAG_COOLDOWN_MS) this.dragCooldowns.delete(key);
+                }
                 break;
             }
             case 'reject': {
@@ -953,9 +988,9 @@ class VoiceMasterService {
             }
             case 'information':
                 {
-                    const everyone = channel.permissionOverwrites.cache?.get(interaction.guild.id);
-                    const locked = Boolean(everyone?.deny.has(PermissionFlagsBits.Connect));
-                    const hidden = Boolean(everyone?.deny.has(PermissionFlagsBits.ViewChannel));
+                    const audience = channel.permissionOverwrites.cache?.get(this.defaultRole(interaction.guildId) || interaction.guild.id);
+                    const locked = Boolean(audience?.deny.has(PermissionFlagsBits.Connect));
+                    const hidden = Boolean(audience?.deny.has(PermissionFlagsBits.ViewChannel));
                 return interaction.editReply({
                     embeds: [embeds.info('VoiceMaster Information', [
                         `Owner: <@${pod.owner_id}>`,
@@ -1314,6 +1349,13 @@ class VoiceMasterService {
                         this.sqlite.prepare(`UPDATE bytepods SET state = 'active', cleanup_after = NULL
                             WHERE guild_id = ? AND channel_id = ? AND state = 'deleting'`)
                             .run(pod.guild_id, pod.channel_id);
+                    }
+                    // The owner left while the bot was down: record it so the channel can be claimed.
+                    if (!pod.owner_left_at && !channel.members.has(pod.owner_id)) {
+                        this.sqlite.prepare(`UPDATE bytepods SET owner_left_at = ?, generation = generation + 1
+                            WHERE guild_id = ? AND channel_id = ? AND owner_id = ? AND state = 'active'
+                            AND owner_left_at IS NULL`)
+                            .run(this.now(), pod.guild_id, pod.channel_id, pod.owner_id);
                     }
                     const config = this.config(pod.guild_id);
                     if (config?.join_role_id) {

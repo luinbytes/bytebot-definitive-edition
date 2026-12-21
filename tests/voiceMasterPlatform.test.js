@@ -392,7 +392,7 @@ describe('VoiceMaster lifecycle', () => {
         const target = {
             id: 'target-1', user: { id: 'target-1', bot: false, username: 'Target' },
             voice: {
-                channelId: 'other-voice', channel: { id: 'other-voice' },
+                channelId: 'other-voice', channel: { id: 'other-voice', permissionsFor: () => ({ has: () => true }) },
                 setChannel: jest.fn(async channel => { target.voice.channelId = channel.id; target.voice.channel = channel; }),
                 disconnect: jest.fn(async () => { target.voice.channelId = null; target.voice.channel = null; })
             }

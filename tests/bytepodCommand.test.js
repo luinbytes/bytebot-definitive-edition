@@ -104,3 +104,56 @@ describe('BytePod preset admission and browsing', () => {
         expect(database.sqlite.prepare('SELECT COUNT(*) AS count FROM bytepod_autowhitelist').get().count).toBe(1100);
     });
 });
+
+describe('BytePod commands ignore VoiceMaster channels', () => {
+    let database;
+    let tempDir;
+    let command;
+
+    beforeEach(async () => {
+        jest.resetModules();
+        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-pod-scope-'));
+        process.env.DATABASE_URL = path.join(tempDir, 'sqlite.db');
+        database = require('../src/database');
+        await database.runMigrations();
+        database.sqlite.exec(`INSERT INTO bytepods (channel_id, guild_id, owner_id, source_channel_id)
+            VALUES ('vm-room', 'guild1', 'owner1', 'join-1')`);
+        command = require('../src/commands/utility/bytepod');
+    });
+
+    afterEach(() => {
+        database.sqlite.close();
+        delete process.env.DATABASE_URL;
+        fs.rmSync(tempDir, { recursive: true, force: true });
+    });
+
+    test('control buttons in a VoiceMaster channel are refused', async () => {
+        const reply = jest.fn().mockResolvedValue({});
+        await command.handleInteraction({ channel: { id: 'vm-room' }, customId: 'bytepod_lock', user: { id: 'owner1' }, reply });
+
+        expect(reply).toHaveBeenCalledWith(expect.objectContaining({ content: 'This channel is not a valid BytePod.' }));
+    });
+
+    test.each(['save', 'load'])('template %s refuses a VoiceMaster channel', async action => {
+        const editReply = jest.fn().mockResolvedValue({});
+        await command.execute({
+            guild: { id: 'guild1' }, user: { id: 'owner1' },
+            member: { voice: { channel: { id: 'vm-room' } } },
+            options: { getSubcommand: () => action, getSubcommandGroup: () => 'template', getString: () => 'focus' },
+            deferReply: jest.fn().mockResolvedValue({}), editReply
+        });
+
+        expect(JSON.stringify(editReply.mock.calls)).toContain('Not Your Pod');
+    });
+
+    test('panel does not treat a VoiceMaster channel as your BytePod', async () => {
+        const editReply = jest.fn().mockResolvedValue({});
+        await command.execute({
+            guild: { id: 'guild1', channels: { cache: new Map(), fetch: jest.fn() } }, user: { id: 'owner1' },
+            options: { getSubcommand: () => 'panel', getSubcommandGroup: () => null },
+            deferReply: jest.fn().mockResolvedValue({}), editReply
+        });
+
+        expect(JSON.stringify(editReply.mock.calls)).toContain('No Pod Found');
+    });
+});
