@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const { ChannelType, PermissionFlagsBits, PermissionsBitField } = require('discord.js');
 
 const { isTrustedManager } = require('./antinukeService');
+const { canonicalizeCommandRows } = require('../utils/commandPathAliases');
 
 const SCHEMA_VERSION = 1;
 const MAX_BACKUPS = 5;
@@ -184,6 +185,10 @@ function rowToBackup(row) {
         || !payload.bytebot || typeof payload.bytebot !== 'object'
         || Object.entries(payload.bytebot).some(([table, rows]) => !BYTEBOT_TABLE_NAMES.has(table) || !Array.isArray(rows))) {
         throw new Error('Backup payload is invalid.');
+    }
+    // Backups made before /server was split still name the old command paths.
+    for (const [table, column] of [['command_access_rules', 'command_path'], ['command_permissions', 'command_name']]) {
+        if (payload.bytebot[table]) payload.bytebot[table] = canonicalizeCommandRows(payload.bytebot[table], column);
     }
     return {
         id: row.id,
