@@ -240,6 +240,7 @@ CREATE TABLE `__new_bytepods` (
 	`created_at` integer DEFAULT '"2025-12-26T20:55:42.369Z"'
 );
 --> statement-breakpoint
+ALTER TABLE `bytepods` ADD `reclaim_request_pending` integer DEFAULT false;--> statement-breakpoint
 INSERT INTO `__new_bytepods`("channel_id", "guild_id", "owner_id", "original_owner_id", "owner_left_at", "reclaim_request_pending", "created_at") SELECT "channel_id", "guild_id", "owner_id", "original_owner_id", "owner_left_at", "reclaim_request_pending", "created_at" FROM `bytepods`;--> statement-breakpoint
 DROP TABLE `bytepods`;--> statement-breakpoint
 ALTER TABLE `__new_bytepods` RENAME TO `bytepods`;--> statement-breakpoint

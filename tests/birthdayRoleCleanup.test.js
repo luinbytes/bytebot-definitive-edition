@@ -6,7 +6,7 @@ const mockFetchChannel = jest.fn();
 jest.mock('../src/database', () => {
     const sqlite = new (require('better-sqlite3'))(':memory:');
     const schema = require('../src/database/schema');
-    sqlite.exec(require('fs').readFileSync(require('path').join(__dirname, '../drizzle/0041_birthday_role_ownership.sql'), 'utf8'));
+    sqlite.exec(require('fs').readFileSync(require('path').join(__dirname, '../drizzle/legacy/0041_birthday_role_ownership.sql'), 'utf8'));
     sqlite.exec(`CREATE TABLE birthdays (id INTEGER PRIMARY KEY, user_id TEXT, guild_id TEXT, month INTEGER, day INTEGER, created_at INTEGER);
         CREATE TABLE birthday_config (guild_id TEXT PRIMARY KEY, channel_id TEXT, role_id TEXT, enabled INTEGER, last_check INTEGER);`);
     return { sqlite, db: require('drizzle-orm/better-sqlite3').drizzle(sqlite, { schema }) };

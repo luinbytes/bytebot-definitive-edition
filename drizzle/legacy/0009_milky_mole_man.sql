@@ -6,7 +6,7 @@ CREATE TABLE `__new_moderation_logs` (
 	`executor_id` text NOT NULL,
 	`action` text NOT NULL,
 	`reason` text,
-	`timestamp` integer DEFAULT '"2026-01-02T22:29:33.683Z"'
+	`timestamp` integer DEFAULT '"2025-12-31T16:33:28.536Z"'
 );
 --> statement-breakpoint
 INSERT INTO `__new_moderation_logs`("id", "guild_id", "target_id", "executor_id", "action", "reason", "timestamp") SELECT "id", "guild_id", "target_id", "executor_id", "action", "reason", "timestamp" FROM `moderation_logs`;--> statement-breakpoint
@@ -20,19 +20,32 @@ CREATE TABLE `__new_bytepods` (
 	`original_owner_id` text,
 	`owner_left_at` integer,
 	`reclaim_request_pending` integer DEFAULT false,
-	`created_at` integer DEFAULT '"2026-01-02T22:29:33.683Z"'
+	`created_at` integer DEFAULT '"2025-12-31T16:33:28.536Z"'
 );
 --> statement-breakpoint
 INSERT INTO `__new_bytepods`("channel_id", "guild_id", "owner_id", "original_owner_id", "owner_left_at", "reclaim_request_pending", "created_at") SELECT "channel_id", "guild_id", "owner_id", "original_owner_id", "owner_left_at", "reclaim_request_pending", "created_at" FROM `bytepods`;--> statement-breakpoint
 DROP TABLE `bytepods`;--> statement-breakpoint
 ALTER TABLE `__new_bytepods` RENAME TO `bytepods`;--> statement-breakpoint
+CREATE TABLE `__new_bytepod_user_settings` (
+	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+	`user_id` text NOT NULL,
+	`guild_id` text NOT NULL,
+	`auto_lock` integer DEFAULT false
+);
+--> statement-breakpoint
+ALTER TABLE `bytepod_user_settings` ADD `id` integer;--> statement-breakpoint
+ALTER TABLE `bytepod_user_settings` ADD `guild_id` text;--> statement-breakpoint
+INSERT INTO `__new_bytepod_user_settings`("id", "user_id", "guild_id", "auto_lock") SELECT "id", "user_id", "guild_id", "auto_lock" FROM `bytepod_user_settings`;--> statement-breakpoint
+DROP TABLE `bytepod_user_settings`;--> statement-breakpoint
+ALTER TABLE `__new_bytepod_user_settings` RENAME TO `bytepod_user_settings`;--> statement-breakpoint
+CREATE UNIQUE INDEX `bytepod_user_settings_user_id_guild_id_unique` ON `bytepod_user_settings` (`user_id`,`guild_id`);--> statement-breakpoint
 CREATE TABLE `__new_birthdays` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`user_id` text NOT NULL,
 	`guild_id` text NOT NULL,
 	`month` integer NOT NULL,
 	`day` integer NOT NULL,
-	`created_at` integer DEFAULT '"2026-01-02T22:29:33.683Z"'
+	`created_at` integer DEFAULT '"2025-12-31T16:33:28.536Z"'
 );
 --> statement-breakpoint
 INSERT INTO `__new_birthdays`("id", "user_id", "guild_id", "month", "day", "created_at") SELECT "id", "user_id", "guild_id", "month", "day", "created_at" FROM `birthdays`;--> statement-breakpoint
@@ -50,7 +63,7 @@ CREATE TABLE `__new_bookmarks` (
 	`content` text NOT NULL,
 	`author_id` text NOT NULL,
 	`attachment_urls` text,
-	`saved_at` integer DEFAULT '"2026-01-02T22:29:33.683Z"',
+	`saved_at` integer DEFAULT '"2025-12-31T16:33:28.536Z"',
 	`message_deleted` integer DEFAULT false NOT NULL
 );
 --> statement-breakpoint
@@ -70,8 +83,8 @@ CREATE TABLE `__new_media_gallery_config` (
 	`auto_tag_channel` integer DEFAULT true NOT NULL,
 	`whitelist_role_ids` text,
 	`created_by` text NOT NULL,
-	`created_at` integer DEFAULT '"2026-01-02T22:29:33.683Z"',
-	`updated_at` integer DEFAULT '"2026-01-02T22:29:33.683Z"'
+	`created_at` integer DEFAULT '"2025-12-31T16:33:28.536Z"',
+	`updated_at` integer DEFAULT '"2025-12-31T16:33:28.536Z"'
 );
 --> statement-breakpoint
 INSERT INTO `__new_media_gallery_config`("id", "guild_id", "channel_id", "enabled", "auto_capture", "file_types", "max_file_size_mb", "auto_tag_channel", "whitelist_role_ids", "created_by", "created_at", "updated_at") SELECT "id", "guild_id", "channel_id", "enabled", "auto_capture", "file_types", "max_file_size_mb", "auto_tag_channel", "whitelist_role_ids", "created_by", "created_at", "updated_at" FROM `media_gallery_config`;--> statement-breakpoint
@@ -86,9 +99,6 @@ CREATE TABLE `__new_media_items` (
 	`channel_id` text NOT NULL,
 	`message_id` text NOT NULL,
 	`archive_message_id` text,
-	`local_file_path` text,
-	`storage_method` text DEFAULT 'discord' NOT NULL,
-	`file_hash` text,
 	`media_url` text NOT NULL,
 	`file_name` text NOT NULL,
 	`file_type` text NOT NULL,
@@ -101,25 +111,24 @@ CREATE TABLE `__new_media_items` (
 	`content_preview` text,
 	`author_id` text NOT NULL,
 	`capture_method` text DEFAULT 'auto' NOT NULL,
-	`saved_at` integer DEFAULT '"2026-01-02T22:29:33.684Z"',
+	`saved_at` integer DEFAULT '"2025-12-31T16:33:28.536Z"',
 	`message_deleted` integer DEFAULT false NOT NULL,
 	`url_expired` integer DEFAULT false NOT NULL
 );
 --> statement-breakpoint
-INSERT INTO `__new_media_items`("id", "user_id", "guild_id", "channel_id", "message_id", "archive_message_id", "local_file_path", "storage_method", "file_hash", "media_url", "file_name", "file_type", "mime_type", "file_size", "width", "height", "duration", "description", "content_preview", "author_id", "capture_method", "saved_at", "message_deleted", "url_expired") SELECT "id", "user_id", "guild_id", "channel_id", "message_id", "archive_message_id", "local_file_path", "storage_method", "file_hash", "media_url", "file_name", "file_type", "mime_type", "file_size", "width", "height", "duration", "description", "content_preview", "author_id", "capture_method", "saved_at", "message_deleted", "url_expired" FROM `media_items`;--> statement-breakpoint
+INSERT INTO `__new_media_items`("id", "user_id", "guild_id", "channel_id", "message_id", "archive_message_id", "media_url", "file_name", "file_type", "mime_type", "file_size", "width", "height", "duration", "description", "content_preview", "author_id", "capture_method", "saved_at", "message_deleted", "url_expired") SELECT "id", "user_id", "guild_id", "channel_id", "message_id", "archive_message_id", "media_url", "file_name", "file_type", "mime_type", "file_size", "width", "height", "duration", "description", "content_preview", "author_id", "capture_method", "saved_at", "message_deleted", "url_expired" FROM `media_items`;--> statement-breakpoint
 DROP TABLE `media_items`;--> statement-breakpoint
 ALTER TABLE `__new_media_items` RENAME TO `media_items`;--> statement-breakpoint
 CREATE INDEX `media_user_saved_idx` ON `media_items` (`user_id`,`saved_at`);--> statement-breakpoint
 CREATE INDEX `media_guild_saved_idx` ON `media_items` (`guild_id`,`saved_at`);--> statement-breakpoint
 CREATE INDEX `media_user_type_idx` ON `media_items` (`user_id`,`file_type`);--> statement-breakpoint
 CREATE INDEX `media_user_channel_idx` ON `media_items` (`user_id`,`channel_id`);--> statement-breakpoint
-CREATE INDEX `media_file_hash_guild_idx` ON `media_items` (`file_hash`,`guild_id`);--> statement-breakpoint
 CREATE TABLE `__new_media_tags` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`media_id` integer NOT NULL,
 	`tag` text NOT NULL,
 	`auto_generated` integer DEFAULT false NOT NULL,
-	`created_at` integer DEFAULT '"2026-01-02T22:29:33.684Z"'
+	`created_at` integer DEFAULT '"2025-12-31T16:33:28.537Z"'
 );
 --> statement-breakpoint
 INSERT INTO `__new_media_tags`("id", "media_id", "tag", "auto_generated", "created_at") SELECT "id", "media_id", "tag", "auto_generated", "created_at" FROM `media_tags`;--> statement-breakpoint
@@ -140,7 +149,7 @@ CREATE TABLE `__new_auto_responses` (
 	`match_type` text DEFAULT 'contains' NOT NULL,
 	`require_role_id` text,
 	`use_count` integer DEFAULT 0,
-	`created_at` integer DEFAULT '"2026-01-02T22:29:33.684Z"',
+	`created_at` integer DEFAULT '"2025-12-31T16:33:28.537Z"',
 	`last_used` integer
 );
 --> statement-breakpoint
@@ -162,7 +171,7 @@ CREATE TABLE `__new_suggestions` (
 	`reviewed_by` text,
 	`reviewed_at` integer,
 	`review_reason` text,
-	`created_at` integer DEFAULT '"2026-01-02T22:29:33.684Z"',
+	`created_at` integer DEFAULT '"2025-12-31T16:33:28.537Z"',
 	`anonymous` integer DEFAULT false NOT NULL
 );
 --> statement-breakpoint
@@ -182,8 +191,8 @@ CREATE TABLE `__new_activity_streaks` (
 	`total_active_days` integer DEFAULT 0 NOT NULL,
 	`freezes_available` integer DEFAULT 1 NOT NULL,
 	`last_freeze_reset` integer,
-	`created_at` integer DEFAULT '"2026-01-02T22:29:33.684Z"',
-	`updated_at` integer DEFAULT '"2026-01-02T22:29:33.684Z"'
+	`created_at` integer DEFAULT '"2025-12-31T16:33:28.537Z"',
+	`updated_at` integer DEFAULT '"2025-12-31T16:33:28.537Z"'
 );
 --> statement-breakpoint
 INSERT INTO `__new_activity_streaks`("id", "user_id", "guild_id", "current_streak", "longest_streak", "last_activity_date", "total_active_days", "freezes_available", "last_freeze_reset", "created_at", "updated_at") SELECT "id", "user_id", "guild_id", "current_streak", "longest_streak", "last_activity_date", "total_active_days", "freezes_available", "last_freeze_reset", "created_at", "updated_at" FROM `activity_streaks`;--> statement-breakpoint
@@ -201,9 +210,10 @@ CREATE TABLE `__new_activity_achievements` (
 	`notified` integer DEFAULT false NOT NULL,
 	`points` integer DEFAULT 0 NOT NULL,
 	`awarded_by` text,
-	`earned_at` integer DEFAULT '"2026-01-02T22:29:33.684Z"'
+	`earned_at` integer DEFAULT '"2025-12-31T16:33:28.537Z"'
 );
 --> statement-breakpoint
+ALTER TABLE `activity_achievements` ADD `awarded_by` text;--> statement-breakpoint
 INSERT INTO `__new_activity_achievements`("id", "user_id", "guild_id", "achievement_id", "notified", "points", "awarded_by", "earned_at") SELECT "id", "user_id", "guild_id", "achievement_id", "notified", "points", "awarded_by", "earned_at" FROM `activity_achievements`;--> statement-breakpoint
 DROP TABLE `activity_achievements`;--> statement-breakpoint
 ALTER TABLE `__new_activity_achievements` RENAME TO `activity_achievements`;--> statement-breakpoint
@@ -225,7 +235,7 @@ CREATE TABLE `__new_activity_logs` (
 	`active_hours` text,
 	`first_activity_time` integer,
 	`last_activity_time` integer,
-	`updated_at` integer DEFAULT '"2026-01-02T22:29:33.684Z"'
+	`updated_at` integer DEFAULT '"2025-12-31T16:33:28.537Z"'
 );
 --> statement-breakpoint
 INSERT INTO `__new_activity_logs`("id", "user_id", "guild_id", "activity_date", "message_count", "voice_minutes", "commands_run", "reactions_given", "channels_joined", "bytepods_created", "unique_commands_used", "active_hours", "first_activity_time", "last_activity_time", "updated_at") SELECT "id", "user_id", "guild_id", "activity_date", "message_count", "voice_minutes", "commands_run", "reactions_given", "channels_joined", "bytepods_created", "unique_commands_used", "active_hours", "first_activity_time", "last_activity_time", "updated_at" FROM `activity_logs`;--> statement-breakpoint
@@ -249,7 +259,7 @@ CREATE TABLE `__new_achievement_definitions` (
 	`end_date` integer,
 	`seasonal` integer DEFAULT false NOT NULL,
 	`seasonal_event` text,
-	`created_at` integer DEFAULT '"2026-01-02T22:29:33.684Z"'
+	`created_at` integer DEFAULT '"2025-12-31T16:33:28.537Z"'
 );
 --> statement-breakpoint
 INSERT INTO `__new_achievement_definitions`("id", "title", "description", "emoji", "category", "rarity", "check_type", "criteria", "grant_role", "points", "start_date", "end_date", "seasonal", "seasonal_event", "created_at") SELECT "id", "title", "description", "emoji", "category", "rarity", "check_type", "criteria", "grant_role", "points", "start_date", "end_date", "seasonal", "seasonal_event", "created_at" FROM `achievement_definitions`;--> statement-breakpoint
@@ -265,8 +275,8 @@ CREATE TABLE `__new_achievement_role_config` (
 	`use_rarity_colors` integer DEFAULT true NOT NULL,
 	`cleanup_orphaned` integer DEFAULT true NOT NULL,
 	`notify_on_earn` integer DEFAULT true NOT NULL,
-	`created_at` integer DEFAULT '"2026-01-02T22:29:33.684Z"',
-	`updated_at` integer DEFAULT '"2026-01-02T22:29:33.684Z"'
+	`created_at` integer DEFAULT '"2025-12-31T16:33:28.537Z"',
+	`updated_at` integer DEFAULT '"2025-12-31T16:33:28.537Z"'
 );
 --> statement-breakpoint
 INSERT INTO `__new_achievement_role_config`("guild_id", "enabled", "role_prefix", "use_rarity_colors", "cleanup_orphaned", "notify_on_earn", "created_at", "updated_at") SELECT "guild_id", "enabled", "role_prefix", "use_rarity_colors", "cleanup_orphaned", "notify_on_earn", "created_at", "updated_at" FROM `achievement_role_config`;--> statement-breakpoint
@@ -277,7 +287,7 @@ CREATE TABLE `__new_achievement_roles` (
 	`achievement_id` text NOT NULL,
 	`guild_id` text NOT NULL,
 	`role_id` text NOT NULL,
-	`created_at` integer DEFAULT '"2026-01-02T22:29:33.684Z"'
+	`created_at` integer DEFAULT '"2025-12-31T16:33:28.537Z"'
 );
 --> statement-breakpoint
 INSERT INTO `__new_achievement_roles`("id", "achievement_id", "guild_id", "role_id", "created_at") SELECT "id", "achievement_id", "guild_id", "role_id", "created_at" FROM `achievement_roles`;--> statement-breakpoint
@@ -300,7 +310,7 @@ CREATE TABLE `__new_custom_achievements` (
 	`grant_role` integer DEFAULT false NOT NULL,
 	`points` integer NOT NULL,
 	`created_by` text NOT NULL,
-	`created_at` integer DEFAULT '"2026-01-02T22:29:33.684Z"',
+	`created_at` integer DEFAULT '"2025-12-31T16:33:28.537Z"',
 	`enabled` integer DEFAULT true NOT NULL
 );
 --> statement-breakpoint
@@ -309,4 +319,7 @@ DROP TABLE `custom_achievements`;--> statement-breakpoint
 ALTER TABLE `__new_custom_achievements` RENAME TO `custom_achievements`;--> statement-breakpoint
 CREATE INDEX `custom_achievements_guild_idx` ON `custom_achievements` (`guild_id`);--> statement-breakpoint
 CREATE INDEX `custom_achievements_guild_enabled_idx` ON `custom_achievements` (`guild_id`,`enabled`);--> statement-breakpoint
-CREATE UNIQUE INDEX `custom_achievements_guild_id_achievement_id_unique` ON `custom_achievements` (`guild_id`,`achievement_id`);
+CREATE UNIQUE INDEX `custom_achievements_guild_id_achievement_id_unique` ON `custom_achievements` (`guild_id`,`achievement_id`);--> statement-breakpoint
+ALTER TABLE `users` ADD `ephemeral_preference` text DEFAULT 'default';--> statement-breakpoint
+ALTER TABLE `bytepod_templates` ADD `guild_id` text NOT NULL;--> statement-breakpoint
+CREATE UNIQUE INDEX `bytepod_templates_user_id_guild_id_name_unique` ON `bytepod_templates` (`user_id`,`guild_id`,`name`);
