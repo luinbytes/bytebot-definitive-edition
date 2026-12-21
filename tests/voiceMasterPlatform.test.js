@@ -201,6 +201,29 @@ describe('VoiceMaster lifecycle', () => {
         expect(database.sqlite.prepare('SELECT COUNT(*) count FROM bytepods WHERE source_channel_id IS NOT NULL').get().count).toBe(0);
     });
 
+    test('scheduled cleanup removes lost pods once their sessions are settled', async () => {
+        database.sqlite.exec(`INSERT INTO bytepods (channel_id, guild_id, owner_id, source_channel_id, bot_owned, state) VALUES
+            ('gone-1', 'guild-1', 'owner-1', 'join-1', 1, 'lost'), ('gone-2', 'guild-1', 'owner-1', 'join-1', 1, 'lost');
+            INSERT INTO bytepod_active_sessions (pod_id, user_id, guild_id, start_time) VALUES ('gone-2', 'owner-1', 'guild-1', 1);`);
+        const { VoiceMasterService } = require('../src/services/voiceMasterService');
+        await new VoiceMasterService({ sqlite: database.sqlite }).retryScheduledCleanup();
+
+        expect(database.sqlite.prepare('SELECT channel_id FROM bytepods').all()).toEqual([{ channel_id: 'gone-2' }]);
+    });
+
+    test('region autocomplete reuses the region list between keystrokes', async () => {
+        const guild = { id: 'guild-1', fetchVoiceRegions: jest.fn(async () => new Map([['eu-west', { id: 'eu-west', name: 'Europe' }]])) };
+        const { VoiceMasterService } = require('../src/services/voiceMasterService');
+        const service = new VoiceMasterService({ sqlite: database.sqlite });
+        const typed = value => ({ guild, options: { getFocused: () => value }, respond: jest.fn() });
+        const first = typed('e');
+        await service.autocomplete(first);
+        await service.autocomplete(typed('eu'));
+
+        expect(guild.fetchVoiceRegions).toHaveBeenCalledTimes(1);
+        expect(first.respond).toHaveBeenCalledWith([{ name: 'Europe', value: 'eu-west' }]);
+    });
+
     test('duplicate join events and a restart reuse one durably reserved channel', async () => {
         const channels = new Map();
         const category = { id: 'category-1', type: ChannelType.GuildCategory, delete: jest.fn() };

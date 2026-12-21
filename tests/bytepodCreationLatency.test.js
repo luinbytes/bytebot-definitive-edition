@@ -1,3 +1,4 @@
+const { PermissionFlagsBits } = require('discord.js');
 const mockDbLog = {
     select: jest.fn(),
     insert: jest.fn(),
@@ -39,7 +40,7 @@ test.each([1, 1200])('moves the creator promptly and bounds %i saved preset entr
         userLimit: 0,
         send: jest.fn().mockResolvedValue({ id: 'panel-msg-1' }),
         delete: jest.fn().mockResolvedValue(undefined),
-        permissionOverwrites: { edit: jest.fn().mockResolvedValue(undefined), cache: new Map() }
+        permissionOverwrites: { edit: jest.fn().mockResolvedValue(undefined), set: jest.fn().mockResolvedValue(undefined), cache: new Map() }
     };
     const create = jest.fn().mockResolvedValue(createdChannel);
     const member = {
@@ -56,6 +57,7 @@ test.each([1, 1200])('moves the creator promptly and bounds %i saved preset entr
             create
         },
         members: {
+            me: { id: 'bot-1' },
             cache: new Map(),
             fetch: jest.fn(() => memberFetch)
         },
@@ -84,12 +86,18 @@ test.each([1, 1200])('moves the creator promptly and bounds %i saved preset entr
 
     resolveMemberFetch({ user: { id: 'friend-1' } });
     await execution;
-    expect(createdChannel.permissionOverwrites.edit).toHaveBeenCalledTimes(Math.min(presetCount, 998));
-    expect(guild.members.fetch).toHaveBeenCalledTimes(Math.min(presetCount, 998));
-    expect(createdChannel.permissionOverwrites.edit).toHaveBeenCalledWith(
-        { id: 'friend-1' },
-        { Connect: true }
-    );
+    // The whole preset lands in one channel edit, without fetching each member first.
+    expect(createdChannel.permissionOverwrites.set).toHaveBeenCalledTimes(1);
+    const applied = createdChannel.permissionOverwrites.set.mock.calls[0][0];
+    expect(applied).toHaveLength(Math.min(presetCount, 998));
+    expect(applied[0]).toEqual(expect.objectContaining({ id: 'friend-1', allow: [PermissionFlagsBits.Connect] }));
+    expect(createdChannel.permissionOverwrites.edit).not.toHaveBeenCalled();
+    expect(guild.members.fetch).not.toHaveBeenCalled();
+    expect(create.mock.calls[0][0].permissionOverwrites).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'bot-1', allow: expect.arrayContaining([PermissionFlagsBits.Connect]) })
+    ]));
+    // The pod row exists before the owner is moved into it.
+    expect(mockDbLog.insert.mock.invocationCallOrder[0]).toBeLessThan(setChannel.mock.invocationCallOrder[0]);
     // The welcome message is the control panel itself, and its id is stored for /pod panel cleanup.
     expect(createdChannel.send).toHaveBeenCalledTimes(1);
     expect(createdChannel.send.mock.calls[0][0]).toMatchObject({

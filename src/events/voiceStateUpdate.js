@@ -1,4 +1,4 @@
-const { Events, ChannelType, PermissionFlagsBits } = require('discord.js');
+const { Events, ChannelType, OverwriteType, PermissionFlagsBits } = require('discord.js');
 const { db } = require('../database');
 const { guilds, bytepods, bytepodUserSettings, bytepodActiveSessions, bytepodSessionHistory } = require('../database/schema');
 const { eq, and, or, isNull, sql } = require('drizzle-orm');
@@ -307,6 +307,55 @@ async function deleteEmptyPod(guild, podId, channel, leavingUserDuration, client
     });
 }
 
+/**
+ * A hub pod's channel was deleted. Pods with people in them are settled by their members' leave events,
+ * which finalize the sessions; an empty one gets no such event, so drop its row and timers here.
+ */
+async function forgetDeletedPod(channel) {
+    await withPodLock(channel.id, async () => {
+        const podData = db.select().from(bytepods)
+            .where(and(eq(bytepods.channelId, channel.id), isNull(bytepods.sourceChannelId))).get();
+        if (!podData) return;
+        const sessions = await selectPodSessions(channel.id, 'channelDeleted');
+        if (sessions.length) return;
+        cancelOwnershipTransfer(channel.id);
+        podStatsTracker.delete(channel.id);
+        await dbLog.delete('bytepods',
+            () => db.delete(bytepods).where(eq(bytepods.channelId, channel.id)),
+            { podId: channel.id, guildId: channel.guildId, operation: 'channelDeleted' }
+        );
+    });
+}
+
+// The pod row is written before the owner is moved in; if creation then falls through, drop it with the channel.
+async function forgetUnusedPod(channelId) {
+    await dbLog.delete('bytepods',
+        () => db.delete(bytepods).where(eq(bytepods.channelId, channelId)),
+        { podId: channelId, operation: 'forgetUnusedPod' }
+    ).catch(error => logger.error(`Failed to remove unused BytePod row ${channelId}: ${error.message}`));
+}
+
+// One channel edit for the whole preset instead of one API call per user. If Discord rejects the batch
+// (an id that is no longer valid, say), fall back to adding them one by one so the good ones still land.
+async function applyPresetWhitelist(channel, userIds) {
+    if (!userIds.length) return;
+    const existing = [...channel.permissionOverwrites.cache.values()].map(overwrite => ({
+        id: overwrite.id, type: overwrite.type, allow: overwrite.allow, deny: overwrite.deny
+    }));
+    const presets = userIds.filter(id => !channel.permissionOverwrites.cache.has(id))
+        .map(id => ({ id, type: OverwriteType.Member, allow: [PermissionFlagsBits.Connect] }));
+    try {
+        await channel.permissionOverwrites.set([...existing, ...presets], 'BytePod whitelist preset');
+        return;
+    } catch (error) {
+        logger.warn(`Bulk whitelist preset failed for ${channel.id}, applying one by one: ${error.message}`);
+    }
+    for (const id of userIds) {
+        await channel.permissionOverwrites.edit(id, { Connect: true }, { type: OverwriteType.Member })
+            .catch(error => logger.warn(`Failed to apply whitelist preset for ${id}: ${error.message}`));
+    }
+}
+
 // The tracker only holds durations of leaves already processed; sessions still open here (a leave this
 // cleanup overtook) are added so the summary keeps them.
 function withOpenSessions(stats, sessions) {
@@ -397,6 +446,7 @@ module.exports = {
     departureFor,
     armOwnerDeparture,
     resumeOwnershipTransfer,
+    forgetDeletedPod,
     async execute(oldState, newState) {
         const member = newState.member;
         const guild = newState.guild;
@@ -461,7 +511,13 @@ module.exports = {
         const leftChannelId = oldState.channelId;
 
         // Validate hub channel still exists (auto-clear stale config if manually deleted)
-        const hubChannel = guild.channels.cache.get(hubId) || await guild.channels.fetch(hubId).catch(() => null);
+        let hubGone = false;
+        const hubChannel = guild.channels.cache.get(hubId) || await guild.channels.fetch(hubId).catch(error => {
+            hubGone = error?.code === 10003;
+            return null;
+        });
+        // A 5xx or rate limit is not a deleted hub; keep the config and try again on the next event.
+        if (!hubChannel && !hubGone) return;
         if (!hubChannel) {
             // Hub channel was deleted, clear the stale configuration
             logger.warn(`BytePod hub channel ${hubId} was deleted in guild ${guild.id}, auto-clearing configuration`);
@@ -569,6 +625,12 @@ module.exports = {
                         {
                             id: member.id,
                             allow: [PermissionFlagsBits.Connect, PermissionFlagsBits.ManageChannels, PermissionFlagsBits.MoveMembers],
+                        },
+                        // Keep ByteBot able to join and manage the pod even after the owner locks or hides it (music, cleanup).
+                        {
+                            id: guild.members.me.id,
+                            allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect, PermissionFlagsBits.Speak,
+                                PermissionFlagsBits.ManageChannels, PermissionFlagsBits.MoveMembers],
                         }
                     ]
                 });
@@ -586,11 +648,8 @@ module.exports = {
                     return;
                 }
 
-                // Move Member
-                await member.voice.setChannel(newChannel);
-                userMoved = true;
-
-                // DB Insert - BytePod record
+                // DB Insert - BytePod record. Written before the move so a pod with people in it is always tracked;
+                // if the move fails, the catch below deletes both the channel and this row.
                 await dbLog.insert('bytepods',
                     () => db.insert(bytepods).values({
                         channelId: newChannel.id,
@@ -601,6 +660,10 @@ module.exports = {
                     }),
                     { podId: newChannel.id, guildId: guild.id, userId: member.id }
                 );
+
+                // Move Member
+                await member.voice.setChannel(newChannel);
+                userMoved = true;
 
                 // Track BytePod creation for achievements
                 if (newState.client.activityStreakService) {
@@ -637,31 +700,7 @@ module.exports = {
                     { userId: member.id, guildId: guild.id }
                 );
                 const presetIds = presets.slice(0, MAX_PRESETS).map(preset => preset.targetUserId);
-                // Resolve members concurrently in bounded batches and apply overwrites in preset order.
-                const batchSize = 10;
-                for (let start = 0; start < presetIds.length; start += batchSize) {
-                    const targets = presetIds.slice(start, start + batchSize).map(async id => {
-                        try {
-                            const target = guild.members.cache.get(id)
-                                || await guild.members.fetch(id).catch(() => null);
-                            const user = target?.user || await guild.client.users.fetch(id).catch(() => null);
-                            if (!user) logger.warn(`Could not find user ${id} for whitelist preset.`);
-                            return { id, user };
-                        } catch (error) {
-                            logger.error(`Failed to resolve whitelist preset for ${id}: ${error}`);
-                            return { id, user: null };
-                        }
-                    });
-                    for (const target of targets) {
-                        const { id, user } = await target;
-                        if (!user) continue;
-                        try {
-                            await newChannel.permissionOverwrites.edit(user, { Connect: true });
-                        } catch (error) {
-                            logger.error(`Failed to apply whitelist preset for ${id}: ${error}`);
-                        }
-                    }
-                }
+                await applyPresetWhitelist(newChannel, presetIds);
 
                 // Welcome the owner with the control panel itself, so they don't need /pod panel.
                 const panelMessage = await sendControlPanel(newChannel, member.id, {
@@ -683,6 +722,7 @@ module.exports = {
                     logger.info(`BytePod move aborted for ${member.user.tag}: user disconnected from voice before move (40032), channel ${newChannel?.id}`);
                     if (newChannel) {
                         await newChannel.delete('BytePod creator disconnected before move').catch(() => {});
+                        await forgetUnusedPod(newChannel.id);
                     }
                     return;
                 }
@@ -694,6 +734,7 @@ module.exports = {
                 // them out with no explanation for a downstream DB/welcome-message failure.
                 if (newChannel && !userMoved) {
                     await newChannel.delete('BytePod creation failed').catch(() => {});
+                    await forgetUnusedPod(newChannel.id);
                 }
 
                 // Alert User
@@ -924,6 +965,17 @@ module.exports = {
                     );
                 } else if (!hasHumans(channel)) {
                     await deleteEmptyPod(guild, leftChannelId, channel, leavingUserDuration, newState.client);
+                } else if (podData.reclaimRequestPending && podData.originalOwnerId === member.id && podData.ownerId !== member.id) {
+                    // The original owner walked away from an unanswered prompt; let them get a fresh one next time.
+                    await dbLog.update('bytepods',
+                        () => db.update(bytepods).set({ reclaimRequestPending: false }).where(and(
+                            eq(bytepods.channelId, leftChannelId),
+                            eq(bytepods.originalOwnerId, member.id),
+                            eq(bytepods.reclaimRequestPending, true)
+                        )),
+                        { podId: leftChannelId, userId: member.id, operation: 'reclaimPromptAbandoned' }
+                    );
+                    reclaimReservationsSinceBoot.delete(leftChannelId);
                 }
             }
         }

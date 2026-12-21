@@ -123,3 +123,17 @@ test('a bot cleanup that runs before the last human leave is processed still cou
     expect(JSON.parse(history.visitor_data)).toEqual([{ userId: 'a', durationSeconds: 60 }]);
     expect(history.unique_visitors).toBe(1);
 });
+
+test('deleting an empty pod by hand drops its row', async () => {
+    database.sqlite.exec('DELETE FROM bytepod_active_sessions');
+    await require('../src/events/channelDelete').execute({ id: 'pod', guildId: 'guild', client: {} });
+
+    expect(count('bytepods')).toBe(0);
+});
+
+test('deleting an occupied pod leaves it for the leave events to settle', async () => {
+    await require('../src/events/channelDelete').execute({ id: 'pod', guildId: 'guild', client: {} });
+
+    expect(count('bytepods')).toBe(1);
+    expect(count('bytepod_active_sessions')).toBe(2);
+});

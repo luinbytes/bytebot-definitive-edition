@@ -1,4 +1,5 @@
 const { ChannelType, MessageFlags, PermissionFlagsBits, Routes } = require('discord.js');
+const { renameChannel } = require('../utils/voice/channelRename');
 const embeds = require('../utils/embeds');
 const logger = require('../utils/logger');
 const { RoleManager } = require('../utils/discordApiUtil');
@@ -24,6 +25,8 @@ const OWNER_ACTIONS = new Set([
     'bitrate', 'region', 'status', 'limit', 'rename', 'lock', 'unlock', 'hide',
     'reveal', 'claim', 'information', 'delete', 'drag', 'permit', 'reject'
 ]);
+
+const REGION_CACHE_MS = 10 * 60 * 1000;
 
 class VoiceMasterService {
     constructor({ client = null, sqlite, now = Date.now, delay = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
@@ -484,19 +487,31 @@ class VoiceMasterService {
         const guild = newState.guild;
         const { channelId } = newState;
         if (!member || member.user?.bot || !guild || oldState.channelId === channelId) return false;
-        let handled = false;
+        // The leave check waits a moment for voice states to settle; run it beside the join so a member moving
+        // straight into a join channel isn't held up by it.
+        let leaving = Promise.resolve(false);
         if (oldState.channelId) {
             const owned = await this.removeJoinRoleAfterExit(guild, member, oldState.channelId, channelId);
-            if (owned) handled = await this.handleOwnedLeave(guild, oldState.channelId, member.id);
+            if (owned) leaving = this.handleOwnedLeave(guild, oldState.channelId, member.id);
         }
-        if (!channelId) return handled;
+        let joinedHandled;
+        try {
+            joinedHandled = channelId ? await this.handleJoin(guild, member, channelId) : false;
+        } catch (error) {
+            await leaving.catch(() => null);
+            throw error;
+        }
+        return (await leaving) || joinedHandled;
+    }
+
+    async handleJoin(guild, member, channelId) {
         const joined = this.joinedPod(guild.id, channelId);
         this.handleOwnerReturn(guild, member, channelId, joined);
         if (joined?.state === 'active' && joined.join_role_id) {
             await this.grantJoinRole(guild, member, channelId, joined.join_role_id);
         }
         const source = this.source(guild.id, channelId);
-        if (!source?.temporary_enabled) return handled;
+        if (!source?.temporary_enabled) return false;
 
         let reservation = this.reserveCreation(guild.id, source.channel_id, member.id);
         if (!reservation.acquired) {
@@ -912,7 +927,7 @@ class VoiceMasterService {
                 const name = String(interaction.options.getString('name') || '').trim();
                 if (!name || name.length > 100) throw new Error('The channel name must be 1–100 characters.');
                 this.requireChannelPermissions(interaction.guild, channel, [PermissionFlagsBits.ManageChannels]);
-                await channel.setName(name);
+                await renameChannel(channel, name);
                 break;
             }
             case 'bitrate': {
@@ -929,7 +944,7 @@ class VoiceMasterService {
                 const requested = interaction.options.getString('region');
                 let region = null;
                 if (requested && requested !== 'auto') {
-                    const regions = await interaction.guild.fetchVoiceRegions();
+                    const regions = await this.voiceRegions(interaction.guild);
                     const match = regions.get?.(requested)
                         || [...regions.values()].find(item => item.id === requested);
                     if (!match || match.deprecated) throw new Error('That voice region is unavailable.');
@@ -1162,9 +1177,19 @@ class VoiceMasterService {
         return template;
     }
 
+    // Autocomplete fires on every keystroke; the region list barely changes, so reuse it for a while.
+    async voiceRegions(guild) {
+        this.regionCache ??= new Map();
+        const cached = this.regionCache.get(guild.id);
+        if (cached && cached.expiresAt > Date.now()) return cached.regions;
+        const regions = await guild.fetchVoiceRegions();
+        this.regionCache.set(guild.id, { regions, expiresAt: Date.now() + REGION_CACHE_MS });
+        return regions;
+    }
+
     async validatedRegion(guild, requested) {
         if (!requested || requested === 'auto') return null;
-        const regions = await guild.fetchVoiceRegions();
+        const regions = await this.voiceRegions(guild);
         const region = regions.get?.(requested) || [...regions.values()].find(item => item.id === requested);
         if (!region || region.deprecated) throw new Error('That voice region is unavailable.');
         return region.id;
@@ -1658,6 +1683,12 @@ class VoiceMasterService {
     }
 
     async retryScheduledCleanup() {
+        // A lost pod's channel is confirmed gone; once its members' sessions are settled the row is dead weight.
+        const lost = this.sqlite.prepare(`SELECT guild_id, channel_id FROM bytepods p WHERE source_channel_id IS NOT NULL
+            AND bot_owned = 1 AND state = 'lost' AND NOT EXISTS (
+                SELECT 1 FROM bytepod_active_sessions s WHERE s.guild_id = p.guild_id AND s.pod_id = p.channel_id)
+            LIMIT 100`).all();
+        for (const pod of lost) this.clearOwnedChannel(pod.guild_id, pod.channel_id);
         const creations = this.sqlite.prepare(`SELECT * FROM voice_master_creations
             WHERE state = 'deleting' AND channel_id IS NOT NULL ORDER BY updated_at LIMIT 25`).all();
         for (const creation of creations) {
@@ -1721,7 +1752,7 @@ class VoiceMasterService {
     async autocomplete(interaction) {
         try {
             const focused = interaction.options.getFocused();
-            const regions = await interaction.guild.fetchVoiceRegions();
+            const regions = await this.voiceRegions(interaction.guild);
             const choices = [{ name: 'Automatic', value: 'auto' }, ...[...regions.values()]
                 .filter(region => !region.deprecated)
                 .map(region => ({ name: region.name || region.id, value: region.id }))]

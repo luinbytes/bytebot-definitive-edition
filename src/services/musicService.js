@@ -666,7 +666,14 @@ class MusicService {
     handleVoiceStateUpdate(oldState, newState) {
         const guild = newState.guild || oldState.guild;
         const state = guild && this.players.get(guild.id);
-        if (!state || (oldState.channelId !== state.channelId && newState.channelId !== state.channelId)) return;
+        if (!state) return;
+        // Someone dragged the bot: follow it, or tear down if it was disconnected.
+        const botId = guild.members?.me?.id || this.client?.user?.id;
+        if (botId && newState.id === botId && oldState.channelId === state.channelId && newState.channelId !== state.channelId) {
+            if (!newState.channelId) return this.destroy(guild.id, state);
+            state.channelId = newState.channelId;
+        }
+        if (oldState.channelId !== state.channelId && newState.channelId !== state.channelId) return;
         const channel = guild.channels.cache.get(state.channelId);
         const listeners = [...(channel?.members?.values?.() || [])].filter(member => !member.user?.bot);
         if (listeners.length > 0 || !this.isIdle(state)) {
@@ -715,12 +722,17 @@ class MusicService {
         this.pendingConnections.get(guildId)?.destroy();
         this.pendingConnections.delete(guildId);
         if (!state) return;
-        if (state.idleTimer) clearTimeout(state.idleTimer);
-        state.process?.kill('SIGKILL');
-        state.suppressIdle = true;
-        state.player.stop(true);
-        state.connection.destroy();
+        // Forget the player first: a throw below (connection already destroyed, say) must not leave it behind.
         this.players.delete(guildId);
+        if (state.idleTimer) clearTimeout(state.idleTimer);
+        state.suppressIdle = true;
+        for (const step of [() => state.process?.kill('SIGKILL'), () => state.player.stop(true), () => state.connection.destroy()]) {
+            try {
+                step();
+            } catch (error) {
+                logger.warn(`Music teardown step failed in guild ${guildId}: ${error.message}`);
+            }
+        }
     }
 
     async purgeGuild(guildId) {
