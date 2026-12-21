@@ -24,7 +24,6 @@ describe('Reminder System', () => {
 
             expect(service.client).toBe(mockClient);
             expect(service.activeTimers).toBeInstanceOf(Map);
-            expect(service.longDelayChecks).toBeInstanceOf(Map);
             expect(typeof service.loadReminders).toBe('function');
             expect(typeof service.scheduleReminder).toBe('function');
             expect(typeof service.fireReminder).toBe('function');
@@ -43,15 +42,12 @@ describe('Reminder System', () => {
 
             // Mock some timers
             service.activeTimers.set(1, setTimeout(() => {}, 1000));
-            service.longDelayChecks.set(2, setInterval(() => {}, 1000));
 
             expect(service.activeTimers.size).toBe(1);
-            expect(service.longDelayChecks.size).toBe(1);
 
             service.cleanup();
 
             expect(service.activeTimers.size).toBe(0);
-            expect(service.longDelayChecks.size).toBe(0);
         });
     });
 
@@ -84,7 +80,6 @@ describe('Reminder System', () => {
             service.scheduleReminder(shortReminder);
 
             expect(service.activeTimers.has(1)).toBe(true);
-            expect(service.longDelayChecks.has(1)).toBe(false);
         });
 
         test('should fire long delays at the exact deadline', async () => {

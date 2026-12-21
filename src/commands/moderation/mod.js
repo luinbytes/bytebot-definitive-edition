@@ -56,6 +56,37 @@ const CHANNEL_PERMISSIONS = {
 // These act on many channels or only on stored settings, so the per channel check happens elsewhere.
 const SERVER_WIDE_CHANNEL_ACTIONS = new Set(['lockdown-all', 'unlockdown-all', 'lockdown-role', 'lockdown-ignored']);
 const NICKNAME_ACTIONS = new Set(['nickname', 'nickname-remove', 'nickname-force', 'nickname-unforce']);
+const USER_PERMISSIONS = {
+    unwarn: PermissionFlagsBits.ModerateMembers,
+    'warn-clear': PermissionFlagsBits.ModerateMembers,
+    history: PermissionFlagsBits.ModerateMembers
+};
+const LIST_PERMISSIONS = {
+    ...STATUS_PERMISSIONS,
+    timeouts: PermissionFlagsBits.ModerateMembers,
+    warnings: PermissionFlagsBits.ModerateMembers,
+    'untimeout-all': PermissionFlagsBits.ModerateMembers
+};
+const CASE_PERMISSIONS = { view: PermissionFlagsBits.ModerateMembers, undo: null, reset: PermissionFlagsBits.ManageGuild };
+
+// The permission each subcommand needs: a flag, null for "checked by the handler", or undefined when a new
+// subcommand has no rule yet (refused rather than silently falling back to Moderate Members).
+function requiredPermissionFor(group, subcommand) {
+    switch (group) {
+        case 'config': return ['setup', 'reset'].includes(subcommand) ? PermissionFlagsBits.Administrator : PermissionFlagsBits.ManageGuild;
+        case 'template': return PermissionFlagsBits.ManageGuild;
+        case 'case': return CASE_PERMISSIONS[subcommand];
+        case 'logs': return PermissionFlagsBits.ViewAuditLog;
+        case 'channel': return CHANNEL_PERMISSIONS[subcommand];
+        case 'role': return PermissionFlagsBits.ManageRoles;
+        case 'status':
+        case 'bulk': return LIST_PERMISSIONS[subcommand];
+        case 'user':
+            if (NICKNAME_ACTIONS.has(subcommand)) return PermissionFlagsBits.ManageNicknames;
+            return USER_PERMISSIONS[subcommand] ?? requiredPermissionForAction(subcommand);
+        default: return undefined;
+    }
+}
 const PURGE_FILTERS = [
     'all', 'activity', 'after', 'before', 'between', 'bots', 'contains', 'embeds',
     'emojis', 'endswith', 'except', 'files', 'humans', 'images', 'invites', 'links',
@@ -93,6 +124,7 @@ function addWarnActionOption(subcommand) {
 }
 
 module.exports = {
+    requiredPermissionFor,
     data: new SlashCommandBuilder()
         .setName('mod')
         .setDescription('Moderation commands')
@@ -263,17 +295,10 @@ module.exports = {
             });
         }
 
-        const requiredPermission = group === 'config' && ['setup', 'reset'].includes(subcommand)
-            ? PermissionFlagsBits.Administrator
-                : group === 'case' && subcommand === 'undo' ? null
-                    : group === 'config' || group === 'template' || (group === 'case' && subcommand === 'reset')
-                ? PermissionFlagsBits.ManageGuild
-                : group === 'logs' ? PermissionFlagsBits.ViewAuditLog
-                    : group === 'channel' ? CHANNEL_PERMISSIONS[subcommand]
-                        : group === 'role' ? PermissionFlagsBits.ManageRoles
-                            : NICKNAME_ACTIONS.has(subcommand) ? PermissionFlagsBits.ManageNicknames
-                                : STATUS_PERMISSIONS[subcommand] || requiredPermissionForAction(subcommand)
-                                    || PermissionFlagsBits.ModerateMembers;
+        const requiredPermission = requiredPermissionFor(group, subcommand);
+        if (requiredPermission === undefined) {
+            return interaction.reply({ content: 'This command has no permission rule yet, so it is disabled.', flags: [MessageFlags.Ephemeral] });
+        }
         const permissionCheck = await checkUserPermissions(interaction, {
             data: { name: 'mod' },
             permissions: requiredPermission ? [requiredPermission] : []

@@ -20,11 +20,11 @@ describe('Ownership Reclaim - Database Schema', () => {
         expect(schemaContent).toContain('.default(false)');
     });
 
-    test('expectedSchema should include reclaim_request_pending column', () => {
-        const indexContent = readFile('src/database/index.js');
+    test('the repair schema includes reclaim_request_pending', () => {
+        const { buildExpectedSchema } = require('../src/database/expectedSchema');
+        const expected = buildExpectedSchema(require('../src/database/schema'));
 
-        expect(indexContent).toContain('reclaim_request_pending');
-        expect(indexContent).toMatch(/reclaim_request_pending:\s*'INTEGER DEFAULT 0'/);
+        expect(expected.bytepods.reclaim_request_pending).toBe('INTEGER DEFAULT 0');
     });
 
     test('bytepods table should have originalOwnerId column', () => {

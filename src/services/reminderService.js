@@ -28,11 +28,6 @@ class ReminderService {
         this.client = client;
         this.activeTimers = new Map(); // reminderId -> timeoutId
         this.deliveryAttempts = new Map(); // reminderId -> failed deliveries since this process started
-        this.longDelayChecks = new Map(); // reminderId -> intervalId
-
-        // Cleanup on process exit
-        process.on('SIGTERM', () => this.cleanup());
-        process.on('SIGINT', () => this.cleanup());
     }
 
     /**
@@ -180,7 +175,6 @@ class ReminderService {
             // Clear from active timers
             this.deliveryAttempts.delete(reminderId);
             this.activeTimers.delete(reminderId);
-            this.longDelayChecks.delete(reminderId);
             return true;
 
         } catch (error) {
@@ -315,9 +309,7 @@ class ReminderService {
 
     clearReminderTimers(reminderId) {
         if (this.activeTimers.has(reminderId)) clearTimeout(this.activeTimers.get(reminderId));
-        if (this.longDelayChecks.has(reminderId)) clearInterval(this.longDelayChecks.get(reminderId));
         this.activeTimers.delete(reminderId);
-        this.longDelayChecks.delete(reminderId);
     }
 
     /**
@@ -327,10 +319,7 @@ class ReminderService {
         logger.info('Cleaning up reminder service...');
 
         this.activeTimers.forEach(timeoutId => clearTimeout(timeoutId));
-        this.longDelayChecks.forEach(intervalId => clearInterval(intervalId));
-
         this.activeTimers.clear();
-        this.longDelayChecks.clear();
     }
 
     /**

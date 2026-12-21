@@ -27,6 +27,9 @@ const client = new Client({
         Partials.Channel,
         Partials.Reaction,
     ],
+    // Safe default for every send: only user mentions ping. Features that are meant to ping roles or
+    // @everyone (autoresponders, lifecycle messages) pass their own allowedMentions.
+    allowedMentions: { parse: ['users'], repliedUser: true },
 });
 
 const { InformationLookupService } = require('./services/informationLookupService');

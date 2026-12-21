@@ -42,3 +42,6 @@ config.local.json
 nul
 sqlite.db-wal
 sqlite.db-shm
+
+# Stray archives (an old repo snapshot was committed once)
+*.zip
