@@ -1,7 +1,7 @@
 const { SlashCommandBuilder, PermissionFlagsBits, MessageFlags, ChannelType } = require('discord.js');
 const embeds = require('../../utils/embeds');
 const { handleCommandError } = require('../../utils/errorHandlerUtil');
-const { validateHierarchy, validateProtectedTarget } = require('../../utils/moderationUtil');
+const { validateHierarchy, validateManageableRole, validateProtectedTarget } = require('../../utils/moderationUtil');
 const { sqlite } = require('../../database/index');
 const { createCommandAliasInteraction, executeAliasCommand } = require('../../utils/commandAlias');
 const { checkUserPermissions } = require('../../utils/permissions');
@@ -698,6 +698,15 @@ async function handleConfig(interaction, subcommand) {
         imuted: ['image_mute_role_id', interaction.options.getRole('role')?.id],
         rmuted: ['reaction_mute_role_id', interaction.options.getRole('role')?.id]
     };
+
+    const configuredRole = ['imuted', 'rmuted', 'jail'].includes(subcommand) ? interaction.options.getRole('role') : null;
+    if (configuredRole) {
+        try {
+            validateManageableRole(interaction.member, interaction.guild, configuredRole, { adding: true });
+        } catch (error) {
+            return interaction.editReply({ embeds: [embeds.error('Role Not Allowed', error.message)] });
+        }
+    }
 
     if (columns[subcommand]) {
         const [column, value] = columns[subcommand];

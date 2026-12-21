@@ -380,6 +380,35 @@ describe('core moderation workflow', () => {
         expect(configured.jail_channel_id).toBe(jailChannel.id);
     });
 
+    test('mute roles that carry admin or moderation permissions are refused at setup and at use', async () => {
+        const adminRole = {
+            id: 'admin-role', name: 'Admin', position: 2, managed: false,
+            permissions: new PermissionsBitField(PermissionFlagsBits.Administrator)
+        };
+        guild.roles = { cache: new Map([[adminRole.id, adminRole]]) };
+        target.roles.add = jest.fn().mockResolvedValue({});
+
+        const configure = interaction({ guild, member: actor, group: 'config', subcommand: 'imuted', values: { role: adminRole } });
+        await mod.execute(configure, {});
+        expect(configure.editReply.mock.calls[0][0].embeds[0].data.title).toContain('Role Not Allowed');
+        expect(database.sqlite.prepare('SELECT image_mute_role_id FROM moderation_config WHERE guild_id = ?').get(guild.id)?.image_mute_role_id ?? null)
+            .toBeNull();
+
+        database.sqlite.prepare(`INSERT INTO moderation_config (guild_id, reaction_mute_role_id) VALUES (?, ?)
+            ON CONFLICT (guild_id) DO UPDATE SET reaction_mute_role_id = excluded.reaction_mute_role_id`).run(guild.id, adminRole.id);
+        await mod.execute(interaction({ guild, member: actor, subcommand: 'rmute', values: { target, reason: 'escalate' } }), {});
+        expect(target.roles.add).not.toHaveBeenCalled();
+        expect(database.sqlite.prepare('SELECT COUNT(*) AS count FROM moderation_cases').get().count).toBe(0);
+    });
+
+    test('a mute role above the moderator cannot be configured', async () => {
+        const highRole = { id: 'high-role', name: 'High', position: 15, managed: false };
+        guild.roles = { cache: new Map([[highRole.id, highRole]]) };
+        const configure = interaction({ guild, member: actor, group: 'config', subcommand: 'rmuted', values: { role: highRole } });
+        await mod.execute(configure, {});
+        expect(configure.editReply.mock.calls[0][0].embeds[0].data.description).toContain('higher than or equal to your highest role');
+    });
+
     test('jail list and confirmed unjail-all operate on current case state', async () => {
         const jailRole = { id: 'jail-role', name: 'Jailed', position: 2, editable: true };
         guild.roles = { cache: new Map([[jailRole.id, jailRole]]) };
