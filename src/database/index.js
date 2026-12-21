@@ -568,7 +568,8 @@ const expectedSchema = {
         pod_id: 'TEXT NOT NULL',
         user_id: 'TEXT NOT NULL',
         guild_id: 'TEXT NOT NULL',
-        start_time: 'INTEGER NOT NULL'
+        start_time: 'INTEGER NOT NULL',
+        last_seen_at: 'INTEGER'
     },
     bytepod_voice_stats: {
         id: 'INTEGER PRIMARY KEY AUTOINCREMENT',

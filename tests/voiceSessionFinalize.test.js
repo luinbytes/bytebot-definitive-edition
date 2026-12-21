@@ -126,3 +126,20 @@ test('voiceStateUpdate leave records voice minutes; ready recovery leaves that t
     const record = await callers['voiceStateUpdate leave']();
     expect(record.mock.calls).toEqual([['new-user', 'guild', 'voice', 2], ['old-user', 'guild', 'voice', 61]]);
 });
+
+test('ready recovery credits a session only up to shortly after it was last seen, not the whole outage', async () => {
+    database.sqlite.exec(`INSERT INTO bytepod_active_sessions (pod_id, user_id, guild_id, start_time, last_seen_at)
+        VALUES ('pod', 'away-user', 'guild', ${NOW - 7200000}, ${NOW - 6000000})`);
+    await callers['ready recovery']();
+    expect(rows().stats).toEqual([
+        { user_id: 'away-user', guild_id: 'guild', total_seconds: 1260, session_count: 1 }
+    ]);
+});
+
+test('open sessions are marked as seen while the bot runs', async () => {
+    seedSessions();
+    const { touchActiveSessions } = require('../src/utils/voice/voiceSessionFinalize');
+    touchActiveSessions(NOW);
+    expect(database.sqlite.prepare('SELECT DISTINCT last_seen_at FROM bytepod_active_sessions').all())
+        .toEqual([{ last_seen_at: NOW }]);
+});

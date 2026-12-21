@@ -617,7 +617,8 @@ module.exports = {
                         podId: newChannel.id,
                         userId: member.id,
                         guildId: guild.id,
-                        startTime: Date.now()
+                        startTime: Date.now(),
+                        lastSeenAt: Date.now()
                     }),
                     { podId: newChannel.id, userId: member.id, guildId: guild.id }
                 );
@@ -804,8 +805,8 @@ module.exports = {
 
                 // Start a session only if one does not already exist for this user and pod.
                 await dbLog.insert('bytepodActiveSessions',
-                    () => db.run(sql`INSERT INTO ${bytepodActiveSessions} (pod_id, user_id, guild_id, start_time)
-                        SELECT ${joinedChannelId}, ${member.id}, ${guild.id}, ${Date.now()}
+                    () => db.run(sql`INSERT INTO ${bytepodActiveSessions} (pod_id, user_id, guild_id, start_time, last_seen_at)
+                        SELECT ${joinedChannelId}, ${member.id}, ${guild.id}, ${Date.now()}, ${Date.now()}
                         WHERE NOT EXISTS (SELECT 1 FROM ${bytepodActiveSessions}
                             WHERE ${bytepodActiveSessions.podId} = ${joinedChannelId}
                             AND ${bytepodActiveSessions.userId} = ${member.id})`),

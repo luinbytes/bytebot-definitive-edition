@@ -560,6 +560,7 @@ const bytepodActiveSessions = sqliteTable('bytepod_active_sessions', {
     userId: text('user_id').notNull(),
     guildId: text('guild_id').notNull(),
     startTime: integer('start_time').notNull(), // Unix timestamp ms
+    lastSeenAt: integer('last_seen_at'), // Unix ms; refreshed while the bot runs, caps credit after a restart
 }, table => ({
     userPodIdx: index('bytepod_active_sessions_user_pod_idx').on(table.userId, table.podId),
     podIdx: index('bytepod_active_sessions_pod_idx').on(table.podId),
