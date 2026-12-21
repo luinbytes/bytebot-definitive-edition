@@ -47,12 +47,12 @@ client.musicConfigured = Boolean(process.env.MUSIC_LIBRARY_PATH);
 const stopHeartbeat = startHeartbeat();
 
 // Error handling for future-proofing
-process.on('unhandledRejection', (reason, promise) => {
-    logger.error(`Unhandled Rejection at: ${promise} reason: ${reason}`);
+process.on('unhandledRejection', (reason) => {
+    logger.error('Unhandled Rejection:', reason instanceof Error ? reason : new Error(String(reason)));
 });
 
 process.on('uncaughtException', (err) => {
-    logger.error(`Uncaught Exception: ${err}`);
+    logger.error('Uncaught Exception:', err);
 });
 
 // Graceful shutdown handlers
