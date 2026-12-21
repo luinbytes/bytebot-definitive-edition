@@ -142,7 +142,7 @@ const moderationLogs = sqliteTable('moderation_logs', {
     executorId: text('executor_id').notNull(),
     action: text('action').notNull(), // 'KICK', 'BAN', 'CLEAR', etc.
     reason: text('reason'),
-    timestamp: integer('timestamp', { mode: 'timestamp' }).default(new Date()),
+    timestamp: integer('timestamp', { mode: 'timestamp' }).default(sql`(unixepoch())`),
 });
 
 const moderationCases = sqliteTable('moderation_cases', {
@@ -528,7 +528,7 @@ const bytepods = sqliteTable('bytepods', {
     botOwned: integer('bot_owned', { mode: 'boolean' }).default(true).notNull(),
     pendingOwnerId: text('pending_owner_id'),
     claimSnapshot: text('claim_snapshot'),
-    createdAt: integer('created_at', { mode: 'timestamp' }).default(new Date()),
+    createdAt: integer('created_at', { mode: 'timestamp' }).default(sql`(unixepoch())`),
 }, table => ({
     guildStateIdx: index('bytepods_guild_state_idx').on(table.guildId, table.state),
 }));
@@ -617,7 +617,7 @@ const birthdays = sqliteTable('birthdays', {
     guildId: text('guild_id').notNull(),
     month: integer('month').notNull(), // 1-12
     day: integer('day').notNull(),     // 1-31
-    createdAt: integer('created_at', { mode: 'timestamp' }).default(new Date()),
+    createdAt: integer('created_at', { mode: 'timestamp' }).default(sql`(unixepoch())`),
 }, (table) => ({
     // Composite unique constraint: one birthday per user per guild
     userGuildUnique: unique().on(table.userId, table.guildId),
@@ -660,7 +660,7 @@ const bookmarks = sqliteTable('bookmarks', {
     content: text('content').notNull(), // Cached message content
     authorId: text('author_id').notNull(), // Original message author
     attachmentUrls: text('attachment_urls'), // JSON array of attachment URLs
-    savedAt: integer('saved_at', { mode: 'timestamp' }).default(new Date()),
+    savedAt: integer('saved_at', { mode: 'timestamp' }).default(sql`(unixepoch())`),
     messageDeleted: integer('message_deleted', { mode: 'boolean' }).default(false).notNull()
 }, (table) => ({
     // Index for user's bookmark list (sorted by saved date)
@@ -691,7 +691,7 @@ const autoResponses = sqliteTable('auto_responses', {
     roleIds: text('role_ids').default('[]').notNull(),
     actionRoles: text('action_roles').default('[]').notNull(),
     useCount: integer('use_count').default(0), // Analytics
-    createdAt: integer('created_at', { mode: 'timestamp' }).default(new Date()),
+    createdAt: integer('created_at', { mode: 'timestamp' }).default(sql`(unixepoch())`),
     lastUsed: integer('last_used', { mode: 'timestamp' })
 }, (table) => ({
     // Index for active response lookups
@@ -760,8 +760,8 @@ const honeypotConfig = sqliteTable('honeypot_config', {
     shameBoardMessageId: text('shame_board_message_id'),
     enabled: integer('enabled', { mode: 'boolean' }).default(false).notNull(),
     pinWarningFailed: integer('pin_warning_failed', { mode: 'boolean' }).default(false).notNull(),
-    createdAt: integer('created_at', { mode: 'timestamp' }).default(new Date()),
-    updatedAt: integer('updated_at', { mode: 'timestamp' }).default(new Date())
+    createdAt: integer('created_at', { mode: 'timestamp' }).default(sql`(unixepoch())`),
+    updatedAt: integer('updated_at', { mode: 'timestamp' }).default(sql`(unixepoch())`)
 }, (table) => ({
     channelIdx: index('honeypot_config_channel_idx').on(table.channelId),
     enabledChannelIdx: index('honeypot_config_enabled_channel_idx').on(table.enabled, table.channelId)
@@ -799,7 +799,7 @@ const honeypotIncidents = sqliteTable('honeypot_incidents', {
     failureReason: text('failure_reason'),
     accountCreatedAt: integer('account_created_at', { mode: 'timestamp' }),
     joinedAt: integer('joined_at', { mode: 'timestamp' }),
-    triggeredAt: integer('triggered_at', { mode: 'timestamp' }).default(new Date()).notNull()
+    triggeredAt: integer('triggered_at', { mode: 'timestamp' }).default(sql`(unixepoch())`).notNull()
 }, (table) => ({
     guildTriggeredIdx: index('honeypot_incidents_guild_triggered_idx').on(table.guildId, table.triggeredAt),
     guildStatusIdx: index('honeypot_incidents_guild_status_idx').on(table.guildId, table.status)
@@ -879,7 +879,7 @@ const suggestions = sqliteTable('suggestions', {
     reviewedBy: text('reviewed_by'), // Admin who approved/denied
     reviewedAt: integer('reviewed_at', { mode: 'timestamp' }), // When admin took action
     reviewReason: text('review_reason'), // Optional reason for approval/denial
-    createdAt: integer('created_at', { mode: 'timestamp' }).default(new Date()),
+    createdAt: integer('created_at', { mode: 'timestamp' }).default(sql`(unixepoch())`),
     anonymous: integer('anonymous', { mode: 'boolean' }).default(false).notNull() // Hide suggester name
 }, (table) => ({
     // Index for guild suggestion list queries
@@ -902,8 +902,8 @@ const activityStreaks = sqliteTable('activity_streaks', {
     totalActiveDays: integer('total_active_days').default(0).notNull(),
     freezesAvailable: integer('freezes_available').default(1).notNull(), // Streak freeze items (1 per month)
     lastFreezeReset: integer('last_freeze_reset', { mode: 'timestamp' }), // Monthly reset tracker
-    createdAt: integer('created_at', { mode: 'timestamp' }).default(new Date()),
-    updatedAt: integer('updated_at', { mode: 'timestamp' }).default(new Date())
+    createdAt: integer('created_at', { mode: 'timestamp' }).default(sql`(unixepoch())`),
+    updatedAt: integer('updated_at', { mode: 'timestamp' }).default(sql`(unixepoch())`)
 }, (table) => ({
     // Composite unique constraint: one streak record per user per guild
     userGuildUnique: unique().on(table.userId, table.guildId),
@@ -924,7 +924,7 @@ const activityAchievements = sqliteTable('activity_achievements', {
     notified: integer('notified', { mode: 'boolean' }).default(false).notNull(), // Has user been DM'd?
     points: integer('points').default(0).notNull(), // Points value of achievement
     awardedBy: text('awarded_by'), // null = auto-tracked, userId = manually awarded by admin
-    earnedAt: integer('earned_at', { mode: 'timestamp' }).default(new Date())
+    earnedAt: integer('earned_at', { mode: 'timestamp' }).default(sql`(unixepoch())`)
 }, (table) => ({
     // Composite unique constraint: one achievement per user per guild
     userGuildAchievementUnique: unique().on(table.userId, table.guildId, table.achievementId),
@@ -952,7 +952,7 @@ const activityLogs = sqliteTable('activity_logs', {
     activeHours: text('active_hours'), // JSON array of hours (0-23) when user was active
     firstActivityTime: integer('first_activity_time'), // Unix timestamp of first activity this day
     lastActivityTime: integer('last_activity_time'), // Unix timestamp of last activity this day
-    updatedAt: integer('updated_at', { mode: 'timestamp' }).default(new Date())
+    updatedAt: integer('updated_at', { mode: 'timestamp' }).default(sql`(unixepoch())`)
 }, (table) => ({
     // Composite unique constraint: one log per user per guild per day
     userGuildDateUnique: unique().on(table.userId, table.guildId, table.activityDate),
@@ -978,7 +978,7 @@ const achievementDefinitions = sqliteTable('achievement_definitions', {
     endDate: integer('end_date', { mode: 'timestamp' }), // When achievement expires (seasonal)
     seasonal: integer('seasonal', { mode: 'boolean' }).default(false).notNull(), // Is time-limited?
     seasonalEvent: text('seasonal_event'), // halloween, christmas, anniversary, etc.
-    createdAt: integer('created_at', { mode: 'timestamp' }).default(new Date())
+    createdAt: integer('created_at', { mode: 'timestamp' }).default(sql`(unixepoch())`)
 }, (table) => ({
     // Index for category-based queries
     categoryIdx: index('achievement_defs_category_idx').on(table.category),
@@ -996,8 +996,8 @@ const achievementRoleConfig = sqliteTable('achievement_role_config', {
     useRarityColors: integer('use_rarity_colors', { mode: 'boolean' }).default(true).notNull(), // Color by rarity vs brand color
     cleanupOrphaned: integer('cleanup_orphaned', { mode: 'boolean' }).default(true).notNull(), // Delete roles with 0 members
     notifyOnEarn: integer('notify_on_earn', { mode: 'boolean' }).default(true).notNull(), // Send DM notifications
-    createdAt: integer('created_at', { mode: 'timestamp' }).default(new Date()),
-    updatedAt: integer('updated_at', { mode: 'timestamp' }).default(new Date())
+    createdAt: integer('created_at', { mode: 'timestamp' }).default(sql`(unixepoch())`),
+    updatedAt: integer('updated_at', { mode: 'timestamp' }).default(sql`(unixepoch())`)
 });
 
 // Achievement Roles (track dynamically created achievement roles)
@@ -1006,7 +1006,7 @@ const achievementRoles = sqliteTable('achievement_roles', {
     achievementId: text('achievement_id').notNull(), // FK to achievementDefinitions.id
     guildId: text('guild_id').notNull(),
     roleId: text('role_id').notNull(), // Discord role ID
-    createdAt: integer('created_at', { mode: 'timestamp' }).default(new Date())
+    createdAt: integer('created_at', { mode: 'timestamp' }).default(sql`(unixepoch())`)
 }, (table) => ({
     // Composite unique constraint: one role per achievement per guild
     achievementGuildUnique: unique().on(table.achievementId, table.guildId),
@@ -1031,7 +1031,7 @@ const customAchievements = sqliteTable('custom_achievements', {
     grantRole: integer('grant_role', { mode: 'boolean' }).default(false).notNull(),
     points: integer('points').notNull(),
     createdBy: text('created_by').notNull(), // Admin who created it
-    createdAt: integer('created_at', { mode: 'timestamp' }).default(new Date()),
+    createdAt: integer('created_at', { mode: 'timestamp' }).default(sql`(unixepoch())`),
     enabled: integer('enabled', { mode: 'boolean' }).default(true).notNull()
 }, (table) => ({
     // Composite unique constraint: unique achievement ID per guild
@@ -1249,7 +1249,13 @@ const memberLevels = sqliteTable('member_levels', {
     voiceSeconds: integer('voice_seconds').default(0).notNull(),
     lastTextXpAt: integer('last_text_xp_at'),
     updatedAt: integer('updated_at').notNull()
-}, table => ({ pk: primaryKey({ columns: [table.guildId, table.userId] }) }));
+}, table => ({
+    pk: primaryKey({ columns: [table.guildId, table.userId] }),
+    // Rank and leaderboards filter by guild and order by an XP column.
+    xpIdx: index('member_levels_guild_xp_idx').on(table.guildId, table.xp, table.userId),
+    textXpIdx: index('member_levels_guild_text_xp_idx').on(table.guildId, table.textXp, table.xp, table.userId),
+    voiceXpIdx: index('member_levels_guild_voice_xp_idx').on(table.guildId, table.voiceXp, table.xp, table.userId)
+}));
 
 const levelConfigs = sqliteTable('level_configs', {
     guildId: text('guild_id').primaryKey(),

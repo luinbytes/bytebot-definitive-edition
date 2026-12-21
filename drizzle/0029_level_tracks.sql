@@ -22,4 +22,5 @@ ALTER TABLE `member_levels` ADD `voice_seconds` integer DEFAULT 0 NOT NULL;
 ALTER TABLE `member_levels` ADD `last_text_xp_at` integer;
 --> statement-breakpoint
 UPDATE `member_levels`
-SET `manual_adjustment` = `xp`, `level_floor` = `level`;
+SET `manual_adjustment` = `xp`, `level_floor` = `level`
+WHERE `text_xp` = 0 AND `voice_xp` = 0 AND `manual_adjustment` = 0 AND `level_floor` = 0;
