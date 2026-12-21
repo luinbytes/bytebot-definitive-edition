@@ -90,8 +90,10 @@ async function getAfk(userId) {
 async function clearAfk(userId) {
     const known = knownAfkUsers();
     if (!known.has(userId)) return null;
+    // Forget the user only once the row is gone, so a failed delete is retried on their next message.
+    const cleared = db.delete(afkStatuses).where(eq(afkStatuses.userId, userId)).returning().get() || null;
     known.delete(userId);
-    return db.delete(afkStatuses).where(eq(afkStatuses.userId, userId)).returning().get() || null;
+    return cleared;
 }
 
 function validDiaryDate(value) {
