@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { drizzle } = require('drizzle-orm/better-sqlite3');
+const { is, SQL } = require('drizzle-orm');
 const { getTableConfig } = require('drizzle-orm/sqlite-core');
 const { readMigrationFiles } = require('drizzle-orm/migrator');
 const Database = require('better-sqlite3');
@@ -49,6 +50,11 @@ function sqlIdentifier(identifier) {
 }
 
 function sqlDefault(value) {
+    if (is(value, SQL)) {
+        const query = db.dialect.sqlToQuery(value);
+        if (query.params.length) throw new Error('Fresh-schema defaults must not use parameters');
+        return query.sql;
+    }
     if (value instanceof Date) return String(value.getTime());
     if (typeof value === 'boolean') return value ? '1' : '0';
     if (typeof value === 'number') return String(value);

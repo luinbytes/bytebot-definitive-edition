@@ -220,6 +220,23 @@ describe('database migrations', () => {
         expect(database.sqlite.prepare("SELECT name FROM sqlite_master WHERE name IN ('probe_one', 'probe_two')").all()).toEqual([]);
     });
 
+    test('timestamps left out of an insert are the insert time, not the time the bot started', async () => {
+        database = require('../src/database');
+        const { activityAchievements } = require('../src/database/schema');
+        await database.runMigrations();
+        const loadedAt = Math.floor(Date.now() / 1000);
+        await new Promise(resolve => setTimeout(resolve, 1100));
+
+        await database.db.insert(activityAchievements).values({ userId: 'user1', guildId: 'guild1', achievementId: 'drizzle' });
+        database.sqlite.prepare("INSERT INTO activity_achievements (user_id, guild_id, achievement_id) VALUES ('user1', 'guild1', 'raw')").run();
+
+        const rows = database.sqlite.prepare('SELECT achievement_id, earned_at FROM activity_achievements ORDER BY achievement_id').all();
+        for (const row of rows) {
+            expect(row.earned_at).toBeGreaterThan(loadedAt);
+            expect(row.earned_at).toBeLessThanOrEqual(Math.floor(Date.now() / 1000));
+        }
+    });
+
     test('an existing database gains economy scope constraints without data loss', async () => {
         const seed = new Database(process.env.DATABASE_URL);
         seed.exec(`
