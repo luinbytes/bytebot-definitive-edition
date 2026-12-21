@@ -5,6 +5,7 @@
 
 const { ButtonBuilder, ButtonStyle, ActionRowBuilder, MessageFlags, ComponentType } = require('discord.js');
 const embeds = require('./embeds');
+const logger = require('./logger');
 
 /**
  * Create pagination buttons (Previous/Next)
@@ -53,29 +54,39 @@ async function handlePaginationInteraction({ message, interaction, renderPage, t
     });
 
     collector.on('collect', async (buttonInteraction) => {
-        // Validate user (only original command user can navigate)
-        if (buttonInteraction.user.id !== interaction.user.id) {
-            return buttonInteraction.reply({
-                embeds: [embeds.error('Not Your Menu', 'This pagination belongs to someone else.')],
+        try {
+            // Validate user (only original command user can navigate)
+            if (buttonInteraction.user.id !== interaction.user.id) {
+                return await buttonInteraction.reply({
+                    embeds: [embeds.error('Not Your Menu', 'This pagination belongs to someone else.')],
+                    flags: [MessageFlags.Ephemeral]
+                });
+            }
+
+            // Handle navigation
+            if (buttonInteraction.customId === `${customIdPrefix}_next`) {
+                currentPage = Math.min(currentPage + 1, totalPages - 1);
+            } else if (buttonInteraction.customId === `${customIdPrefix}_prev`) {
+                currentPage = Math.max(currentPage - 1, 0);
+            }
+
+            // Optional callback
+            if (onPageChange) {
+                onPageChange(currentPage);
+            }
+
+            // Render new page
+            const embed = await renderPage(currentPage);
+            await buttonInteraction.update(pagePayload(embed, [createPaginationButtons(currentPage, totalPages, customIdPrefix)]));
+        } catch (error) {
+            // Collector listeners are not awaited, so an escaped error would be an unhandled rejection.
+            logger.error(`Pagination for ${customIdPrefix} failed:`, error);
+            const reply = buttonInteraction.replied || buttonInteraction.deferred ? 'followUp' : 'reply';
+            await buttonInteraction[reply]({
+                embeds: [embeds.error('Page Unavailable', 'This page could not be loaded. Run the command again.')],
                 flags: [MessageFlags.Ephemeral]
-            });
+            }).catch(() => {});
         }
-
-        // Handle navigation
-        if (buttonInteraction.customId === `${customIdPrefix}_next`) {
-            currentPage = Math.min(currentPage + 1, totalPages - 1);
-        } else if (buttonInteraction.customId === `${customIdPrefix}_prev`) {
-            currentPage = Math.max(currentPage - 1, 0);
-        }
-
-        // Optional callback
-        if (onPageChange) {
-            onPageChange(currentPage);
-        }
-
-        // Render new page
-        const embed = await renderPage(currentPage);
-        await buttonInteraction.update(pagePayload(embed, [createPaginationButtons(currentPage, totalPages, customIdPrefix)]));
     });
 
     collector.on('end', () => {
