@@ -282,6 +282,23 @@ describe('Pagination Utility', () => {
             }));
         });
 
+        test('answers the click instead of rejecting when a page fails to render', async () => {
+            const renderPage = jest.fn().mockRejectedValue(new Error('row vanished'));
+            await handlePaginationInteraction({
+                message: mockMessage, interaction: mockInteraction, renderPage, totalPages: 3, customIdPrefix: 'test'
+            });
+            const click = {
+                user: { id: '123' }, customId: 'test_next', replied: false, deferred: false,
+                update: jest.fn(), reply: jest.fn().mockResolvedValue({}), followUp: jest.fn()
+            };
+
+            await expect(mockCollector.listeners.collect(click)).resolves.toBeUndefined();
+            expect(click.update).not.toHaveBeenCalled();
+            expect(click.reply).toHaveBeenCalledWith(expect.objectContaining({
+                embeds: [expect.objectContaining({ data: expect.objectContaining({ title: 'Page Unavailable' }) })]
+            }));
+        });
+
         test('should navigate to previous page', async () => {
             let currentPage = 1;
             const renderPage = jest.fn().mockImplementation(async (page) => {
