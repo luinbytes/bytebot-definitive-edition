@@ -36,25 +36,37 @@ function acceptsComponent(interaction, accepts) {
     return interaction.isButton() || interaction.isAnySelectMenu() || interaction.isModalSubmit();
 }
 
-async function runCommandComponent(route, interaction, client) {
-    const handler = route.menu ? client.contextMenus.get(route.menu) : client.commands.get(route.command);
-    const method = route.method || 'handleInteraction';
-    if (!handler?.[method]) return;
+async function runGuardedComponent(interaction, { label, title = 'Interaction Failed', description, context = {} }, work) {
     try {
-        await handler[method](interaction, client);
+        await work();
     } catch (error) {
-        const context = { customId: interaction.customId, userId: interaction.user?.id, guildId: interaction.guildId };
-        if (route.command === 'bytepod') context.channelId = interaction.channelId;
-        logger.errorContext(route.label, error, context);
-        // Attempt to notify user if possible
+        logger.errorContext(label, error, {
+            customId: interaction.customId, userId: interaction.user?.id, guildId: interaction.guildId, ...context
+        });
         try {
-            const errorEmbed = embeds.error(route.title || 'Interaction Failed', route.description);
+            const errorEmbed = embeds.error(title, description);
             const reply = interaction.replied || interaction.deferred ? 'followUp' : 'reply';
             await interaction[reply]({ embeds: [errorEmbed], flags: [MessageFlags.Ephemeral] });
         } catch (deliveryError) {
             logger.error('Failed to send error response to user:', deliveryError);
         }
     }
+}
+
+async function runCommandComponent(route, interaction, client) {
+    const handler = route.menu ? client.contextMenus.get(route.menu) : client.commands.get(route.command);
+    const method = route.method || 'handleInteraction';
+    if (!handler?.[method]) return;
+    await runGuardedComponent(interaction, {
+        label: route.label,
+        title: route.title,
+        description: route.description,
+        context: route.command === 'bytepod' ? { channelId: interaction.channelId } : {}
+    }, () => handler[method](interaction, client));
+}
+
+function serviceFailure(label) {
+    return { label: `${label} Interaction Error`, description: 'An error occurred while processing this action.' };
 }
 
 module.exports = {
@@ -82,14 +94,14 @@ module.exports = {
         if (interaction.customId?.startsWith('eventlogs:')
             && (interaction.isButton() || interaction.isAnySelectMenu())) {
             if (!client.eventLoggingService) return interaction.reply({ content: 'Event logging is temporarily unavailable.', flags: [MessageFlags.Ephemeral] });
-            await client.eventLoggingService.handleInteraction(interaction);
+            await runGuardedComponent(interaction, serviceFailure('Event Log'), () => client.eventLoggingService.handleInteraction(interaction));
             return;
         }
         if (interaction.customId?.startsWith('levels:')
             && (interaction.isButton() || interaction.isAnySelectMenu() || interaction.isModalSubmit())) {
             const command = client.commands.get('levels');
             if (!command?.handleInteraction) return interaction.reply({ content: 'Level service is temporarily unavailable.', flags: [MessageFlags.Ephemeral] });
-            await command.handleInteraction(interaction, client);
+            await runGuardedComponent(interaction, serviceFailure('Levels'), () => command.handleInteraction(interaction, client));
             return;
         }
         if (interaction.customId?.startsWith('community:')
@@ -97,7 +109,7 @@ module.exports = {
             if (!client.communityUtilityService) {
                 return interaction.reply({ content: 'Community utilities are temporarily unavailable.', flags: [MessageFlags.Ephemeral] }).catch(() => null);
             }
-            await client.communityUtilityService.handleInteraction(interaction);
+            await runGuardedComponent(interaction, serviceFailure('Community'), () => client.communityUtilityService.handleInteraction(interaction));
             return;
         }
         if (interaction.customId?.startsWith('fun:') && interaction.isButton()) {
@@ -107,7 +119,7 @@ module.exports = {
                     flags: [MessageFlags.Ephemeral]
                 }).catch(() => null);
             }
-            await client.funService.handleInteraction(interaction);
+            await runGuardedComponent(interaction, serviceFailure('Fun'), () => client.funService.handleInteraction(interaction));
             return;
         }
         if (interaction.customId?.startsWith('economy:')
@@ -118,14 +130,14 @@ module.exports = {
                     flags: [MessageFlags.Ephemeral], allowedMentions: { parse: [] }
                 }).catch(() => null);
             }
-            await client.economyService.handleInteraction(interaction);
+            await runGuardedComponent(interaction, serviceFailure('Economy'), () => client.economyService.handleInteraction(interaction));
             return;
         }
         if (interaction.customId?.startsWith('giveaway:') && interaction.isButton()) {
             if (!client.giveawayService) {
                 return interaction.reply({ content: 'Giveaway service is temporarily unavailable.', flags: [MessageFlags.Ephemeral] }).catch(() => null);
             }
-            await client.giveawayService.handleInteraction(interaction);
+            await runGuardedComponent(interaction, serviceFailure('Giveaway'), () => client.giveawayService.handleInteraction(interaction));
             return;
         }
         if (interaction.customId?.startsWith('ticket:')
@@ -133,7 +145,7 @@ module.exports = {
             if (!client.ticketService) {
                 return interaction.reply({ content: 'Ticket service is temporarily unavailable.', flags: [MessageFlags.Ephemeral] }).catch(() => null);
             }
-            await client.ticketService.handleInteraction(interaction);
+            await runGuardedComponent(interaction, serviceFailure('Ticket'), () => client.ticketService.handleInteraction(interaction));
             return;
         }
         if (interaction.customId?.startsWith('rich:custom:') && interaction.isButton()) {
