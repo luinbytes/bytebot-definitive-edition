@@ -62,7 +62,7 @@ describe('guild backups', () => {
 
         expect(created).toMatchObject({
             id: 'backup-1', guildId: 'guild1', creatorId: 'admin1', name: 'Before changes',
-            description: 'Known-good setup', schemaVersion: 2, createdAt: 1000, updatedAt: 1000
+            description: 'Known-good setup', schemaVersion: 3, createdAt: 1000, updatedAt: 1000
         });
         expect(created.payload.roles).toEqual([
             expect.objectContaining({ sourceId: 'role1', name: 'Helpers', permissions: '8', position: 1 })
@@ -914,7 +914,7 @@ describe('guild backups', () => {
         database.sqlite.prepare("INSERT INTO command_access_rules (guild_id, command_path, effect, scope_type, scope_id) VALUES ('guild1', 'greet', 'allow', 'member', 'member1')").run();
         database.sqlite.prepare("DELETE FROM command_access_rules WHERE guild_id = 'guild1' AND command_path = 'greet' AND effect = 'deny'").run();
         const current = service.create({ guild, creatorId: 'admin1', name: 'New rules' });
-        expect(current.schemaVersion).toBe(2);
+        expect(current.schemaVersion).toBe(3);
         database.sqlite.prepare("DELETE FROM command_access_rules WHERE guild_id = 'guild1'").run();
         await service.restore({ guild, creatorId: 'admin1', id: current.id, mode: 'destructive', sections: ['bytebot'], confirmed: true });
         expect(database.sqlite.prepare("SELECT command_path, effect FROM command_access_rules WHERE guild_id = 'guild1' ORDER BY command_path").all())
@@ -924,6 +924,23 @@ describe('guild backups', () => {
                 { command_path: 'server', effect: 'deny' },
                 { command_path: 'server logs add', effect: 'deny' }
             ]);
+    });
+
+    test.each([[2, ['autoresponder', 'autoresponder disable', 'autoresponder enable', 'server']], [3, ['autorespond', 'autorespond manage toggle', 'autoresponder', 'server']]])('a version %i backup names its /autorespond rules %j', async (version, expected) => {
+        const guild = {
+            id: 'guild1', ownerId: 'admin1', members: { fetch: jest.fn().mockResolvedValue({ id: 'admin1' }), me: { permissions: { has: jest.fn(() => true) }, roles: { highest: { position: 100 } } } },
+            roles: { everyone: { id: 'guild1' }, cache: new Map(), create: jest.fn() },
+            channels: { cache: new Map(), create: jest.fn() },
+            emojis: { cache: new Map(), create: jest.fn() }, stickers: { cache: new Map(), create: jest.fn() }
+        };
+        for (const commandPath of ['autorespond', 'autorespond manage toggle', 'autoresponder', 'server']) {
+            database.sqlite.prepare("INSERT INTO command_access_rules (guild_id, command_path, effect, scope_type, scope_id) VALUES ('guild1', ?, 'deny', 'member', 'member1')").run(commandPath);
+        }
+        const { id } = service.create({ guild, creatorId: 'admin1', name: 'Responder rules' });
+        database.sqlite.prepare('UPDATE guild_backups SET schema_version = ? WHERE id = ?').run(version, id);
+        await service.restore({ guild, creatorId: 'admin1', id, mode: 'destructive', sections: ['bytebot'], confirmed: true });
+        expect(database.sqlite.prepare("SELECT command_path FROM command_access_rules WHERE guild_id = 'guild1' ORDER BY command_path").all()
+            .map(saved => saved.command_path)).toEqual(expected);
     });
 
     test('requires a fresh preview code bound to the exact restore plan', () => {

@@ -22,6 +22,13 @@
       "when": 1797879112660,
       "tag": "0002_split_server_command_paths",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1798390411224,
+      "tag": "0003_merge_autorespond_paths",
+      "breakpoints": true
     }
   ]
 }
