@@ -705,7 +705,7 @@ class ActivityStreakService {
      * Record command usage (with unique command tracking)
      * @param {string} userId - User ID
      * @param {string} guildId - Guild ID
-     * @param {string} commandName - Full command path, such as "fun roll"
+     * @param {string} commandName - Full command path, such as "fun dice"
      */
     async recordCommandUsage(userId, guildId, commandName) {
         try {
