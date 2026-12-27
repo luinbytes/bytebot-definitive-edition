@@ -223,7 +223,7 @@ describe('community public interaction routing', () => {
             data: { name: 'slow' }, permissions: [], longRunning: true, execute: async () => calls.push('executed')
         });
         const interaction = createInteraction({ id: 'slow-command', type: 'command', commandName: 'slow' });
-        interaction.deferReply.mockImplementation(async () => { calls.push('acknowledged'); });
+        interaction.deferReply.mockImplementation(async () => { await Promise.resolve(); calls.push('acknowledged'); });
         dbLog.insert.mockImplementationOnce(async table => { calls.push(`recorded ${table}`); });
 
         await interactionCreate.execute(interaction, client);
