@@ -122,6 +122,16 @@ module.exports = {
         // Activity streak tracking
         if (client.activityStreakService) {
             try {
+                // Record the hour first: the calls below check achievements, and Perfect Day needs this hour
+                if (levelActivity?.accepted || !client.levelAnalyticsService || levelTrackingFailed) {
+                    const hour = new Date().getUTCHours();
+                    await client.activityStreakService.recordActiveHour(
+                        message.author.id,
+                        message.guild.id,
+                        hour
+                    );
+                }
+
                 if (levelActivity?.accepted) {
                     await client.activityStreakService.recordCommittedActivity(
                         message.author.id,
@@ -133,16 +143,6 @@ module.exports = {
                         message.guild.id,
                         'message',
                         1
-                    );
-                }
-
-                // Track active hour for time-based achievements
-                if (levelActivity?.accepted || !client.levelAnalyticsService || levelTrackingFailed) {
-                    const hour = new Date().getUTCHours();
-                    await client.activityStreakService.recordActiveHour(
-                        message.author.id,
-                        message.guild.id,
-                        hour
                     );
                 }
             } catch (error) {

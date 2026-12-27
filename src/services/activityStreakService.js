@@ -705,7 +705,7 @@ class ActivityStreakService {
      * Record command usage (with unique command tracking)
      * @param {string} userId - User ID
      * @param {string} guildId - Guild ID
-     * @param {string} commandName - Command name
+     * @param {string} commandName - Full command path, such as "fun dice"
      */
     async recordCommandUsage(userId, guildId, commandName) {
         try {
@@ -1020,6 +1020,8 @@ class ActivityStreakService {
             voiceHours: Math.floor(totals.totalVoiceMinutes / 60),
             commandCount: totals.totalCommands,
             commands: totals.totalCommands,
+            uniqueCommands: totals.uniqueCommandCount,
+            activeHoursInDay: totals.mostActiveHoursInDay,
             bytepodsCreated: totals.totalBytepods
         };
 
@@ -1066,7 +1068,7 @@ class ActivityStreakService {
      * Get aggregated activity totals for a user
      * @param {string} userId - User ID
      * @param {string} guildId - Guild ID
-     * @param {boolean} includeDetails - Include social counts and the unique command breakdown
+     * @param {boolean} includeDetails - Include social counts
      * @returns {Object} - Aggregated totals
      */
     async getUserTotals(userId, guildId, includeDetails = true) {
@@ -1081,17 +1083,17 @@ class ActivityStreakService {
                         totalChannelsJoined: sql`coalesce(sum(${activityLogs.channelsJoined}), 0)`
                     } : {}),
                     totalBytepods: sql`coalesce(sum(${activityLogs.bytepodsCreated}), 0)`,
-                    ...(includeDetails ? {
-                        uniqueCommands: sql`(
-                            SELECT json_group_array(DISTINCT command.value)
-                            FROM ${activityLogs} AS command_logs,
-                                json_each(CASE WHEN json_valid(command_logs.unique_commands_used)
-                                    THEN CASE WHEN json_type(command_logs.unique_commands_used) = 'array'
-                                        THEN command_logs.unique_commands_used ELSE '[]' END
-                                    ELSE '[]' END) AS command
-                            WHERE command_logs.user_id = ${userId} AND command_logs.guild_id = ${guildId}
-                        )`
-                    } : {})
+                    mostActiveHoursInDay: sql`coalesce(max(CASE WHEN json_valid(${activityLogs.activeHours})
+                        THEN json_array_length(${activityLogs.activeHours}) END), 0)`,
+                    uniqueCommands: sql`(
+                        SELECT json_group_array(DISTINCT command.value)
+                        FROM ${activityLogs} AS command_logs,
+                            json_each(CASE WHEN json_valid(command_logs.unique_commands_used)
+                                THEN CASE WHEN json_type(command_logs.unique_commands_used) = 'array'
+                                    THEN command_logs.unique_commands_used ELSE '[]' END
+                                ELSE '[]' END) AS command
+                        WHERE command_logs.user_id = ${userId} AND command_logs.guild_id = ${guildId}
+                    )`
                 })
                     .from(activityLogs)
                     .where(and(
@@ -1101,7 +1103,6 @@ class ActivityStreakService {
                     .get(),
                 { userId, guildId }
             );
-            if (!includeDetails) return totals;
             const uniqueCommands = new Set(JSON.parse(totals.uniqueCommands));
             return { ...totals, uniqueCommands, uniqueCommandCount: uniqueCommands.size };
 
@@ -1114,6 +1115,7 @@ class ActivityStreakService {
                 totalReactions: 0,
                 totalChannelsJoined: 0,
                 totalBytepods: 0,
+                mostActiveHoursInDay: 0,
                 uniqueCommandCount: 0
             };
         }

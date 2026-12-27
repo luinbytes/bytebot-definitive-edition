@@ -710,6 +710,68 @@ describe('streak and achievement behavior with SQLite', () => {
         });
     });
 
+    describe('Perfect Day and Command Explorer', () => {
+        let service;
+        let send;
+        const messageCreate = require('../src/events/messageCreate');
+        const message = {
+            id: 'message-1', content: 'hello', channel: { id: 'channel-1' },
+            author: { id: 'user-1', bot: false }, guild: { id: 'guild-1' }
+        };
+
+        beforeEach(() => {
+            jest.useFakeTimers().setSystemTime(new Date('2026-10-23T00:30:00Z'));
+            send = jest.fn().mockResolvedValue(undefined);
+            service = new ActivityStreakService({
+                users: { fetch: jest.fn().mockResolvedValue({ send }) },
+                guilds: { fetch: jest.fn().mockResolvedValue({ name: 'Test Guild' }) }
+            });
+            service.isAchievementsEnabled = jest.fn().mockResolvedValue(true);
+            service.isUserOptedOut = jest.fn().mockResolvedValue(false);
+            const definitions = require('../src/data/achievementDefinitions').CORE_ACHIEVEMENTS;
+            service.achievementManager = {
+                getById: jest.fn(async id => definitions.find(definition => definition.id === id))
+            };
+        });
+
+        const sendAt = async iso => {
+            jest.setSystemTime(new Date(iso));
+            await messageCreate.execute(message, { activityStreakService: service });
+        };
+        const hourOf = (day, hour) => `${day}T${String(hour).padStart(2, '0')}:30:00Z`;
+
+        test('the message in the 24th hour of one UTC day awards Perfect Day once', async () => {
+            for (let hour = 0; hour < 23; hour++) await sendAt(hourOf('2026-10-23', hour));
+            expect(await service.hasAchievement('user-1', 'guild-1', 'message_perfect_day')).toBe(false);
+
+            await sendAt(hourOf('2026-10-23', 23));
+            expect(await service.hasAchievement('user-1', 'guild-1', 'message_perfect_day')).toBe(true);
+            const notified = send.mock.calls.length;
+
+            await sendAt('2026-10-23T23:45:00Z');
+            expect(send).toHaveBeenCalledTimes(notified);
+        });
+
+        test('24 different hours spread over two days do not award Perfect Day', async () => {
+            for (let hour = 12; hour < 24; hour++) await sendAt(hourOf('2026-10-23', hour));
+            for (let hour = 0; hour < 12; hour++) await sendAt(hourOf('2026-10-24', hour));
+            expect(await service.hasAchievement('user-1', 'guild-1', 'message_perfect_day')).toBe(false);
+        });
+
+        test('the 50th different command awards Command Explorer, across days and ignoring repeats', async () => {
+            for (let i = 0; i < 49; i++) {
+                if (i === 25) jest.setSystemTime(new Date('2026-10-24T12:00:00Z'));
+                await service.recordCommandUsage('user-1', 'guild-1', `fun command-${i}`);
+            }
+            await service.recordCommandUsage('user-1', 'guild-1', 'fun command-0');
+            await service.recordCommandUsage('user-1', 'guild-2', 'fun command-49');
+            expect(await service.hasAchievement('user-1', 'guild-1', 'command_explorer')).toBe(false);
+
+            await service.recordCommandUsage('user-1', 'guild-1', 'fun command-49');
+            expect(await service.hasAchievement('user-1', 'guild-1', 'command_explorer')).toBe(true);
+        });
+    });
+
     test('same-day committed messages cross a cumulative milestone once with retained history', async () => {
         jest.useFakeTimers().setSystemTime(new Date('2026-10-23T12:00:00Z'));
         const send = jest.fn().mockResolvedValue(undefined);
