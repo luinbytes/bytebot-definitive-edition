@@ -226,7 +226,9 @@ module.exports = {
             if (target.id === interaction.user.id) return interaction.editReply('You cannot share your role with yourself.');
             const shares = new Set(lockedConfig.shares || []);
             const wasShared = shares.has(target.id);
-            if (action === 'shares-remove' || wasShared) {
+            if (action === 'shares-remove' && !wasShared) return interaction.editReply('You are not sharing your role with that member.');
+            if (!wasShared && target.roles.cache.has(lockedRole.id)) return interaction.editReply('That member already has this role.');
+            if (wasShared) {
                 const removed = await RoleManager.removeRole(target, lockedRole, { reason: 'Booster role share removed', logContext: 'booster-role' });
                 if (!removed.success) return interaction.editReply(removed.error);
                 shares.delete(target.id);

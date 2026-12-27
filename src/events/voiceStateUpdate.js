@@ -483,23 +483,20 @@ module.exports = {
         if (newState.channelId && newState.channelId !== oldState.channelId && newState.channelId !== guildData?.voiceHubChannelId) {
             await newState.client.activityStreakService?.recordChannelJoin(member.id, guild.id);
         }
-        if (!guildData || !guildData.voiceHubChannelId) {
-            return;
-        }
-
-        const hubId = guildData.voiceHubChannelId;
+        // Pods outlive their hub, so leaving and joining them is handled below with or without one.
+        const hubId = guildData?.voiceHubChannelId || null;
         const joinedChannelId = newState.channelId;
         const leftChannelId = oldState.channelId;
 
         // Validate hub channel still exists (auto-clear stale config if manually deleted)
         let hubGone = false;
-        const hubChannel = guild.channels.cache.get(hubId) || await guild.channels.fetch(hubId).catch(error => {
-            hubGone = error?.code === 10003;
-            return null;
-        });
-        // A 5xx or rate limit is not a deleted hub; keep the config and try again on the next event.
-        if (!hubChannel && !hubGone) return;
-        if (!hubChannel) {
+        if (hubId && !guild.channels.cache.has(hubId)) {
+            await guild.channels.fetch(hubId).catch(error => {
+                // A 5xx or rate limit is not a deleted hub; keep the config and try again on the next event.
+                hubGone = error?.code === 10003;
+            });
+        }
+        if (hubGone) {
             logger.warn(`BytePod hub channel ${hubId} was deleted in guild ${guild.id}, auto-clearing configuration`);
             await dbLog.update('guilds',
                 () => db.update(guilds)
@@ -507,11 +504,10 @@ module.exports = {
                     .where(eq(guilds.id, guild.id)),
                 { guildId: guild.id, operation: 'clearStaleHubConfig' }
             );
-            return; // No hub to process
         }
 
         // --- JOIN HUB TRIGGER ---
-        if (joinedChannelId === hubId) {
+        if (joinedChannelId && joinedChannelId === hubId) {
             const creationKey = `${guild.id}:${member.id}`;
             if (pendingPodCreations.has(creationKey)) {
                 logger.debug(`Ignoring duplicate BytePod creation event for ${member.user.tag} in guild ${guild.id}`);

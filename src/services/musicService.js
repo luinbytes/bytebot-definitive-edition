@@ -313,9 +313,9 @@ class MusicService {
         return this.reply(interaction, embeds.success('Autoplay Updated', `Autoplay is now **${enabled ? 'enabled' : 'disabled'}**.`));
     }
 
-    async controlledState(interaction) {
+    async controlledState(interaction, { needsTrack = true } = {}) {
         const state = this.players.get(interaction.guild.id);
-        if (!state || !state.current) {
+        if (!state || (needsTrack && !state.current)) {
             await this.reply(interaction, embeds.error('No Player', 'There is no music playing.'));
             return null;
         }
@@ -400,7 +400,8 @@ class MusicService {
     }
 
     async stop(interaction) {
-        const state = await this.controlledState(interaction);
+        // Between songs the bot still sits in the channel, so stop has to work without a current track.
+        const state = await this.controlledState(interaction, { needsTrack: false });
         if (!state) return;
         this.destroy(interaction.guild.id);
         return this.reply(interaction, embeds.success('Stopped', 'Stopped the player and disconnected.'));

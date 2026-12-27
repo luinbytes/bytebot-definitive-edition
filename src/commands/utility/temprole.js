@@ -46,6 +46,10 @@ module.exports = {
         }
         const duration = parseDuration(interaction.options.getString('duration'));
         if (!duration) return interaction.editReply('Use a duration from `1m` through `365d`.');
+        // The expiry removes the role, so never put one on a role the member already has for good.
+        if (target.roles.cache.has(selectedRole.id) && !await client.automationService.get(guildId, 'temp-role', key)) {
+            return interaction.editReply(`${target} already has ${selectedRole} permanently. Remove it first to make it temporary.`);
+        }
         const result = await RoleManager.addRole(target, selectedRole, { reason: `Temporary role assigned by ${interaction.user.id}`, logContext: 'temp-role' });
         if (!result.success) return interaction.editReply(result.error);
         const expiresAt = Date.now() + duration;

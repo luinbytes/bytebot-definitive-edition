@@ -77,12 +77,28 @@ function valuesFor({ guild, channel, target, executor, moderationCase }) {
     };
 }
 
+const tagPattern = name => new RegExp(`\\{${name}:\\s*([^{}]+)\\}`);
+const HEX_COLOR = /^#[\da-f]{6}$/i;
+
+function validColor(value) {
+    return HEX_COLOR.test(value) || (/^\d{1,8}$/.test(value) && Number(value) <= 0xFFFFFF);
+}
+
+function validImageUrl(value) {
+    return URL.canParse(value) && /^https?:$/.test(new URL(value).protocol);
+}
+
 function validateTemplate(template) {
     const allowed = new Set([...VARIABLES, 'embed']);
     const unknown = [...template.matchAll(/\{([a-z_]+(?:\.[a-z_]+)?)\}/g)]
         .map(match => match[1])
         .filter(variable => !allowed.has(variable));
-    return unknown.length ? `Unknown template variable: {${unknown[0]}}` : null;
+    if (unknown.length) return `Unknown template variable: {${unknown[0]}}`;
+    const color = template.match(tagPattern('color'))?.[1].trim();
+    if (color && !validColor(color)) return `Use a color such as #ff0000, not ${color}.`;
+    const thumbnail = template.match(tagPattern('thumbnail'))?.[1].trim();
+    if (thumbnail && !validImageUrl(thumbnail)) return 'The thumbnail must be an http or https URL.';
+    return null;
 }
 
 function renderTemplate(template, context) {
@@ -92,7 +108,7 @@ function renderTemplate(template, context) {
     if (!rendered.includes('{embed}')) return { content: rendered.slice(0, 2000), allowedMentions: { parse: [] } };
 
     const embed = new EmbedBuilder();
-    const tag = name => rendered.match(new RegExp(`\\{${name}:\\s*([^{}]+)\\}`))?.[1]?.trim();
+    const tag = name => rendered.match(tagPattern(name))?.[1]?.trim();
     let budget = 6000;
     const take = (value, limit) => {
         const clipped = value?.slice(0, Math.min(limit, budget));
@@ -100,10 +116,11 @@ function renderTemplate(template, context) {
         return clipped;
     };
     const color = tag('color');
-    if (color) embed.setColor(color.startsWith('#') ? color : Number(color));
+    // A variable or an older saved template can still hold a bad value. Drop it rather than lose the whole notice.
+    if (color && validColor(color)) embed.setColor(HEX_COLOR.test(color) ? color : Number(color));
     if (tag('title')) embed.setTitle(take(tag('title'), 256));
     if (tag('description') && budget) embed.setDescription(take(tag('description'), 4096));
-    if (tag('thumbnail')) embed.setThumbnail(tag('thumbnail'));
+    if (tag('thumbnail') && validImageUrl(tag('thumbnail'))) embed.setThumbnail(tag('thumbnail'));
     for (const field of [...rendered.matchAll(/\{field:\s*([^|{}]+)\|([^{}]+)\}/g)].slice(0, 25)) {
         if (budget < 2) break;
         embed.addFields({

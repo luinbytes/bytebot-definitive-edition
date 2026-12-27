@@ -32,7 +32,7 @@ module.exports = {
         }
 
         try {
-            if (await handleMassMention(message)) return;
+            if ((await handleMassMention(message))?.status === 'punished') return;
         } catch (error) {
             logger.error('AntiRaid message handler error:', error);
         }

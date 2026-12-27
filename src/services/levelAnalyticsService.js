@@ -68,6 +68,10 @@ function utcSegments(start, seconds) {
     return segments;
 }
 
+function outranks(interaction, role) {
+    return interaction.user.id === interaction.guild.ownerId || interaction.member.roles.highest.comparePositionTo(role) > 0;
+}
+
 class LevelAnalyticsService {
     constructor({ sqlite, client = null, images = null, imageQueue = null, now = Date.now }) {
         this.sqlite = sqlite;
@@ -131,7 +135,7 @@ class LevelAnalyticsService {
         for (const reward of rewards) {
             const role = interaction.guild.roles.cache.get(reward.role_id);
             if (!role || role.managed) continue;
-            if (interaction.member.roles.highest.comparePositionTo(role) <= 0) {
+            if (!outranks(interaction, role)) {
                 throw new Error('Your highest role must be above every reward role this XP change can update.');
             }
             if (bot.roles.highest.comparePositionTo(role) <= 0) {
@@ -396,7 +400,7 @@ class LevelAnalyticsService {
                 UPDATE level_configs SET baseline_at = COALESCE(baseline_at, ?), updated_at = ?
                 WHERE guild_id = ?
             `).run(now, now, guild.id);
-            const config = this.sqlite.prepare(`SELECT antiafk_enabled FROM level_configs WHERE guild_id = ?`).get(guild.id);
+            const config = this.sqlite.prepare(`SELECT voice_enabled, antiafk_enabled FROM level_configs WHERE guild_id = ?`).get(guild.id);
             this.sqlite.prepare(`
                 INSERT INTO server_daily_metrics
                     (guild_id, activity_date, member_count, baseline_at, updated_at)
@@ -426,7 +430,9 @@ class LevelAnalyticsService {
             this.sqlite.prepare(`DELETE FROM level_voice_sessions WHERE guild_id = ?`).run(guild.id);
             const peers = new Map();
             for (const state of voiceStates) peers.set(state.channelId, (peers.get(state.channelId) || 0) + 1);
-            const eligible = new Set(voiceStates.filter(state => !config.antiafk_enabled || peers.get(state.channelId) > 1));
+            const eligible = new Set(voiceStates.filter(state => config.voice_enabled
+                && (!config.antiafk_enabled || peers.get(state.channelId) > 1)
+                && !this.isIgnored(guild.id, state.channelId, roleIds(state.member))));
             const insertVoice = this.sqlite.prepare(`
                 INSERT INTO level_voice_sessions
                     (guild_id, user_id, channel_id, joined_at, eligible_since, last_observed_at)
@@ -838,12 +844,14 @@ class LevelAnalyticsService {
 
     async reconcileMemberRoles(member) {
         if (!member || member.user?.bot) return false;
+        const configuredRewards = this.sqlite.prepare(`
+            SELECT level, role_id FROM level_role_rewards WHERE guild_id = ? ORDER BY level
+        `).all(member.guild.id);
+        if (!configuredRewards.length) return false;
         const bot = member.guild.members.me;
         if (!bot?.permissions.has(PermissionFlagsBits.ManageRoles)) throw new Error('Manage Roles is unavailable');
         const config = this.sqlite.prepare(`SELECT stack_roles FROM level_configs WHERE guild_id = ?`).get(member.guild.id);
-        const rewards = this.sqlite.prepare(`
-            SELECT level, role_id FROM level_role_rewards WHERE guild_id = ? ORDER BY level
-        `).all(member.guild.id).filter(reward => {
+        const rewards = configuredRewards.filter(reward => {
             const role = member.guild.roles.cache.get(reward.role_id);
             return role && !role.managed && bot.roles.highest.comparePositionTo(role) > 0;
         });
@@ -877,13 +885,21 @@ class LevelAnalyticsService {
         `).run(interaction.guildId, script, this.now());
     }
 
-    addReward(guildId, level, roleId) {
+    /** Forgets a reward whose Discord role is gone; there is nobody left to take it from. */
+    dropDeletedReward(guild, level, roleId) {
+        if (guild.roles.cache.has(roleId)) return false;
+        return this.sqlite.prepare(`DELETE FROM level_role_rewards WHERE guild_id = ? AND level = ? AND role_id = ?`)
+            .run(guild.id, level, roleId).changes > 0;
+    }
+
+    addReward(guild, level, roleId) {
+        const guildId = guild.id;
         const count = this.sqlite.prepare(`SELECT COUNT(*) AS count FROM level_role_rewards WHERE guild_id = ?`)
             .get(guildId).count;
         const existing = this.sqlite.prepare(`SELECT role_id FROM level_role_rewards WHERE guild_id = ? AND level = ?`)
             .get(guildId, level);
         if (!existing && count >= 50) throw new Error('A server can configure at most 50 level rewards.');
-        if (existing && existing.role_id !== roleId) throw new Error('Remove the existing reward for that level first.');
+        if (existing && existing.role_id !== roleId && !this.dropDeletedReward(guild, level, existing.role_id)) throw new Error('Remove the existing reward for that level first.');
         this.sqlite.prepare(`
             INSERT INTO level_role_rewards (guild_id, level, role_id, created_at)
             VALUES (?, ?, ?, ?)
@@ -1057,17 +1073,23 @@ class LevelAnalyticsService {
                 `).run(rate, voiceXp, voiceMin, voiceCap, this.now(), interaction.guildId);
             } else if (action === 'role-add' || action === 'role-remove') {
                 if (!interaction.member.permissions.has(PermissionFlagsBits.ManageRoles)) throw new Error('You need Manage Roles.');
-                const role = interaction.guild.roles.cache.get(interaction.fields.getTextInputValue('role'));
+                const roleId = interaction.fields.getTextInputValue('role').trim();
+                const role = interaction.guild.roles.cache.get(roleId);
                 const level = Number(interaction.fields.getTextInputValue('level'));
+                if (!role && action === 'role-remove' && this.dropDeletedReward(interaction.guild, level, roleId)) {
+                    return this.send(interaction, this.response('Level Setup', 'Level setup updated.', {
+                        ...(!acknowledged && { flags: [MessageFlags.Ephemeral] })
+                    }), acknowledged);
+                }
                 if (!role || !Number.isInteger(level) || level < 1 || level > MAX_LEVEL) throw new Error('Use a valid role ID and level from 1 to 999.');
                 const bot = interaction.guild.members.me;
                 if (!bot.permissions.has(PermissionFlagsBits.ManageRoles) || role.managed
                     || bot.roles.highest.comparePositionTo(role) <= 0
-                    || interaction.member.roles.highest.comparePositionTo(role) <= 0) throw new Error('That role is above the manageable hierarchy.');
+                    || !outranks(interaction, role)) throw new Error('That role is above the manageable hierarchy.');
                 if (action === 'role-remove') {
                     await this.removeReward(interaction.guild, level, role.id);
                 } else {
-                    this.addReward(interaction.guildId, level, role.id);
+                    this.addReward(interaction.guild, level, role.id);
                 }
             }
             return this.send(interaction, this.response('Level Setup', 'Level setup updated.', {
@@ -1406,11 +1428,11 @@ class LevelAnalyticsService {
             const level = interaction.options.getInteger('level', true);
             if (role.managed || role.id === interaction.guild.id
                 || bot.roles.highest.comparePositionTo(role) <= 0
-                || interaction.member.roles?.highest?.comparePositionTo(role) <= 0) {
+                || !outranks(interaction, role)) {
                 throw new Error('That role must be below both your highest role and mine.');
             }
             if (action === 'add') {
-                this.addReward(interaction.guildId, level, role.id);
+                this.addReward(interaction.guild, level, role.id);
                 return interaction.reply(this.response('Level Reward Added', `Added <@&${role.id}> as reward for level **${level}**.`, {
                     flags: [MessageFlags.Ephemeral]
                 }));

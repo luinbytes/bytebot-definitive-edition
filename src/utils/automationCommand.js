@@ -144,9 +144,12 @@ function createAutomationCommand({ name, description, kind = name, actions, grou
             }
             const key = keyFor(kind, interaction, action);
             const existing = await service.get(guildId, kind, key);
+            const saved = existing ? JSON.parse(existing.config || '{}') : {};
+            // A deleted reward role can't be picked in role-remove, so it must not block the other settings.
+            if (kind === 'vanity' && saved.roleIds) saved.roleIds = saved.roleIds.filter(id => interaction.guild.roles.cache.has(id));
             const grantsRoles = kind === 'autorole' && ['add', 'bots-add', 'enable'].includes(action)
                 || kind === 'vanity' && ['set', 'setup', 'enable', 'message', 'channel', 'strict', 'role-add', 'role'].includes(action)
-                    && (['role-add', 'role'].includes(action) || (existing && JSON.parse(existing.config || '{}').roleIds?.length));
+                    && (['role-add', 'role'].includes(action) || saved.roleIds?.length);
             if (grantsRoles) {
                 const actor = interaction.member;
                 const owner = actor?.id === interaction.guild.ownerId;
@@ -154,10 +157,9 @@ function createAutomationCommand({ name, description, kind = name, actions, grou
                     || !actor.permissions?.has(PermissionFlagsBits.ManageRoles) || !Number.isFinite(actor.roles?.highest?.position)))) {
                     return interaction.editReply({ content: 'You need **Manage Server** and **Manage Roles** to configure role grants.', flags: [MessageFlags.Ephemeral] });
                 }
-                const config = existing ? JSON.parse(existing.config || '{}') : {};
                 const selected = interaction.options.getRole('role');
-                const roleIds = kind === 'autorole' ? [selected?.id || config.roleId]
-                    : [...new Set([...(config.roleIds || []), ...(['role-add', 'role'].includes(action) ? [selected?.id] : [])])];
+                const roleIds = kind === 'autorole' ? [selected?.id || saved.roleId]
+                    : [...new Set([...(saved.roleIds || []), ...(['role-add', 'role'].includes(action) ? [selected?.id] : [])])];
                 const validator = new RoleAutomationService(client, service);
                 for (const roleId of roleIds) {
                     const invalid = await validator.validateRole(interaction.guild, interaction.guild.roles.cache.get(roleId), actor);
@@ -176,7 +178,8 @@ function createAutomationCommand({ name, description, kind = name, actions, grou
             if (kind === 'pingonjoin' && action === 'message' && !existing) {
                 return interaction.editReply({ content: 'Enable ping on join first.', flags: [MessageFlags.Ephemeral] });
             }
-            if (kind === 'vanity' && ['message', 'channel', 'strict', 'role-add', 'role-remove', 'role', 'removerole'].includes(action) && !existing) {
+            if (kind === 'vanity' && (['message', 'channel', 'strict', 'role-add', 'role', 'enable'].includes(action) && !saved.vanity
+                || removesVanityRole && !existing)) {
                 return interaction.editReply({ content: 'Set the vanity first.', flags: [MessageFlags.Ephemeral] });
             }
 
@@ -252,7 +255,7 @@ function createAutomationCommand({ name, description, kind = name, actions, grou
                 return interaction.editReply({ content: removed ? `${kind} automation removed.` : `No matching ${kind} automation was found.`, flags: [MessageFlags.Ephemeral] });
             }
 
-            const config = ruleConfig(interaction, existing ? JSON.parse(existing.config || '{}') : {});
+            const config = ruleConfig(interaction, saved);
             if (kind === 'bumpreminder' && action === 'reminder') { config.reminder = config.message; delete config.message; }
             if (kind === 'bumpreminder' && action === 'thankyou') { config.thankyou = config.message; delete config.message; }
             if (kind === 'tracking') {
@@ -301,7 +304,8 @@ function createAutomationCommand({ name, description, kind = name, actions, grou
                 return interaction.editReply({ content: 'Use an interval such as `30m`, `2h`, or `1d` (minimum 6 seconds, maximum 28 days).', flags: [MessageFlags.Ephemeral] });
             }
             const role = (() => { try { return interaction.options.getRole('role'); } catch { return null; } })();
-            if (role && !removesVanityRole && (!role.editable || role.managed)) {
+            // An autoreact role only limits who triggers it, so ByteBot never has to assign it.
+            if (role && !removesVanityRole && kind !== 'autoreact' && (!role.editable || role.managed)) {
                 return interaction.editReply({ content: 'That role is managed or above ByteBot and cannot be assigned safely.', flags: [MessageFlags.Ephemeral] });
             }
             const now = Date.now();

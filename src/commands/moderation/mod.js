@@ -760,9 +760,13 @@ async function handleConfig(interaction, subcommand) {
     if (subcommand === 'jail') {
         const roleId = interaction.options.getRole('role')?.id || null;
         const channelId = interaction.options.getChannel('channel')?.id || null;
+        if (!roleId && !channelId) {
+            return interaction.editReply({ embeds: [embeds.error('Nothing To Change', 'Choose a jail channel, a jailed role, or both.')] });
+        }
         sqlite.prepare(`
             INSERT INTO moderation_config (guild_id, jail_role_id, jail_channel_id) VALUES (?, ?, ?)
-            ON CONFLICT (guild_id) DO UPDATE SET jail_role_id = excluded.jail_role_id, jail_channel_id = excluded.jail_channel_id
+            ON CONFLICT (guild_id) DO UPDATE SET jail_role_id = COALESCE(excluded.jail_role_id, jail_role_id),
+                jail_channel_id = COALESCE(excluded.jail_channel_id, jail_channel_id)
         `).run(interaction.guild.id, roleId, channelId);
         return interaction.editReply({ embeds: [embeds.success('Moderation Configured', 'Jail settings were updated.')] });
     }

@@ -21,6 +21,8 @@ const GROUPS = {
 const membershipKey = member => `${member?.id}:${member?.joinedTimestamp || member?.joinedAt?.getTime?.() || 'unknown'}`;
 const SPECIAL_EVENTS = {
     [Events.MessageUpdate]: {
+        // Loading a link preview or pinning also sends this event, without a new edit time.
+        ignore: (before, after) => !after?.editedTimestamp || after.editedTimestamp === before?.editedTimestamp,
         stableKey: (_before, after) => `${after?.id}:${after?.editedTimestamp}`,
         details: (value, oldValue) => ({
             title: 'Message edited',
@@ -93,6 +95,7 @@ module.exports = {
         const service = client.eventLoggingService;
         if (!service) return;
         const route = routes.get(name);
+        if (route.ignore?.(...args)) return;
         const value = entity(args);
         if (value?.author?.bot || value?.user?.bot || value?.member?.user?.bot) return;
         const guild = route.guildArgument === 1 ? args[1]

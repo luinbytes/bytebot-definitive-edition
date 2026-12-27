@@ -74,7 +74,11 @@ module.exports = {
         if (action === 'enable') {
             const existing = await service.get(guildId, 'counter', channel.id);
             if (existing) {
-                await service.setEnabled(guildId, 'counter', channel.id, true);
+                const metric = JSON.parse(existing.config || '{}').mode === 'metric';
+                // Disabling clears the schedule, so a metric counter needs a new one to update again.
+                if (metric) await service.upsert({ guildId, kind: 'counter', key: channel.id, config: JSON.parse(existing.config),
+                    enabled: true, nextRunAt: Date.now(), createdBy: existing.createdBy });
+                else await service.setEnabled(guildId, 'counter', channel.id, true);
                 return interaction.editReply({ content: `Counter re-enabled in ${channel}.`, flags: [MessageFlags.Ephemeral] });
             }
             if (channel.type !== ChannelType.GuildText) {

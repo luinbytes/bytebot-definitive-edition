@@ -5,7 +5,7 @@ const { executeRecordedAction } = require('../../services/moderationService');
 const {
     MODULES, PUNISHMENTS, ensureConfig, isTrustedManager, upsertModule
 } = require('../../services/antinukeService');
-const config = require('../../../config.json');
+const config = require('../../utils/config');
 const {
     addAntiraidGroup, addAutomodGroup, executeAntiraid, executeAutomod
 } = require('../../utils/securityAutomationCommand');

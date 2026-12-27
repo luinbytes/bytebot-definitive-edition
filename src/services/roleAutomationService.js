@@ -5,6 +5,7 @@ const { automationRules, deniedRolePermissions } = require('../database/schema')
 const { createKeyedLock } = require('../utils/guildLifecycle');
 const { configOf } = require('./automationService');
 const { RoleManager, dangerousSelfAssignPermission } = require('../utils/discordApiUtil');
+const { UserFacingError } = require('../utils/errorHandlerUtil');
 
 const BUTTON_STYLES = {
     primary: ButtonStyle.Primary,
@@ -56,21 +57,23 @@ class RoleAutomationService {
 
     async fetchMessage(guild, link) {
         const target = parseMessageLink(link, guild.id);
-        if (!target) throw new Error('Use a message link from this server.');
+        if (!target) throw new UserFacingError('Use a message link from this server.');
         const channel = guild.channels.cache.get(target.channelId) || await guild.channels.fetch(target.channelId).catch(() => null);
-        if (!channel?.messages?.fetch) throw new Error('ByteBot cannot access that message channel.');
+        if (!channel?.messages?.fetch) throw new UserFacingError('ByteBot cannot access that message channel.');
         const message = await channel.messages.fetch(target.messageId).catch(() => null);
-        if (!message) throw new Error('That message was not found.');
+        if (!message) throw new UserFacingError('That message was not found.');
         return message;
     }
 
     async addReactionRole({ guild, messageLink, emoji, role, actor, createdBy }) {
         const invalid = await this.validateSelfAssignRole(guild, role, actor);
-        if (invalid) throw new Error(invalid);
+        if (invalid) throw new UserFacingError(invalid);
         const message = await this.fetchMessage(guild, messageLink);
         const key = `${message.id}:${emojiKey(emoji)}`;
         const existing = await this.automation.get(guild.id, 'reaction-role', key);
-        const reaction = await message.react(emoji);
+        const reaction = await message.react(emoji).catch(error => {
+            throw error.code === 10014 ? new UserFacingError('ByteBot cannot use that emoji. Pick a standard emoji or one from this server.') : error;
+        });
         try {
             const saved = db.transaction(() => {
                 const rules = this.automation.list(guild.id, 'reaction-role');
@@ -80,7 +83,7 @@ class RoleAutomationService {
                     config: { channelId: message.channel.id, messageId: message.id, emoji, roleId: role.id }
                 });
             });
-            if (!saved) throw new Error('This server has reached the 500 reaction-role limit.');
+            if (!saved) throw new UserFacingError('This server has reached the 500 reaction-role limit.');
             return saved;
         } catch (error) {
             if (!existing && !await this.automation.get(guild.id, 'reaction-role', key)) {
@@ -109,15 +112,17 @@ class RoleAutomationService {
 
     async addButtonRole({ guild, messageLink, role, actor, style = 'secondary', emoji, label, createdBy }) {
         const invalid = await this.validateSelfAssignRole(guild, role, actor);
-        if (invalid) throw new Error(invalid);
+        if (invalid) throw new UserFacingError(invalid);
         const message = await this.fetchMessage(guild, messageLink);
-        if (message.author.id !== this.client.user.id) throw new Error('Button roles can only be added to ByteBot-authored messages.');
-        if (message.components?.some(row => row.components.some(component => component.customId && !component.customId.startsWith('rolebtn:')))) {
-            throw new Error('That message already contains components owned by another feature.');
+        if (message.author.id !== this.client.user.id) throw new UserFacingError('Button roles can only be added to ByteBot-authored messages.');
+        // Saving role buttons replaces every component, and in a Components V2 message those are the content itself.
+        if (message.flags?.has?.(MessageFlags.IsComponentsV2)
+            || message.components?.some(row => !row.components || row.components.some(component => !component.customId?.startsWith('rolebtn:')))) {
+            throw new UserFacingError('That message already has other buttons, menus or layout blocks, and adding a role button would remove them. Use a different message.');
         }
         const rules = (await this.automation.list(guild.id, 'button-role')).filter(rule => configOf(rule).messageId === message.id);
-        if (rules.length >= 25) throw new Error('A message can have at most 25 role buttons.');
-        if (rules.some(rule => configOf(rule).roleId === role.id)) throw new Error('That role already has a button on this message.');
+        if (rules.length >= 25) throw new UserFacingError('A message can have at most 25 role buttons.');
+        if (rules.some(rule => configOf(rule).roleId === role.id)) throw new UserFacingError('That role already has a button on this message.');
         const key = `${message.id}:${role.id}`;
         await this.automation.upsert({ guildId: guild.id, kind: 'button-role', key, config: {
             channelId: message.channel.id, messageId: message.id, roleId: role.id,

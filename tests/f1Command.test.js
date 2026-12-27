@@ -41,6 +41,12 @@ test('drivers skips races that have not finished and groups the grid by team', a
     ]);
 });
 
+test('drivers skips a cancelled race', async () => {
+    respond({ 2026: [race('ran', '2026-01-10T00:00:00Z'), { ...race('cancelled', '2026-02-10T00:00:00Z'), is_cancelled: true }] });
+    await drivers();
+    expect(axios.get.mock.calls.at(-1)[0]).toContain('/drivers?session_key=ran');
+});
+
 test('drivers falls back to last year only when no year was asked for', async () => {
     respond({ 2026: [race('future', '2026-12-01T00:00:00Z')], 2025: [race('last', '2025-12-01T00:00:00Z')] });
     expect((await drivers()).title).toContain('F1 Drivers 2025');

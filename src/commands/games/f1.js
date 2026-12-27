@@ -46,7 +46,7 @@ async function latestCompletedRace(year, allowPreviousYear) {
     const { data } = await fetchWithRetry(`${BASE_URL}/sessions?year=${year}&session_name=Race`);
     const now = new Date();
     const race = data
-        .filter(session => new Date(session.date_end) < now)
+        .filter(session => new Date(session.date_end) < now && !session.is_cancelled)
         .sort((a, b) => new Date(b.date_end) - new Date(a.date_end))[0];
     if (race) return { race, year };
     if (!allowPreviousYear) return { race: null, year };

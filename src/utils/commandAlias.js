@@ -51,14 +51,20 @@ function delegatedPath(command, { subcommandGroup, subcommand }) {
     return commandPaths(command).find(path => path.endsWith(suffix)) || command.data.name;
 }
 
+// The hub command may have deferred already, and a deferred interaction can only be answered with an edit.
+function refuse(interaction, payload) {
+    return interaction.deferred || interaction.replied
+        ? interaction.editReply(payload)
+        : interaction.reply({ ...payload, flags: [MessageFlags.Ephemeral] });
+}
+
 async function executeAliasCommand(interaction, client, alias) {
     const command = client.commands.get(alias.commandName);
     const aliasedInteraction = createCommandAliasInteraction(interaction, alias);
 
     if (command.devOnly && !config.developers.includes(interaction.user.id)) {
-        return interaction.reply({
-            embeds: [embeds.error('Access Denied', 'This command is restricted to bot developers.')],
-            flags: [MessageFlags.Ephemeral]
+        return refuse(interaction, {
+            embeds: [embeds.error('Access Denied', 'This command is restricted to bot developers.')]
         });
     }
 
@@ -69,9 +75,8 @@ async function executeAliasCommand(interaction, client, alias) {
             ? await checkUserPermissions(interaction, command, delegatedPath(command, alias))
             : hub;
         if (!allowed) {
-            return interaction.reply({
-                embeds: [error],
-                flags: [MessageFlags.Ephemeral]
+            return refuse(interaction, {
+                embeds: [error]
             });
         }
     }
@@ -81,9 +86,8 @@ async function executeAliasCommand(interaction, client, alias) {
         const seconds = command.cooldown ?? 3;
         const cooldownEnds = cooldownEnd(client.cooldowns, command.data.name, interaction.user.id, seconds);
         if (cooldownEnds) {
-            return interaction.reply({
-                embeds: [embeds.warn('Cooldown Active', `Please wait, you can use this command again <t:${cooldownEnds}:R>.`)],
-                flags: [MessageFlags.Ephemeral]
+            return refuse(interaction, {
+                embeds: [embeds.warn('Cooldown Active', `Please wait, you can use this command again <t:${cooldownEnds}:R>.`)]
             });
         }
         startCooldown(client.cooldowns, command.data.name, interaction.user.id, seconds);

@@ -26,8 +26,23 @@ What's new. The first part of each section is for everyone; "Technical notes" is
 - `/server streak top`, `/server suggestion list` and `/me achievement browse` let you pick filters from a list.
 - `/game f1 drivers` no longer picks a race that hasn't happened yet, the developer server list no longer fails when the bot is in many servers, and being alone in a BytePod no longer counts as a peak of two people.
 - A `$` in a message template's `{if}` block is plain text. One combination used to freeze the bot.
+- Mistakes in `/image`, `/embed`, `/tag`, `/buttonrole`, `/reactionrole`, `/pagination`, `/confess`, `/createembed` and `/security` now say what was wrong instead of "Critical Error", and so does a refused `/mod channel` command.
+- Tickets: closing and reopening work when the opener left or a support role was deleted, transcripts include form answers and other embeds, deleting a ticket channel by hand lets the member open a new one, and one broken ticket no longer stops inactivity warnings everywhere.
+- `/mod channel clear` deletes the number of messages you asked for, and `/mod channel cleanup` only looks at the amount you give it. `/mod config jail` can change one setting without erasing the other, undoing an old jail no longer frees someone from a newer one, and role restore skips roles the member still has.
+- AntiRaid and AutoMod: a member AntiRaid couldn't punish is welcomed and checked like anyone else and the failure is logged, regex rules no longer flag harmless messages when the bot is busy, toggles need an on or off value, and server lockdown always answers.
+- BytePods are cleaned up after you turn off or delete the hub channel.
+- Levels: voice XP after a restart respects ignored channels, ignored roles and the voice XP switch. The server owner can always manage rewards, a deleted reward role no longer blocks its level, and servers without rewards don't need Manage Roles.
+- `/temprole add` refuses a role the member already has for good, `/buttonrole add` never replaces a message's other buttons, boosters can only take back roles they shared, and `/vanity enable` needs a vanity first.
+- Backups restore when a saved role sits above ByteBot; that role is left alone.
+- `/server discovery list` works without a search and with many results, a server's listing goes away when ByteBot leaves, and customization presets no longer clear ByteBot's bio.
+- `/music stop` works after the queue ends, metric counters update again after being turned back on, expired economy games are refunded instead of blocking the next one, and finished games show the final board.
+- `/image meme` captions fit the picture, and pixelate and stretch keep rotated phone photos upright.
+- `/server achievement award` and `remove` suggest achievements, achievement cleanup only touches your server and says what it did, and an outage over the 1st no longer costs a streak its new freeze.
+- Approved suggestions can be marked implemented, message templates accept `{else}`, link previews and pins are no longer logged as edits, bookmarks with many attachments open, and starboard posts aren't duplicated after a Discord error.
 
 ### Technical notes
+- Startup repair now creates missing tables from the baseline migration, and rebuilds the seven tables older repairs left without foreign keys. Rows whose parent is already gone are deleted or cleared, as the key would have done. A table with unknown columns is left alone with a warning.
+- `/bot unregister` deletes the saved command hash, so the next restart registers commands again. `drizzle.config.js` reads `DATABASE_URL`.
 - Migration `0005_achievement_stats` adds counters to `activity_logs` and `activity_streaks`, and `joined_at` to `level_voice_sessions`.
 - Removed about 11,000 lines of unused code, repeated logic, stale docs and duplicated tests, with no database changes.
 - `npm run dev:alt` only reads `.env.dev`; it no longer falls back to `.env`.

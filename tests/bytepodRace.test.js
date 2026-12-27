@@ -10,7 +10,7 @@ describe('BytePod creation race prevention', () => {
 
     test('checks for an existing owned pod before creating a new one', () => {
         const joinedHubSection = voiceStateContent.match(
-            /if \(joinedChannelId === hubId\) \{([\s\S]*?)\/\/ Create Channel/
+            /if \(joinedChannelId && joinedChannelId === hubId\) \{([\s\S]*?)\/\/ Create Channel/
         );
 
         expect(joinedHubSection).toBeTruthy();

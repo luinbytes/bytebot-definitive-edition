@@ -49,7 +49,7 @@ describe('AFK message behavior', () => {
     });
 
     test('clears the author but does not emit AFK replies before a blocking safety gate', async () => {
-        require('../src/services/antiraidService').handleMassMention.mockResolvedValueOnce(true);
+        require('../src/services/antiraidService').handleMassMention.mockResolvedValueOnce({ status: 'punished' });
         await service.setAfk('author', 'Away', 1000);
         await service.setAfk('target', 'Away', 1000);
         const target = { id: 'target', username: 'Target' };

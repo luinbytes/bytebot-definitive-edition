@@ -261,8 +261,8 @@ const serverBuilder = new SlashCommandBuilder()
             .addSubcommand(sub => sub.setName('cleanup').setDescription('Clean up achievement roles'))
             .addSubcommand(sub => sub.setName('roles').setDescription('List achievement roles'))
             .addSubcommand(sub => sub.setName('create').setDescription('Create a custom achievement'))
-            .addSubcommand(sub => sub.setName('award').setDescription('Award an achievement').addUserOption(opt => opt.setName('user').setDescription('Target user').setRequired(true)).addStringOption(opt => opt.setName('achievement').setDescription('Achievement ID').setRequired(true)))
-            .addSubcommand(sub => sub.setName('remove').setDescription('Remove an achievement').addUserOption(opt => opt.setName('user').setDescription('Target user').setRequired(true)).addStringOption(opt => opt.setName('achievement').setDescription('Achievement ID').setRequired(true)))
+            .addSubcommand(sub => sub.setName('award').setDescription('Award an achievement').addUserOption(opt => opt.setName('user').setDescription('Target user').setRequired(true)).addStringOption(opt => opt.setName('achievement').setDescription('Achievement ID').setRequired(true).setAutocomplete(true)))
+            .addSubcommand(sub => sub.setName('remove').setDescription('Remove an achievement').addUserOption(opt => opt.setName('user').setDescription('Target user').setRequired(true)).addStringOption(opt => opt.setName('achievement').setDescription('Achievement ID').setRequired(true).setAutocomplete(true)))
             .addSubcommand(sub => sub.setName('enable').setDescription('Enable the achievement system'))
             .addSubcommand(sub => sub.setName('disable').setDescription('Disable the achievement system')))
         .addSubcommandGroup(group => group
@@ -329,6 +329,9 @@ module.exports = {
         if (interaction.options.getSubcommandGroup(false) === 'permissions') {
             return require('./perm').autocomplete(interaction, client);
         }
+        if (interaction.options.getSubcommandGroup(false) === 'achievement') {
+            return require('./achievement').autocomplete(interaction, client);
+        }
         return interaction.respond([]);
     },
 
@@ -349,7 +352,8 @@ module.exports = {
             ])) throw new Error('I need View Channel, Send Messages, and Embed Links in that moderation log channel.');
             if (channel) {
                 // Honeypot alerts read guilds.log_channel, moderation cases read moderation_config.
-                sqlite.prepare(`UPDATE guilds SET log_channel = ? WHERE id = ?`).run(channel.id, interaction.guildId);
+                sqlite.prepare(`INSERT INTO guilds (id, log_channel) VALUES (?, ?)
+                    ON CONFLICT (id) DO UPDATE SET log_channel = excluded.log_channel`).run(interaction.guildId, channel.id);
                 sqlite.prepare(`INSERT INTO moderation_config (guild_id, log_channel_id) VALUES (?, ?)
                     ON CONFLICT (guild_id) DO UPDATE SET log_channel_id = excluded.log_channel_id`).run(interaction.guildId, channel.id);
             }
