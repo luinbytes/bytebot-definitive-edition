@@ -204,9 +204,18 @@ module.exports = {
             .addSubcommand(sub => sub
                 .setName('browse')
                 .setDescription('Browse achievements')
-                .addStringOption(opt => opt.setName('category').setDescription('Achievement category'))
-                .addStringOption(opt => opt.setName('rarity').setDescription('Achievement rarity'))
-                .addStringOption(opt => opt.setName('filter').setDescription('Completion filter')))
+                .addStringOption(opt => opt.setName('category').setDescription('Achievement category').addChoices(
+                    { name: 'All', value: 'all' }, { name: 'Streak', value: 'streak' }, { name: 'Total Days', value: 'total' },
+                    { name: 'Messages', value: 'message' }, { name: 'Voice', value: 'voice' }, { name: 'Commands', value: 'command' },
+                    { name: 'Special', value: 'special' }, { name: 'Social', value: 'social' }, { name: 'Combo', value: 'combo' },
+                    { name: 'Meta', value: 'meta' }))
+                .addStringOption(opt => opt.setName('rarity').setDescription('Achievement rarity').addChoices(
+                    { name: 'All', value: 'all' }, { name: 'Common', value: 'common' }, { name: 'Uncommon', value: 'uncommon' },
+                    { name: 'Rare', value: 'rare' }, { name: 'Epic', value: 'epic' }, { name: 'Legendary', value: 'legendary' },
+                    { name: 'Mythic', value: 'mythic' }))
+                .addStringOption(opt => opt.setName('filter').setDescription('Completion filter').addChoices(
+                    { name: 'All', value: 'all' }, { name: 'Earned', value: 'earned' }, { name: 'Not Earned', value: 'not_earned' },
+                    { name: 'With Roles', value: 'with_roles' })))
             .addSubcommand(sub => sub
                 .setName('progress')
                 .setDescription('View achievement progress')

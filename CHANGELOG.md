@@ -20,9 +20,15 @@ What's new. The first part of each section is for everyone; "Technical notes" is
 - A restart no longer deletes achievement roles held by offline members, and custom achievements can be created.
 - `/stickymessage`, `/game f1`, `/game warthunder` and Apps > User Info work again.
 - `/fun quote` can't reveal private threads you aren't in, and replies from `/tracking` and the other automation commands are only visible to you.
+- Command rules saved under an old command name, such as `/server permissions disable command:clear`, now work on the command that replaced it (`/mod channel clear`). Before, ByteBot said the command was disabled but did nothing. Check `/server permissions list` for old rules you no longer want. Suggestions now only show commands that exist in Discord.
+- `/server streak top`, `/server suggestion list` and `/me achievement browse` let you pick filters from a list.
+- `/game f1 drivers` no longer picks a race that hasn't happened yet, the developer server list no longer fails when the bot is in many servers, and being alone in a BytePod no longer counts as a peak of two people.
 - A `$` in a message template's `{if}` block is plain text. One combination used to freeze the bot.
 
 ### Technical notes
+- Removed about 11,000 lines of unused code, repeated logic, stale docs and duplicated tests. No database changes.
+- `npm run dev:alt` only reads `.env.dev`; it no longer falls back to `.env`.
+- Commands with `register: false` declare names and descriptions only. Their options live on the hub command.
 - Migration 0004 moves saved `/autorespond` command rules to the matching `/autoresponder` paths. Backups are now schema version 4; older ones are converted on restore.
 - tests/commands.test.js now fails if a required option follows an optional one or a command exceeds Discord's 8000 character limit.
 - Migration 0002 moves saved command permission rules from the old `/server security|antiraid|automod|welcome|goodbye|boost|system` paths to the new ones, and copies whole-`/server` rules to `/security` and `/greet`.

@@ -2,6 +2,7 @@ const { MessageFlags } = require('discord.js');
 const config = require('./config');
 const embeds = require('./embeds');
 const { checkUserPermissions } = require('./permissions');
+const { commandPaths } = require('./commandPathAliases');
 const { cooldownEnd, startCooldown } = require('./cooldown');
 
 function createCommandAliasInteraction(interaction, alias = {}) {
@@ -44,6 +45,12 @@ function createCommandAliasInteraction(interaction, alias = {}) {
     });
 }
 
+// The delegated command's own path, such as "bookmark manage delete". Aliases may leave out its group.
+function delegatedPath(command, { subcommandGroup, subcommand }) {
+    const suffix = ['', subcommandGroup, subcommand].filter(name => name != null).join(' ');
+    return commandPaths(command).find(path => path.endsWith(suffix)) || command.data.name;
+}
+
 async function executeAliasCommand(interaction, client, alias) {
     const command = client.commands.get(alias.commandName);
     const aliasedInteraction = createCommandAliasInteraction(interaction, alias);
@@ -56,7 +63,11 @@ async function executeAliasCommand(interaction, client, alias) {
     }
 
     if (interaction.guild) {
-        const { allowed, error } = await checkUserPermissions(interaction, command);
+        // Admins can also save rules on the delegated command's own path, so both paths must allow the user.
+        const hub = await checkUserPermissions(interaction, command);
+        const { allowed, error } = hub.allowed
+            ? await checkUserPermissions(interaction, command, delegatedPath(command, alias))
+            : hub;
         if (!allowed) {
             return interaction.reply({
                 embeds: [error],

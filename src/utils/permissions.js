@@ -21,13 +21,14 @@ function getPermissionNames(permissions) {
  *
  * @param {import('discord.js').Interaction} interaction
  * @param {object} command
+ * @param {string} [delegatedPath] The command's own path, to apply its rules instead of those of the path the user ran
  * @returns {Promise<{ allowed: boolean, error?: any }>}
  */
-async function checkUserPermissions(interaction, command) {
-    const rootCommand = interaction.commandName || command.data.name;
+async function checkUserPermissions(interaction, command, delegatedPath) {
+    const rootCommand = delegatedPath ? command.data.name : interaction.commandName || command.data.name;
     const group = interaction.options?.getSubcommandGroup?.(false);
     const subcommand = interaction.options?.getSubcommand?.(false);
-    const commandPath = [rootCommand, group, subcommand].filter(Boolean).join(' ');
+    const commandPath = delegatedPath || [rootCommand, group, subcommand].filter(Boolean).join(' ');
 
     // ByteBot policy may restrict access, but never grants Discord permissions.
     if (command.permissions && command.permissions.length > 0

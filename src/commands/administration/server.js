@@ -156,7 +156,9 @@ const serverBuilder = new SlashCommandBuilder()
             .addSubcommand(sub => sub
                 .setName('list')
                 .setDescription('List suggestions')
-                .addStringOption(opt => opt.setName('status').setDescription('Filter by status'))
+                .addStringOption(opt => opt.setName('status').setDescription('Filter by status').addChoices(
+                    { name: 'Pending', value: 'pending' }, { name: 'Approved', value: 'approved' },
+                    { name: 'Denied', value: 'denied' }, { name: 'Implemented', value: 'implemented' }))
                 .addIntegerOption(opt => opt.setName('limit').setDescription('Suggestions to show').setMinValue(1).setMaxValue(25)))
             .addSubcommand(sub => sub
                 .setName('top')
@@ -269,7 +271,10 @@ const serverBuilder = new SlashCommandBuilder()
             .addSubcommand(sub => sub
                 .setName('top')
                 .setDescription('View streak leaderboard')
-                .addStringOption(opt => opt.setName('type').setDescription('Leaderboard type'))))
+                .addStringOption(opt => opt.setName('type').setDescription('Leaderboard type').addChoices(
+                    { name: 'Current Streak', value: 'current' }, { name: 'Longest Streak', value: 'longest' },
+                    { name: 'Achievement Count', value: 'achievements' }, { name: 'Achievement Points', value: 'points' },
+                    { name: 'Rarest Achievements', value: 'rare' }))))
         .addSubcommandGroup(group => group
             .setName('community')
             .setDescription('Community feature controls')

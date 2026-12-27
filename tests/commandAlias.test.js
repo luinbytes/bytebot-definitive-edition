@@ -1,6 +1,6 @@
 const { createCommandAliasInteraction, executeAliasCommand } = require('../src/utils/commandAlias');
 const { db } = require('../src/database');
-const { MessageFlags } = require('discord.js');
+const { MessageFlags, SlashCommandBuilder } = require('discord.js');
 
 jest.mock('../src/utils/bookmarkUtil', () => ({
     getBookmarkById: jest.fn(), getBookmarks: jest.fn(), getBookmarkCount: jest.fn(), searchBookmarks: jest.fn()
@@ -47,33 +47,23 @@ describe('command alias interaction proxy', () => {
     });
 
     test('can provide synthetic option values for legacy command shapes', () => {
+        const target = { id: '123' };
         const interaction = createInteraction();
         const alias = createCommandAliasInteraction(interaction, {
             commandName: 'reminder',
             subcommand: 'me',
             optionValues: {
                 time: '10m',
-                message: 'stretch'
+                message: 'stretch',
+                target
             }
         });
 
         expect(alias.options.getSubcommand()).toBe('me');
         expect(alias.options.getString('time')).toBe('10m');
         expect(alias.options.getString('message')).toBe('stretch');
-        expect(alias.options.getString('delivery')).toBe('dm');
-    });
-
-    test('can rename user options for delegated commands', () => {
-        const target = { id: '123' };
-        const interaction = createInteraction();
-        const alias = createCommandAliasInteraction(interaction, {
-            commandName: 'userinfo',
-            optionValues: {
-                target
-            }
-        });
-
         expect(alias.options.getUser('target')).toBe(target);
+        expect(alias.options.getString('delivery')).toBe('dm');
     });
 
     test('enforces delegated command cooldowns', async () => {
@@ -142,7 +132,7 @@ describe('command alias interaction proxy', () => {
         });
 
         const command = {
-            data: { name: 'config' },
+            data: new SlashCommandBuilder().setName('config').setDescription('Config'),
             permissions: [],
             execute: jest.fn()
         };

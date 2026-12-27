@@ -1,29 +1,14 @@
-const { ApplicationCommandOptionType, SlashCommandBuilder, PermissionFlagsBits, MessageFlags } = require('discord.js');
+const { SlashCommandBuilder, PermissionFlagsBits, MessageFlags } = require('discord.js');
 const { db } = require('../../database/index');
 const { commandPermissions, commandAccessRules, fakePermissions, deniedRolePermissions, protectedTargets } = require('../../database/schema');
 const embeds = require('../../utils/embeds');
 const { handleCommandError } = require('../../utils/errorHandlerUtil');
 const { eq, and, or } = require('drizzle-orm');
 const { dbLog } = require('../../utils/dbLogger');
+const { shouldRegisterCommand } = require('../../utils/commandRegistration');
+const { commandPaths } = require('../../utils/commandPathAliases');
 const boundedList = require('../../utils/boundedList');
-
-function commandPaths(command) {
-    const data = command.data.toJSON();
-    const paths = [data.name];
-
-    for (const option of data.options || []) {
-        if (option.type === ApplicationCommandOptionType.Subcommand) {
-            paths.push(`${data.name} ${option.name}`);
-        }
-        if (option.type === ApplicationCommandOptionType.SubcommandGroup) {
-            for (const subcommand of option.options || []) {
-                paths.push(`${data.name} ${option.name} ${subcommand.name}`);
-            }
-        }
-    }
-
-    return paths;
-}
+const addSubcommands = require('../../utils/common/addSubcommands');
 
 const PERMISSION_NAMES = Object.keys(PermissionFlagsBits);
 const canonicalPermission = input => input && PERMISSION_NAMES
@@ -33,55 +18,19 @@ const LIST_LIMITS = { limit: 4000, more: count => `… and ${count} more` };
 
 module.exports = {
     register: false,
-    data: new SlashCommandBuilder()
+    data: addSubcommands(new SlashCommandBuilder()
         .setName('perm')
         .setDescription('Manage custom command permissions for this server.')
-        // Only Dropdown/Menu interactions or specific text inputs? 
-        // Subcommands are best for clarity.
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('add')
-                .setDescription('Allow a role to use a specific command.')
-                .addStringOption(option =>
-                    option.setName('command')
-                        .setDescription('The name of the command.')
-                        .setRequired(true)
-                        .setAutocomplete(true))
-                .addRoleOption(option =>
-                    option.setName('role')
-                        .setDescription('The role to allow.')
-                        .setRequired(true)))
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('remove')
-                .setDescription('Remove a role from a command\'s allowlist.')
-                .addStringOption(option =>
-                    option.setName('command')
-                        .setDescription('The name of the command.')
-                        .setRequired(true)
-                        .setAutocomplete(true))
-                .addRoleOption(option =>
-                    option.setName('role')
-                        .setDescription('The role to remove.')
-                        .setRequired(true)))
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('list')
-                .setDescription('List all custom command permissions.'))
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('reset')
-                .setDescription('Reset a command to its default permissions.')
-                .addStringOption(option =>
-                    option.setName('command')
-                        .setDescription('The name of the command.')
-                        .setRequired(true)
-                        .setAutocomplete(true)))
-        .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+        .setDefaultMemberPermissions(PermissionFlagsBits.Administrator), [
+        ['add', 'Allow a role to use a specific command.'],
+        ['remove', 'Remove a role from a command\'s allowlist.'],
+        ['list', 'List all custom command permissions.'],
+        ['reset', 'Reset a command to its default permissions.']
+    ]),
 
     async autocomplete(interaction, client) {
         const focusedValue = interaction.options.getFocused().trim().toLowerCase();
-        const choices = Array.from(client.commands.values()).flatMap(commandPaths);
+        const choices = Array.from(client.commands.values()).filter(shouldRegisterCommand).flatMap(commandPaths);
         const filtered = choices.filter(choice => choice.startsWith(focusedValue));
         await interaction.respond(
             filtered.map(choice => ({ name: choice, value: choice })).slice(0, 25)

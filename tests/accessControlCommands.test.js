@@ -87,6 +87,44 @@ describe('server command access controls', () => {
         expect((await checkUserPermissions(interaction, fun)).allowed).toBe(true);
     });
 
+    test.each([
+        ['mod', 'channel', 'clear', 'moderation/clear', 'clear'],
+        ['server', 'starboard', 'view', 'administration/starboard', 'starboard config'],
+        ['me', 'bookmark', 'remove', 'utility/bookmark', 'bookmark manage delete']
+    ])('a rule saved on a hidden command path also restricts /%s %s %s', async (hub, group, subcommand, file, path) => {
+        const hidden = require(`../src/commands/${file}`);
+        const execute = jest.spyOn(hidden, 'execute').mockResolvedValue();
+        client.commands.set(hidden.data.name, hidden);
+        const run = async () => {
+            const interaction = {
+                ...memberInteraction('user1', [], permission => permission !== PermissionFlagsBits.Administrator),
+                commandName: hub,
+                options: { getSubcommandGroup: () => group, getSubcommand: () => subcommand },
+                deferReply: jest.fn(),
+                reply: jest.fn()
+            };
+            await require(`../src/commands/${{ mod: 'moderation', server: 'administration', me: 'utility' }[hub]}/${hub}`).execute(interaction, client);
+            return interaction.reply.mock.calls[0]?.[0].embeds[0].data.title;
+        };
+
+        await server.execute(adminInteraction('disable', { command: path }), client);
+        expect(await run()).toContain('Access Denied');
+        expect(execute).not.toHaveBeenCalled();
+
+        await server.execute(adminInteraction('enable', { command: path }), client);
+        expect(await run()).toBeUndefined();
+        expect(execute).toHaveBeenCalledTimes(1);
+    });
+
+    test('command autocomplete offers only registered commands', async () => {
+        const interaction = { options: { getFocused: () => '' }, respond: jest.fn() };
+        await client.commands.get('perm').autocomplete(interaction, client);
+
+        const names = interaction.respond.mock.calls[0][0].map(choice => choice.name);
+        expect(names).toContain('fun uwuify');
+        expect(names).not.toContain('perm');
+    });
+
     test('allow rules form an allowlist and a matching deny wins', async () => {
         await server.execute(adminInteraction('allow', {
             command: 'fun uwuify',

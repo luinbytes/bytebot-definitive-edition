@@ -19,7 +19,7 @@ All management actions require a real Discord Administrator permission and reply
 | `/server permissions denyperm` | Block, unblock, list, or clear permissions that ByteBot-assigned roles may carry. |
 | `/server permissions protect` | Add, remove, or list members and roles protected from moderation. |
 
-`command` autocompletes complete public paths such as `fun uwuify` and `mod user ban`. With no channel, role, or member option, a scoped rule applies to the whole server. Supplying more than one scope is rejected. Root rules apply to the root and its descendants; exact-path rules apply only to that path. A matching allow rule acts as a whitelist exception to a disabled scope; a matching deny still wins. Running `enable` without a scope removes every disabled rule for that path.
+`command` autocompletes complete public paths such as `fun uwuify` and `mod user ban`. The older names behind the hubs, such as `clear` for `/mod channel clear`, are still accepted: their rules apply on top of the hub path's rules. With no channel, role, or member option, a scoped rule applies to the whole server. Supplying more than one scope is rejected. Root rules apply to the root and its descendants; exact-path rules apply only to that path. A matching allow rule acts as a whitelist exception to a disabled scope; a matching deny still wins. Running `enable` without a scope removes every disabled rule for that path.
 
 ## Authorization boundaries
 
