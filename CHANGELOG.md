@@ -5,6 +5,8 @@ What's new. The first part of each section is for everyone; "Technical notes" is
 ## Unreleased
 
 - Perfect Day and Command Explorer can now be earned. Perfect Day needs a message in every hour of one UTC day. Command Explorer needs 50 different commands, and each subcommand counts, so `/fun dice` and `/fun quote` are two.
+- The 35 special and seasonal achievements that nobody could earn now work, from Night Owl and Voice Marathon to Halloween and New Year. Times are UTC. Night and midnight messages, morning voice hours, long voice stays and used streak freezes are counted from this update on. Voice Marathon starts over if ByteBot restarts. Completionist now needs 80 achievements, because a few can only be earned once per server or on one date.
+- Voice channel joins count in servers without a BytePod hub, and the last day of a season counts.
 - Slash commands register again. Discord was rejecting the whole command list because a few options were out of order and two commands were too big.
 - AntiNuke, AntiRaid, and AutoMod moved from `/server` to the new `/security` command: `/security antinuke`, `/security antiraid`, `/security automod`. AntiNuke subcommands lost their `antinuke-` prefix, so `/server security antinuke-toggle` is now `/security antinuke toggle`.
 - Welcome, goodbye, boost, and system messages moved from `/server` to the new `/greet` command.
@@ -26,7 +28,8 @@ What's new. The first part of each section is for everyone; "Technical notes" is
 - A `$` in a message template's `{if}` block is plain text. One combination used to freeze the bot.
 
 ### Technical notes
-- Removed about 11,000 lines of unused code, repeated logic, stale docs and duplicated tests. No database changes.
+- Migration `0005_achievement_stats` adds counters to `activity_logs` and `activity_streaks`, and `joined_at` to `level_voice_sessions`.
+- Removed about 11,000 lines of unused code, repeated logic, stale docs and duplicated tests, with no database changes.
 - `npm run dev:alt` only reads `.env.dev`; it no longer falls back to `.env`.
 - Commands with `register: false` declare names and descriptions only. Their options live on the hub command.
 - Migration 0004 moves saved `/autorespond` command rules to the matching `/autoresponder` paths. Backups are now schema version 4; older ones are converted on restore.

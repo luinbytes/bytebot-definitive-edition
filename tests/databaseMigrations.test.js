@@ -87,7 +87,7 @@ describe('database migrations', () => {
             await database.runMigrations();
             if (mode === 'legacy') {
                 expect(database.sqlite.prepare("SELECT * FROM activity_streaks WHERE user_id = 'legacy-user'").get())
-                    .toEqual({ ...previousRow, streak_covered_through: null });
+                    .toEqual({ ...previousRow, streak_covered_through: null, freezes_used: 0 });
                 expect(database.sqlite.prepare("PRAGMA table_info('activity_streaks')").all())
                     .toEqual(expect.arrayContaining([
                         expect.objectContaining({ name: 'created_at', dflt_value: '123' }),

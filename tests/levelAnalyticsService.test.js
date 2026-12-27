@@ -307,6 +307,30 @@ describe('LevelAnalyticsService', () => {
         expect(observed()).toEqual({ a: now, b: before.b, c: before.c });
     });
 
+    test('the longest stay counts one channel at a time, through mutes, but not in the AFK channel', () => {
+        const member = { id: 'user1', user: { id: 'user1', bot: false }, roles: { cache: new Map() } };
+        const cache = new Map();
+        const guild = { id: 'guild1', afkChannelId: 'afk', voiceStates: { cache } };
+        let current = { guild, member, channelId: null };
+        const change = (seconds, next) => {
+            now += seconds * 1000;
+            const state = { guild, member, mute: false, deaf: false, ...next };
+            if (state.channelId) cache.set(member.id, state); else cache.delete(member.id);
+            service.reconcileVoiceState(current, state);
+            current = state;
+        };
+        const longest = () => database.sqlite.prepare('SELECT MAX(longest_voice_seconds) FROM activity_logs').pluck().get();
+
+        change(0, { channelId: 'voice1' });
+        change(100, { channelId: 'voice1', mute: true });
+        change(100, { channelId: 'voice2' });
+        expect(longest()).toBe(200);
+        change(150, { channelId: 'afk' });
+        change(5000, { channelId: 'voice1' });
+        change(201, { channelId: null });
+        expect(longest()).toBe(201);
+    });
+
     test('voice transitions settle eligible peer time exactly once', () => {
         const first = { id: 'user1', user: { id: 'user1', bot: false }, roles: { cache: new Map() } };
         const second = { id: 'user2', user: { id: 'user2', bot: false }, roles: { cache: new Map() } };
@@ -939,8 +963,11 @@ describe('LevelAnalyticsService', () => {
     test('voice accounting splits real seconds at UTC midnight', () => {
         const { levelForXp, utcSegments } = require('../src/services/levelAnalyticsService');
         expect(utcSegments(Date.UTC(2026, 7, 24, 23, 59, 30), 61)).toEqual([
-            { day: '2026-08-24', seconds: 30 },
-            { day: '2026-08-25', seconds: 31 }
+            { day: '2026-08-24', seconds: 30, morningSeconds: 0 },
+            { day: '2026-08-25', seconds: 31, morningSeconds: 0 }
+        ]);
+        expect(utcSegments(Date.UTC(2026, 7, 24, 5, 30), 5 * 3600)).toEqual([
+            { day: '2026-08-24', seconds: 5 * 3600, morningSeconds: 4 * 3600 }
         ]);
         expect([0, 99, 100, 399, 100_000, Number.MAX_SAFE_INTEGER].map(levelForXp))
             .toEqual([0, 0, 1, 1, 31, 999]);

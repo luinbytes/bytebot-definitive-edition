@@ -62,6 +62,22 @@ test('switching channels with achievements on records the join and still cleans 
     expect(count('bytepods')).toBe(0);
 });
 
+test('channel joins count without a BytePod hub, but not for the hub itself or a mute', async () => {
+    const recordChannelJoin = jest.fn();
+    client.activityStreakService = { recordChannelJoin };
+    const lounge = { channelId: 'lounge', channel: { id: 'lounge', members: new Map() } };
+    const move = (from, to) => voiceStateUpdate.execute(from, { member: { ...human('a'), guild }, guild, client, ...to });
+    database.sqlite.exec("UPDATE guilds SET voice_hub_channel_id = NULL");
+    await move({ channelId: null }, lounge);
+    expect(recordChannelJoin).toHaveBeenCalledTimes(1);
+    await move(lounge, lounge);
+    await move(lounge, { channelId: null, channel: null });
+    expect(recordChannelJoin).toHaveBeenCalledTimes(1);
+    database.sqlite.exec("UPDATE guilds SET voice_hub_channel_id = 'lounge'");
+    await move({ channelId: null }, lounge).catch(() => {});
+    expect(recordChannelJoin).toHaveBeenCalledTimes(1);
+});
+
 test('two last leavers delete the pod once and archive one summary', async () => {
     await Promise.all([leave(human('a')), leave(human('b'))]);
 

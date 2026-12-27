@@ -17,23 +17,21 @@ const logger = require('../utils/logger');
 const embeds = require('../utils/embeds');
 const { dbLog } = require('../utils/dbLogger');
 const { fetchMember, RoleManager } = require('../utils/discordApiUtil');
+const { AchievementStats, seasonStats, seasonWindow } = require('./achievementStats');
 const { ACHIEVEMENT_CHAINS, ALL_ACHIEVEMENTS, CORE_ACHIEVEMENTS } = require('../data/achievementDefinitions');
 
 const NO_STREAK_COVERAGE = '';
 
-// Only these catalog rules participate in routine activity checks. Special and seasonal awards have separate triggers.
-const AUTOMATIC_CHECK_TYPES = {
-    streak: 'exact', total: 'threshold', message: 'threshold', voice: 'threshold',
-    command: 'threshold', social: 'threshold', combo: 'combo', meta: 'meta'
-};
 const activityRules = [];
 const metaRules = [];
-for (const { id, category, checkType, criteria } of CORE_ACHIEVEMENTS) {
-    if (AUTOMATIC_CHECK_TYPES[category] !== checkType) continue;
-    const thresholds = JSON.parse(criteria);
-    if (category === 'meta') metaRules.push({ id, threshold: thresholds.achievementCount });
-    else activityRules.push({ id, thresholds: Object.entries(thresholds) });
+const seasonalRules = [];
+for (const { id, category, criteria, seasonal, startDate, endDate } of ALL_ACHIEVEMENTS) {
+    const rule = { id, thresholds: Object.entries(JSON.parse(criteria)) };
+    if (seasonal) seasonalRules.push({ ...rule, startDate, endDate });
+    else if (category === 'meta') metaRules.push(rule);
+    else activityRules.push(rule);
 }
+const coreIds = new Set(CORE_ACHIEVEMENTS.map(achievement => achievement.id));
 
 const MISSED_ACHIEVEMENT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -190,42 +188,7 @@ class AchievementManager {
             return false;
         }
 
-        const now = new Date(checkDate);
-        const start = new Date(achievement.startDate);
-        const end = new Date(achievement.endDate);
-
-        // Handle year-agnostic seasonal events (e.g., Halloween every year)
-        // If endDate < startDate, it means the event spans year boundary (Dec-Jan)
-        if (end < start) {
-            // Year-spanning event (e.g., Dec 20 - Jan 5)
-            const currentYear = now.getFullYear();
-
-            // Create two possible ranges:
-            // 1. Event started last year, ends this year
-            const range1Start = new Date(start);
-            range1Start.setFullYear(currentYear - 1);
-            const range1End = new Date(end);
-            range1End.setFullYear(currentYear);
-
-            // 2. Event starts this year, ends next year
-            const range2Start = new Date(start);
-            range2Start.setFullYear(currentYear);
-            const range2End = new Date(end);
-            range2End.setFullYear(currentYear + 1);
-
-            return (now >= range1Start && now <= range1End) ||
-                (now >= range2Start && now <= range2End);
-        }
-
-        // Normal date range within same year (year-agnostic)
-        // Match by month/day only, ignoring year
-        const currentYear = now.getFullYear();
-        const eventStart = new Date(start);
-        eventStart.setFullYear(currentYear);
-        const eventEnd = new Date(end);
-        eventEnd.setFullYear(currentYear);
-
-        return now >= eventStart && now <= eventEnd;
+        return seasonWindow(achievement, new Date(checkDate).toISOString().slice(0, 10)) !== null;
     }
 }
 
@@ -245,6 +208,7 @@ class ActivityStreakService {
         this.client = client;
         this.dailyCheck = null;
         this.achievementManager = achievementManager; // Expose achievement manager
+        this.stats = new AchievementStats(client);
     }
 
     async isAchievementsEnabled(guildId) {
@@ -421,6 +385,8 @@ class ActivityStreakService {
                     freezesAvailable: missedDays <= streak.freezesAvailable
                         ? streak.freezesAvailable - missedDays
                         : streak.freezesAvailable,
+                    ...(missedDays <= streak.freezesAvailable
+                        ? { freezesUsed: sql`${activityStreaks.freezesUsed} + ${missedDays}` } : {}),
                     streakCoveredThrough: yesterday.toISOString().slice(0, 10),
                     updatedAt: new Date()
                 })
@@ -533,12 +499,16 @@ class ActivityStreakService {
      * Record active hour (for time-based achievements)
      * @param {string} userId - User ID
      * @param {string} guildId - Guild ID
-     * @param {number} hour - Hour (0-23)
+     * @param {Date} at - When the message was sent
      */
-    async recordActiveHour(userId, guildId, hour) {
+    async recordMessageTime(userId, guildId, at = new Date()) {
+        const hour = at.getUTCHours();
+        const minuteOfDay = hour * 60 + at.getUTCMinutes();
+        const night = Number(hour < 6);
+        const midnight = Number(minuteOfDay === 1439 || minuteOfDay === 0);
         try {
-            const today = this.getTodayDateString();
-            const now = Date.now();
+            const today = at.toISOString().slice(0, 10);
+            const now = at.getTime();
             await dbLog.insert('activityLogs',
                 () => db.insert(activityLogs)
                     .values({
@@ -546,6 +516,8 @@ class ActivityStreakService {
                         guildId,
                         activityDate: today,
                         activeHours: JSON.stringify([hour]),
+                        nightMessages: night,
+                        midnightMessages: midnight,
                         firstActivityTime: now,
                         lastActivityTime: now,
                         updatedAt: new Date()
@@ -563,6 +535,8 @@ class ActivityStreakService {
                                     ELSE json_insert(COALESCE(${activityLogs.activeHours}, '[]'), '$[#]', ${hour})
                                 END
                             `,
+                            nightMessages: sql`${activityLogs.nightMessages} + ${night}`,
+                            midnightMessages: sql`${activityLogs.midnightMessages} + ${midnight}`,
                             firstActivityTime: sql`COALESCE(${activityLogs.firstActivityTime}, ${now})`,
                             lastActivityTime: now,
                             updatedAt: new Date()
@@ -572,7 +546,7 @@ class ActivityStreakService {
             );
 
         } catch (error) {
-            logger.error(`Error recording active hour for user ${userId}:`, error);
+            logger.error(`Error recording message time for user ${userId}:`, error);
         }
     }
 
@@ -704,7 +678,16 @@ class ActivityStreakService {
 
     async awardEligibleAchievements(userId, guildId, streak, totalDays) {
         const totals = await this.getUserTotals(userId, guildId, false);
+        const today = this.getTodayDateString();
+        const seasons = seasonalRules.map(rule => ({ ...rule, window: seasonWindow(rule, today) })).filter(rule => rule.window);
+        // Without these numbers the rules that need them don't match, and the rest still do.
+        const stats = await this.stats.load(userId, guildId, today, totals, totalDays, seasons.map(rule => rule.window))
+            .catch(error => {
+                logger.error(`Error loading achievement stats for user ${userId}:`, error);
+                return { days: [] };
+            });
         const activity = {
+            ...stats,
             streak,
             totalDays,
             messageCount: totals.totalMessages,
@@ -726,13 +709,17 @@ class ActivityStreakService {
         const earnedIds = new Set(earned.map(row => row.id));
 
         const toAward = [];
-        for (const { id, thresholds } of activityRules) {
-            if (!earnedIds.has(id) && thresholds.every(([stat, threshold]) => activity[stat] >= threshold)) toAward.push(id);
-        }
-        const count = earned.length + toAward.length;
-        for (const { id, threshold } of metaRules) {
-            if (count >= threshold && !earnedIds.has(id)) toAward.push(id);
-        }
+        const check = ({ id, thresholds }, values) => {
+            if (!earnedIds.has(id) && thresholds.every(([stat, threshold]) => values[stat] >= threshold)) toAward.push(id);
+        };
+        for (const rule of activityRules) check(rule, activity);
+        for (const rule of seasons) check(rule, seasonStats(stats.days, rule.window));
+        const counted = [...earnedIds, ...toAward];
+        const counts = {
+            achievementCount: counted.length,
+            coreAchievementCount: counted.filter(id => coreIds.has(id)).length
+        };
+        for (const rule of metaRules) check(rule, counts);
 
         const awarded = [];
         for (const id of toAward) {
@@ -762,6 +749,10 @@ class ActivityStreakService {
                         totalChannelsJoined: sql`coalesce(sum(${activityLogs.channelsJoined}), 0)`
                     } : {}),
                     totalBytepods: sql`coalesce(sum(${activityLogs.bytepodsCreated}), 0)`,
+                    nightMessages: sql`coalesce(sum(${activityLogs.nightMessages}), 0)`,
+                    midnightMessages: sql`coalesce(sum(${activityLogs.midnightMessages}), 0)`,
+                    morningVoiceSeconds: sql`coalesce(sum(${activityLogs.morningVoiceSeconds}), 0)`,
+                    longestVoiceSeconds: sql`coalesce(max(${activityLogs.longestVoiceSeconds}), 0)`,
                     mostActiveHoursInDay: sql`coalesce(max(CASE WHEN json_valid(${activityLogs.activeHours})
                         THEN json_array_length(${activityLogs.activeHours}) END), 0)`,
                     uniqueCommands: sql`(
@@ -794,6 +785,10 @@ class ActivityStreakService {
                 totalReactions: 0,
                 totalChannelsJoined: 0,
                 totalBytepods: 0,
+                nightMessages: 0,
+                midnightMessages: 0,
+                morningVoiceSeconds: 0,
+                longestVoiceSeconds: 0,
                 mostActiveHoursInDay: 0,
                 uniqueCommandCount: 0
             };

@@ -28,7 +28,7 @@ describe('level analytics event adapters', () => {
         const announceLevel = jest.fn().mockResolvedValue(undefined);
         const recordCommittedActivity = jest.fn().mockResolvedValue(undefined);
         const recordActivity = jest.fn();
-        const recordActiveHour = jest.fn().mockResolvedValue(undefined);
+        const recordMessageTime = jest.fn().mockResolvedValue(undefined);
         const message = {
             id: 'message1',
             content: 'hello',
@@ -38,14 +38,14 @@ describe('level analytics event adapters', () => {
 
         await messageCreate.execute(message, {
             levelAnalyticsService: { recordMessage, announceLevel },
-            activityStreakService: { recordCommittedActivity, recordActivity, recordActiveHour }
+            activityStreakService: { recordCommittedActivity, recordActivity, recordMessageTime }
         });
 
         expect(recordMessage).toHaveBeenCalledWith(message);
         expect(announceLevel).toHaveBeenCalledWith(message, expect.objectContaining({ accepted: true }));
         expect(recordCommittedActivity).toHaveBeenCalledWith('user1', 'guild1');
         expect(recordActivity).not.toHaveBeenCalled();
-        expect(recordActiveHour).toHaveBeenCalledWith('user1', 'guild1', expect.any(Number));
+        expect(recordMessageTime).toHaveBeenCalledWith('user1', 'guild1');
     });
 
     test.each([

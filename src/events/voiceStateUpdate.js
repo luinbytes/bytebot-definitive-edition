@@ -476,6 +476,10 @@ module.exports = {
             () => db.select().from(guilds).where(eq(guilds.id, guild.id)).get(),
             { guildId: guild.id }
         );
+        // Joining the hub doesn't count: it moves the member straight into their own pod, which does.
+        if (newState.channelId && newState.channelId !== oldState.channelId && newState.channelId !== guildData?.voiceHubChannelId) {
+            await newState.client.activityStreakService?.recordChannelJoin(member.id, guild.id);
+        }
         if (!guildData || !guildData.voiceHubChannelId) {
             return;
         }
@@ -704,9 +708,6 @@ module.exports = {
         // --- JOIN POD TRIGGER (Existing BytePod) ---
         // IMPORTANT: Only trigger if user actually moved channels (not just voice state change like mute/screenshare)
         if (joinedChannelId && joinedChannelId !== hubId && oldState.channelId !== newState.channelId) {
-            // Track channel join for achievements
-            await newState.client.activityStreakService?.recordChannelJoin(member.id, member.guild.id);
-
             const podData = await dbLog.select('bytepods',
                 () => findHubPod(joinedChannelId),
                 { podId: joinedChannelId, guildId: guild.id }

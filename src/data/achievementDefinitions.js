@@ -72,10 +72,10 @@ const CORE_ACHIEVEMENTS = [
             'Send messages in all 24 hours of a single day', '🕐', 'rare', 200, { activeHoursInDay: 24 }
         ],
     ]),
-    ...named('message', 'special', [
+    ...named('message', 'threshold', [
         [
             'night_owl', 'Night Owl',
-            'Send 1,000 messages between midnight and 6 AM', '🦉', 'epic', 250, { type: 'night_messages', count: 1000, hours: [0, 1, 2, 3, 4, 5] }, true
+            'Send 1,000 messages between midnight and 6 AM UTC', '🦉', 'epic', 250, { nightMessages: 1000 }, true
         ],
     ]),
 
@@ -89,14 +89,14 @@ const CORE_ACHIEVEMENTS = [
         [2500, 'Voice Deity', '🎙️', 'legendary', 1000, true],
         [5000, 'Voice Immortal', '👑', 'mythic', 1500, true],
     ], { suffix: 'hrs' }),
-    ...named('voice', 'special', [
+    ...named('voice', 'threshold', [
         [
             'marathon', 'Voice Marathon',
-            'Spend 12 continuous hours in a voice channel', '🏃', 'rare', 200, { type: 'continuous_session', hours: 12 }
+            'Spend 12 continuous hours in a voice channel', '🏃', 'rare', 200, { longestVoiceHours: 12 }
         ],
         [
             'early_bird', 'Early Bird',
-            'Spend 500 hours in voice between 6 AM and 10 AM', '🐦', 'epic', 300, { type: 'morning_voice', hours: 500, timeRange: [6, 7, 8, 9] }, true
+            'Spend 500 hours in voice between 6 AM and 10 AM UTC', '🐦', 'epic', 300, { morningVoiceHours: 500 }, true
         ],
     ]),
 
@@ -116,51 +116,51 @@ const CORE_ACHIEVEMENTS = [
         ],
     ]),
 
-    ...named('special', 'special', [
+    ...named('special', 'threshold', [
         [
             'first_message', 'Pioneer',
-            'Send the first message in the server', '🏁', 'legendary', 500, { type: 'first_message' }, true
+            'Send the first message ByteBot sees in the server', '🏁', 'legendary', 500, { firstMessage: 1 }, true
         ],
         [
             'first_voice', 'Voice Pioneer',
-            'Be the first to join voice in the server', '🎤', 'legendary', 500, { type: 'first_voice' }, true
+            'Be the first member ByteBot sees in voice', '🎤', 'legendary', 500, { firstVoice: 1 }, true
         ],
         [
             'perfect_week', 'Perfect Week',
-            'Be active in all 168 hours of a week', '📆', 'epic', 400, { type: 'perfect_week', hours: 168 }
+            'Send messages in all 168 hours of 7 days in a row (UTC)', '📆', 'epic', 400, { perfectDaysLast7: 7 }
         ],
         [
             'perfect_month', 'Perfect Month',
-            'Be active every single day for an entire month (30 days)', '📅', 'legendary', 600, { type: 'perfect_month', days: 30 }, true
+            'Be active every single day for an entire month (30 days)', '📅', 'legendary', 600, { activeDaysLast30: 30 }, true
         ],
         [
             'comeback_kid', 'Comeback Kid',
-            'Return after 30+ days of inactivity and rebuild a 7-day streak', '🔄', 'rare', 150, { type: 'comeback', inactiveDays: 30, newStreak: 7 }
+            'Return after 30+ days of inactivity and rebuild a 7-day streak', '🔄', 'rare', 150, { comebackDays: 7 }
         ],
-        ['freeze_master', 'Freeze Master', 'Use 12 streak freezes', '❄️', 'rare', 100, { type: 'freeze_count', count: 12 }],
+        ['freeze_master', 'Freeze Master', 'Use 12 streak freezes', '❄️', 'rare', 100, { freezesUsed: 12 }],
         [
             'early_adopter', 'Early Adopter',
-            'Join the server within its first week', '🌟', 'epic', 250, { type: 'early_adopter', days: 7 }, true
+            'Join the server within its first week', '🌟', 'epic', 250, { joinedFirstWeek: 1 }, true
         ],
         [
             'anniversary_1y', 'First Anniversary',
-            'Be active on the server\'s 1-year anniversary', '🎂', 'epic', 300, { type: 'server_anniversary', years: 1 }, true
+            'Be active on the server\'s 1-year anniversary', '🎂', 'epic', 300, { activeOnAnniversary1: 1 }, true
         ],
         [
             'anniversary_2y', 'Second Anniversary',
-            'Be active on the server\'s 2-year anniversary', '🎉', 'legendary', 500, { type: 'server_anniversary', years: 2 }, true
+            'Be active on the server\'s 2-year anniversary', '🎉', 'legendary', 500, { activeOnAnniversary2: 1 }, true
         ],
         [
             'weekend_warrior', 'Weekend Warrior',
-            'Be more active on weekends than weekdays for 4 weeks', '🎮', 'uncommon', 75, { type: 'weekend_warrior', weeks: 4 }
+            'Be more active on an average weekend day than on an average weekday for 4 weeks in a row', '🎮', 'uncommon', 75, { weekendWeeks: 4 }
         ],
         [
             'midnight_caller', 'Midnight Caller',
-            'Send 100 messages within 1 minute of midnight (23:59-00:01)', '🕛', 'rare', 125, { type: 'midnight_messages', count: 100 }
+            'Send 100 messages within 1 minute of midnight (23:59-00:01 UTC)', '🕛', 'rare', 125, { midnightMessages: 100 }
         ],
         [
             'jack_of_all_trades', 'Jack of All Trades',
-            'Reach milestones in all activity types (message, voice, commands)', '🎯', 'epic', 500, { type: 'all_milestones', messages: 5000, voice: 100, commands: 500 }, true
+            'Reach 5,000 messages, 100 hours voice, and 500 commands', '🎯', 'epic', 500, { messages: 5000, voiceHours: 100, commands: 500 }, true
         ],
     ]),
 
@@ -169,22 +169,22 @@ const CORE_ACHIEVEMENTS = [
         ['bytepod_host', 'BytePod Host', 'Create 50 BytePods', '🎙️', 'uncommon', 100, { bytepodsCreated: 50 }],
         ['bytepod_master', 'BytePod Master', 'Create 200 BytePods', '🎙️', 'rare', 300, { bytepodsCreated: 200 }, true],
     ]),
-    ...named('social', 'special', [
+    ...named('social', 'threshold', [
         [
             'bookmark_collector', 'Bookmark Collector',
-            'Save 100 bookmarks', '🔖', 'uncommon', 75, { type: 'bookmarks_saved', count: 100 }
+            'Save 100 bookmarks', '🔖', 'uncommon', 75, { bookmarks: 100 }
         ],
         [
             'suggestion_maker', 'Suggestion Maker',
-            'Submit 10 suggestions', '💡', 'common', 50, { type: 'suggestions_made', count: 10 }
+            'Submit 10 suggestions', '💡', 'common', 50, { suggestions: 10 }
         ],
         [
             'birthday_sharer', 'Birthday Sharer',
-            'Add your birthday to the server', '🎂', 'common', 25, { type: 'birthday_set' }
+            'Add your birthday to the server', '🎂', 'common', 25, { birthdaySet: 1 }
         ],
         [
             'template_designer', 'Template Designer',
-            'Create 5 BytePod templates', '📐', 'uncommon', 100, { type: 'templates_created', count: 5 }
+            'Create 5 BytePod templates', '📐', 'uncommon', 100, { bytepodTemplates: 5 }
         ],
     ]),
 
@@ -234,7 +234,7 @@ const CORE_ACHIEVEMENTS = [
         ],
         [
             'completionist', 'Completionist',
-            'Unlock ALL achievements (excl. custom and seasonal)', '💎', 'mythic', 5000, { achievementCount: 82 }, true
+            'Unlock 80 achievements (excl. custom and seasonal)', '💎', 'mythic', 5000, { coreAchievementCount: 80 }, true
         ],
     ]),
 ];
@@ -287,26 +287,26 @@ const SEASONAL_ACHIEVEMENTS = [
     ...season('Halloween', '2024-10-01', '2024-10-31', [
         [
             'halloween_2024', 'Spooky Season',
-            'Be active during Halloween month and embrace the spooky vibes!', '🎃', 'epic', 100, { type: 'seasonal', activeDays: 7 }, true
+            'Be active during Halloween month and embrace the spooky vibes!', '🎃', 'epic', 100, { activeDays: 7 }, true
         ],
         [
             'halloween_master', 'Halloween Legend',
-            'Be active every day during Halloween month. True dedication to the spooky season!', '👻', 'legendary', 250, { type: 'seasonal', activeDays: 31 }, true
+            'Be active every day during Halloween month. True dedication to the spooky season!', '👻', 'legendary', 250, { activeDays: 31 }, true
         ],
     ]),
 
     ...season('Winter Holidays', '2024-12-01', '2024-12-31', [
         [
             'winter_wonderland', 'Winter Wonderland',
-            'Spread holiday cheer by staying active throughout December!', '❄️', 'epic', 100, { type: 'seasonal', activeDays: 10 }, true
+            'Spread holiday cheer by staying active throughout December!', '❄️', 'epic', 100, { activeDays: 10 }, true
         ],
         [
             'santa_helper', 'Santa\'s Helper',
-            'Join 10 voice channels during December - spreading joy everywhere!', '🎅', 'rare', 75, { type: 'seasonal', channelJoins: 10 }, true
+            'Join 10 voice channels during December - spreading joy everywhere!', '🎅', 'rare', 75, { channelJoins: 10 }, true
         ],
         [
             'gift_giver', 'Gift Giver',
-            'Send 100 messages during the holiday season to spread cheer!', '🎁', 'uncommon', 50, { type: 'seasonal', messages: 100 }
+            'Send 100 messages during the holiday season to spread cheer!', '🎁', 'uncommon', 50, { messages: 100 }
         ],
     ]),
 
@@ -314,59 +314,59 @@ const SEASONAL_ACHIEVEMENTS = [
     ...season('New Year', '2024-12-26', '2025-01-05', [
         [
             'new_year', 'New Year, New Me',
-            'Ring in the new year by being active during the new year celebration!', '🎊', 'epic', 100, { type: 'seasonal', activeDays: 5 }, true
+            'Ring in the new year by being active during the new year celebration!', '🎊', 'epic', 100, { activeDays: 5 }, true
         ],
         [
             'countdown_champion', 'Countdown Champion',
-            'Be active every single day of the new year celebration period!', '🎆', 'legendary', 200, { type: 'seasonal', activeDays: 11 }, true
+            'Be active every single day of the new year celebration period!', '🎆', 'legendary', 200, { activeDays: 11 }, true
         ],
     ]),
 
     ...season('Valentine\'s Day', '2024-02-01', '2024-02-14', [
         [
             'valentine', 'Spreading Love',
-            'Share the love by being active during Valentine\'s season!', '💝', 'rare', 75, { type: 'seasonal', activeDays: 7 }, true
+            'Share the love by being active during Valentine\'s season!', '💝', 'rare', 75, { activeDays: 7 }, true
         ],
         [
             'cupid', 'Cupid\'s Favorite',
-            'Use 25 reactions during Valentine\'s season to spread love!', '💘', 'uncommon', 50, { type: 'seasonal', reactions: 25 }
+            'Use 25 reactions during Valentine\'s season to spread love!', '💘', 'uncommon', 50, { reactions: 25 }
         ],
     ]),
 
     ...season('Spring', '2024-03-20', '2024-04-20', [
         [
             'spring_bloom', 'Spring Has Sprung',
-            'Welcome spring by staying active as nature awakens!', '🌸', 'rare', 75, { type: 'seasonal', activeDays: 15 }, true
+            'Welcome spring by staying active as nature awakens!', '🌸', 'rare', 75, { activeDays: 15 }, true
         ],
         [
             'april_showers', 'April Showers',
-            'Be active throughout April to bring May flowers!', '🌧️', 'uncommon', 50, { type: 'seasonal', activeDays: 10 }
+            'Be active throughout April to bring May flowers!', '🌧️', 'uncommon', 50, { activeDays: 10 }
         ],
     ]),
 
     ...season('Summer', '2024-06-01', '2024-08-31', [
         [
             'summer_vibes', 'Summer Vibes',
-            'Enjoy the summer by staying active throughout the sunny season!', '☀️', 'epic', 150, { type: 'seasonal', activeDays: 30 }, true
+            'Enjoy the summer by staying active throughout the sunny season!', '☀️', 'epic', 150, { activeDays: 30 }, true
         ],
         [
             'beach_bum', 'Beach Bum',
-            'Spend 50 hours in voice during summer - chillin\' with the crew!', '🏖️', 'rare', 100, { type: 'seasonal', voiceHours: 50 }, true
+            'Spend 50 hours in voice during summer - chillin\' with the crew!', '🏖️', 'rare', 100, { voiceHours: 50 }, true
         ],
         [
             'endless_summer', 'Endless Summer',
-            'Be active every single day of summer. Ultimate dedication!', '🌊', 'mythic', 500, { type: 'seasonal', activeDays: 92 }, true
+            'Be active every single day of summer. Ultimate dedication!', '🌊', 'mythic', 500, { activeDays: 92 }, true
         ],
     ]),
 
     ...season('Fall', '2024-09-01', '2024-11-30', [
         [
             'autumn_leaves', 'Autumn Leaves',
-            'Watch the leaves fall while staying active throughout autumn!', '🍂', 'rare', 75, { type: 'seasonal', activeDays: 20 }, true
+            'Watch the leaves fall while staying active throughout autumn!', '🍂', 'rare', 75, { activeDays: 20 }, true
         ],
         [
             'harvest_helper', 'Harvest Helper',
-            'Send 500 messages during the harvest season!', '🎃', 'uncommon', 60, { type: 'seasonal', messages: 500 }
+            'Send 500 messages during the harvest season!', '🎃', 'uncommon', 60, { messages: 500 }
         ],
     ]),
 ];

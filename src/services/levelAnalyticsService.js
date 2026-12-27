@@ -49,6 +49,7 @@ async function sharpCall(pipeline, operation, signal) {
     }
 }
 
+/** Splits a stretch of time at UTC midnights. morningSeconds is the part of each piece between 06:00 and 10:00. */
 function utcSegments(start, seconds) {
     const segments = [];
     let cursor = start;
@@ -58,7 +59,9 @@ function utcSegments(start, seconds) {
         const midnight = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + 1);
         const available = Math.max(1, Math.floor((midnight - cursor) / 1000));
         const length = Math.min(remaining, available);
-        segments.push({ day: date.toISOString().slice(0, 10), seconds: length });
+        const secondOfDay = 86400 - (midnight - cursor) / 1000;
+        const morningSeconds = Math.floor(Math.max(0, Math.min(secondOfDay + length, 10 * 3600) - Math.max(secondOfDay, 6 * 3600)));
+        segments.push({ day: date.toISOString().slice(0, 10), seconds: length, morningSeconds });
         cursor += length * 1000;
         remaining -= length;
     }
@@ -425,12 +428,24 @@ class LevelAnalyticsService {
             const eligible = voiceStates.filter(state => !config.antiafk_enabled || peers.get(state.channelId) > 1);
             const insertVoice = this.sqlite.prepare(`
                 INSERT INTO level_voice_sessions
-                    (guild_id, user_id, channel_id, eligible_since, last_observed_at)
-                VALUES (?, ?, ?, ?, ?)
+                    (guild_id, user_id, channel_id, joined_at, eligible_since, last_observed_at)
+                VALUES (?, ?, ?, ?, ?, ?)
             `);
-            for (const state of eligible) insertVoice.run(guild.id, state.member.id, state.channelId, now, now);
+            for (const state of eligible) insertVoice.run(guild.id, state.member.id, state.channelId, now, now, now);
             return { members: members.length, voiceSessions: eligible.length };
         })();
+    }
+
+    /** Keeps the member's longest unbroken stay in one voice channel. Time in the AFK channel doesn't count. */
+    recordStay(guild, session, now) {
+        const seconds = Math.floor((now - (session.joined_at ?? now)) / 1000);
+        if (seconds <= 0 || session.channel_id === guild.afkChannelId) return;
+        this.prepareActivityStatement(`
+            INSERT INTO activity_logs (user_id, guild_id, activity_date, longest_voice_seconds, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(user_id, guild_id, activity_date) DO UPDATE SET
+                longest_voice_seconds = MAX(longest_voice_seconds, excluded.longest_voice_seconds)
+        `).run(session.user_id, guild.id, new Date(now).toISOString().slice(0, 10), seconds, now);
     }
 
     reconcileVoiceState(oldState, newState) {
@@ -466,6 +481,7 @@ class LevelAnalyticsService {
                   AND (user_id = ? OR channel_id IN (SELECT value FROM json_each(?)))
             `).all(guild.id, movedUserId, JSON.stringify(channelIds));
             for (const session of sessions) {
+                this.recordStay(guild, session, now);
                 let sessionAwarded = session.awarded_xp;
                 let eligibleSeconds = session.eligible_seconds;
                 let xpSecondsConsumed = session.xp_seconds_consumed;
@@ -477,9 +493,10 @@ class LevelAnalyticsService {
                         for (const segment of utcSegments(session.last_observed_at, seconds)) {
                             this.bumpDaily(guild.id, session.user_id, segment.day, 'voice_seconds', 'voice_seconds', segment.seconds, now);
                             this.sqlite.prepare(`
-                                UPDATE activity_logs SET voice_minutes = CAST(voice_seconds / 60 AS INTEGER)
+                                UPDATE activity_logs SET voice_minutes = CAST(voice_seconds / 60 AS INTEGER),
+                                    morning_voice_seconds = morning_voice_seconds + ?
                                 WHERE user_id = ? AND guild_id = ? AND activity_date = ?
-                            `).run(session.user_id, guild.id, segment.day);
+                            `).run(segment.morningSeconds, session.user_id, guild.id, segment.day);
                         }
 
                         const active = desired.get(session.user_id)?.state;
@@ -530,22 +547,24 @@ class LevelAnalyticsService {
                     xpSecondsConsumed = 0;
                 }
                 this.sqlite.prepare(`
-                    UPDATE level_voice_sessions SET channel_id = ?, eligible_since = ?,
+                    UPDATE level_voice_sessions SET
+                        joined_at = CASE WHEN channel_id = ? THEN COALESCE(joined_at, ?) ELSE ? END,
+                        channel_id = ?, eligible_since = ?,
                         last_observed_at = ?, awarded_xp = ?,
                         eligible_seconds = ?, xp_seconds_consumed = ?
                     WHERE guild_id = ? AND user_id = ?
-                `).run(next.state.channelId, next.eligible ? now : null, now,
+                `).run(next.state.channelId, now, now, next.state.channelId, next.eligible ? now : null, now,
                     sessionAwarded, eligibleSeconds, xpSecondsConsumed, guild.id, session.user_id);
                 desired.delete(session.user_id);
             }
 
             const insert = this.sqlite.prepare(`
                 INSERT INTO level_voice_sessions
-                    (guild_id, user_id, channel_id, eligible_since, last_observed_at)
-                VALUES (?, ?, ?, ?, ?)
+                    (guild_id, user_id, channel_id, joined_at, eligible_since, last_observed_at)
+                VALUES (?, ?, ?, ?, ?, ?)
             `);
             for (const [userId, next] of desired) {
-                insert.run(guild.id, userId, next.state.channelId, next.eligible ? now : null, now);
+                insert.run(guild.id, userId, next.state.channelId, now, next.eligible ? now : null, now);
             }
             return { settledSeconds, xpAwarded, roleReconcileUserIds };
         })();

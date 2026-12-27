@@ -42,6 +42,9 @@ function createService(send) {
         }),
         isSeasonalActive: jest.fn(() => true)
     };
+    // Someone else was first in this server, so the one-time firsts stay out of these tests.
+    service.stats.firstMessage.set('guild-1', 'someone-else');
+    service.stats.firstVoice.set('guild-1', 'someone-else');
     return service;
 }
 
@@ -761,7 +764,8 @@ describe('streak and achievement behavior with SQLite', () => {
         } finally {
             dbLog.select.mockImplementation(previousSelect);
         }
-        expect(materializedRows).toBe(6);
+        // Per message: one totals row and one recent day. Plus one lookup of the server's first message.
+        expect(materializedRows).toBe(13);
         expect(send).toHaveBeenCalledTimes(1);
         expect((await service.getUserTotals('user-1', 'guild-1')).totalMessages).toBe(1001);
         expect(await mockDb.select().from(activityStreaks)).toEqual([
