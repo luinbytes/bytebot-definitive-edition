@@ -11,9 +11,6 @@ jest.mock('../src/database', () => {
         CREATE TABLE birthday_config (guild_id TEXT PRIMARY KEY, channel_id TEXT, role_id TEXT, enabled INTEGER, last_check INTEGER);`);
     return { sqlite, db: require('drizzle-orm/better-sqlite3').drizzle(sqlite, { schema }) };
 });
-jest.mock('../src/utils/dbLogger', () => ({
-    dbLog: Object.fromEntries(['select', 'update', 'delete'].map(operation => [operation, (_table, query) => query()]))
-}));
 jest.mock('../src/utils/logger', () => ({
     debug: jest.fn(), info: jest.fn(), success: jest.fn(), warn: jest.fn(), error: jest.fn()
 }));

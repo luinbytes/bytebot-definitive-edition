@@ -1,7 +1,6 @@
 const { SlashCommandBuilder } = require('discord.js');
 const { executeAliasCommand } = require('../../utils/commandAlias');
 const embeds = require('../../utils/embeds');
-const { UserFacingError } = require('../../utils/errorHandlerUtil');
 
 function robloxSubcommand(subcommand, name, description) {
     return subcommand.setName(name).setDescription(description)
@@ -16,7 +15,6 @@ function aliasFor(interaction) {
     if (group === 'f1') {
         return {
             commandName: 'f1',
-            requirePath: 'src/commands/games/f1.js',
             subcommand: subcommand === 'circuit' ? 'info' : subcommand,
             subcommandGroup: null
         };
@@ -24,7 +22,6 @@ function aliasFor(interaction) {
 
     return {
         commandName: 'warthunder',
-        requirePath: 'src/commands/games/warthunder.js',
         subcommand,
         subcommandGroup: null
     };
@@ -68,8 +65,6 @@ module.exports = {
             .addSubcommand(sub => robloxSubcommand(sub, 'groups', 'Show a Roblox user’s public groups'))
             .addSubcommand(sub => robloxSubcommand(sub, 'outfits', 'Show a Roblox user’s public outfits'))),
 
-    sourceCategories: ['Games'],
-
     async execute(interaction, client) {
         const group = interaction.options.getSubcommandGroup(false);
         if (group === 'roblox') {
@@ -77,7 +72,6 @@ module.exports = {
             const action = interaction.options.getSubcommand();
             const username = interaction.options.getString('username', true);
             const service = client.informationLookupService;
-            if (!service) throw new UserFacingError('Lookup service is temporarily unavailable.');
             if (action === 'profile') {
                 const user = await service.robloxProfile(username);
                 const embed = embeds.brand(`${user.displayName} (@${user.username})`,

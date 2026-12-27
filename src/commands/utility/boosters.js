@@ -1,5 +1,6 @@
 const { SlashCommandBuilder, MessageFlags } = require('discord.js');
-const { boundedList, configOf } = require('../../services/roleAutomationService');
+const { configOf } = require('../../services/roleAutomationService');
+const boundedList = require('../../utils/boundedList');
 
 module.exports = {
     data: new SlashCommandBuilder().setName('boosters').setDescription('View current and recently lost boosters').setDMPermission(false)

@@ -6,17 +6,13 @@ const logger = require('../utils/logger');
 const { dbLog } = require('../utils/dbLogger');
 const { runGuildLifecycle } = require('../utils/guildLifecycle');
 const { invalidateUwuSettings } = require('../utils/uwuLockUtil');
+const EventLoggingService = require('../services/eventLoggingService');
+const LevelAnalyticsService = require('../services/levelAnalyticsService');
 const lifecycle = require('../services/lifecycleMessageService');
 
-const LEVEL_TABLES = [
-    'member_levels', 'level_configs', 'level_role_rewards', 'level_ignores', 'level_boosts',
-    'level_live_boards', 'level_role_jobs', 'server_daily_metrics', 'analytics_events',
-    'reaction_placements', 'level_voice_sessions', 'member_presence', 'activity_logs'
-];
 const VOICE_MASTER_TABLES = [
     'voice_master_access', 'voice_master_join_roles', 'voice_master_creations', 'voice_master_sources', 'voice_master_configs'
 ];
-const LOG_TABLES = ['event_log_outbox', 'event_log_ignores', 'event_log_channels'];
 
 async function purgeServiceOrTables(service, guildId, tables) {
     if (service?.purgeGuild) {
@@ -46,8 +42,8 @@ async function handleGuildDelete(guild) {
         ['community utilities', () => guild.client.communityUtilityService?.purgeGuild(guild.id)],
         ['birthdays', () => purgeServiceOrTables(guild.client.birthdayService, guild.id, ['birthday_role_grants', 'birthdays', 'birthday_config'])],
         ['fun state', () => guild.client.funService?.purgeGuild(guild.id)],
-        ['levels and analytics', () => purgeServiceOrTables(guild.client.levelAnalyticsService, guild.id, LEVEL_TABLES)],
-        ['event logs', () => purgeServiceOrTables(guild.client.eventLoggingService, guild.id, LOG_TABLES)],
+        ['levels and analytics', () => purgeServiceOrTables(guild.client.levelAnalyticsService, guild.id, LevelAnalyticsService.PURGE_TABLES)],
+        ['event logs', () => purgeServiceOrTables(guild.client.eventLoggingService, guild.id, EventLoggingService.PURGE_TABLES)],
         ['lifecycle runtime', () => lifecycle.purgeLifecycleRuntime(guild.id)],
         ['lifecycle messages', () => db.delete(lifecycleMessages).where(eq(lifecycleMessages.guildId, guild.id))],
         ['lifecycle channels', () => db.delete(lifecycleMessageChannels).where(eq(lifecycleMessageChannels.guildId, guild.id))],

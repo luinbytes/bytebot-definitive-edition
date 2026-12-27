@@ -1,26 +1,22 @@
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
 const { Collection, PermissionFlagsBits, PermissionsBitField } = require('discord.js');
 
 describe('message and member automation platform', () => {
-    let tempDir;
     let database;
     let service;
+    let AutomationService;
 
     beforeEach(async () => {
         jest.resetModules();
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-automation-'));
-        process.env.DATABASE_URL = path.join(tempDir, 'sqlite.db');
+        process.env.DATABASE_URL = ':memory:';
         database = require('../src/database');
         await database.runMigrations();
+        AutomationService = require('../src/services/automationService');
     });
 
     afterEach(async () => {
         await service?.cleanup();
         database.sqlite.close();
         delete process.env.DATABASE_URL;
-        fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
     function responderFixture(mode = 'add') {
@@ -75,17 +71,6 @@ describe('message and member automation platform', () => {
         expect(list.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: 'None configured.' }));
     });
 
-    test.each(['add', 'toggle'])('responder %s configuration rejects roles at the actor hierarchy', async mode => {
-        const { actor, role, client, interaction, command } = responderFixture(mode);
-        role.position = actor.roles.highest.position;
-        const add = interaction('role-add');
-        await command.execute(add, client);
-        expect(add.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('highest role') }));
-        const list = interaction('role-list');
-        await command.execute(list, client);
-        expect(list.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: 'None configured.' }));
-    });
-
     test('an @everyone responder needs Mention Everyone from whoever creates it', async () => {
         const { guild, actor, command, client } = responderFixture();
         const add = values => ({
@@ -109,28 +94,27 @@ describe('message and member automation platform', () => {
         expect(database.sqlite.prepare("SELECT COUNT(*) count FROM auto_responses WHERE trigger = 'party'").get().count).toBe(1);
     });
 
-    test.each(['add', 'toggle'])('responder %s configuration never hands out Administrator, even without a denylist', async mode => {
-        const { role, client, interaction, command } = responderFixture(mode);
-        role.permissions.add(PermissionFlagsBits.Administrator);
-        const add = interaction('role-add');
-        await command.execute(add, client);
-        expect(add.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('cannot self assign a role with the Administrator permission') }));
-        const list = interaction('role-list');
-        await command.execute(list, client);
-        expect(list.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: 'None configured.' }));
-    });
-
-    test.each(['add', 'toggle'])('responder %s configuration respects denied permissions', async mode => {
-        const { role, client, interaction, command } = responderFixture(mode);
-        role.permissions.add(PermissionFlagsBits.ManageNicknames);
-        const { deniedRolePermissions } = require('../src/database/schema');
-        database.db.insert(deniedRolePermissions).values({ guildId: 'guild1', permission: 'ManageNicknames' }).run();
-        const add = interaction('role-add');
-        await command.execute(add, client);
-        expect(add.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('blocked permission ManageNicknames') }));
-        const list = interaction('role-list');
-        await command.execute(list, client);
-        expect(list.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: 'None configured.' }));
+    describe.each(['add', 'toggle'])('responder %s configuration', mode => {
+        test.each([
+            ['at the actor hierarchy', ({ role, actor }) => { role.position = actor.roles.highest.position; }, 'highest role'],
+            // Refused even without a denylist.
+            ['with Administrator', ({ role }) => role.permissions.add(PermissionFlagsBits.Administrator),
+                'cannot self assign a role with the Administrator permission'],
+            ['with a denied permission', ({ role }) => {
+                role.permissions.add(PermissionFlagsBits.ManageNicknames);
+                const { deniedRolePermissions } = require('../src/database/schema');
+                database.db.insert(deniedRolePermissions).values({ guildId: 'guild1', permission: 'ManageNicknames' }).run();
+            }, 'blocked permission ManageNicknames']
+        ])('refuses a role %s', async (_label, arrange, message) => {
+            const fixture = responderFixture(mode);
+            arrange(fixture);
+            const add = fixture.interaction('role-add');
+            await fixture.command.execute(add, fixture.client);
+            expect(add.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining(message) }));
+            const list = fixture.interaction('role-list');
+            await fixture.command.execute(list, fixture.client);
+            expect(list.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: 'None configured.' }));
+        });
     });
 
     test.each([
@@ -260,7 +244,6 @@ describe('message and member automation platform', () => {
 
     test('responder replies preserve deletion, channel and role scopes, and durable self destruction', async () => {
         const fixture = responderFixture();
-        const AutomationService = require('../src/services/automationService');
         fixture.client.automationService = new AutomationService({ guilds: { cache: new Map() } });
         const { autoResponses } = require('../src/database/schema');
         const { eq } = require('drizzle-orm');
@@ -309,7 +292,6 @@ describe('message and member automation platform', () => {
     });
 
     test('autorole and vanity configuration require role authority before saving or enabling grants', async () => {
-        const AutomationService = require('../src/services/automationService');
         service = new AutomationService({ guilds: { cache: new Map() } });
         const role = { id: 'reward', position: 10, editable: true, managed: false, permissions: { has: () => false } };
         const actor = { id: 'admin1', roles: { highest: { position: 10 } }, permissions: { has: () => true } };
@@ -368,7 +350,6 @@ describe('message and member automation platform', () => {
     });
 
     test.each([true, false])('vanity rewards remain removable after policy changes while enabled is %s', async enabled => {
-        const AutomationService = require('../src/services/automationService');
         service = new AutomationService({ guilds: { cache: new Map() } });
         const roles = ['one', 'two'].map(id => ({ id, editable: true, position: 1,
             permissions: new PermissionsBitField(PermissionFlagsBits.Administrator) }));
@@ -390,7 +371,6 @@ describe('message and member automation platform', () => {
     });
 
     test('configuration is guild scoped and upserts instead of duplicating', async () => {
-        const AutomationService = require('../src/services/automationService');
         service = new AutomationService({ guilds: { cache: new Map() } });
         await service.upsert({ guildId: 'guild1', kind: 'timer', key: 'channel1', config: { message: 'one' }, createdBy: 'admin1' });
         await service.upsert({ guildId: 'guild1', kind: 'timer', key: 'channel1', config: { message: 'two' }, createdBy: 'admin1' });
@@ -401,7 +381,6 @@ describe('message and member automation platform', () => {
     });
 
     test('autoroles use the highest public 50-role cap transactionally', async () => {
-        const AutomationService = require('../src/services/automationService');
         service = new AutomationService({ guilds: { cache: new Map() } });
         for (let index = 0; index < 50; index += 1) {
             await service.upsert({
@@ -421,7 +400,6 @@ describe('message and member automation platform', () => {
     });
 
     test('autoreact honors channel and role scopes and caps configured reactions', async () => {
-        const AutomationService = require('../src/services/automationService');
         service = new AutomationService({ guilds: { cache: new Map() } });
         await service.upsert({ guildId: 'guild1', kind: 'autoreact', key: 'hello', config: {
             trigger: 'hello', reactions: ['👍', '❤️'], channelIds: ['channel1'], roleIds: ['role1']
@@ -441,7 +419,6 @@ describe('message and member automation platform', () => {
         const send = jest.fn().mockResolvedValue({ id: 'message1' });
         const channel = { id: 'channel1', send };
         const guild = { id: 'guild1', name: 'Guild', channels: { cache: new Map([['channel1', channel]]) } };
-        const AutomationService = require('../src/services/automationService');
         service = new AutomationService({ guilds: { cache: new Map([['guild1', guild]]) } }, { batchSize: 1 });
         await service.upsert({ guildId: 'guild1', kind: 'timer', key: 'channel1', config: {
             channelId: 'channel1', message: 'tick', intervalMs: 6000
@@ -458,7 +435,6 @@ describe('message and member automation platform', () => {
         const remove = jest.fn().mockResolvedValue({});
         const channel = { id: 'channel1', messages: { delete: remove } };
         const guild = { id: 'guild1', channels: { cache: new Map([['channel1', channel]]) } };
-        const AutomationService = require('../src/services/automationService');
         service = new AutomationService({ guilds: { cache: new Map() } });
         await service.upsert({ guildId: 'guild1', kind: 'delete-message', key: 'message1', config: {
             channelId: 'channel1', messageId: 'message1'
@@ -474,7 +450,6 @@ describe('message and member automation platform', () => {
         const send = jest.fn().mockResolvedValue({ id: 'message1' });
         const channel = { id: 'channel1', send };
         const guild = { id: 'guild1', name: 'Guild', channels: { cache: new Map([['channel1', channel]]) } };
-        const AutomationService = require('../src/services/automationService');
         service = new AutomationService({ guilds: { cache: new Map([['guild1', guild]]) } });
         const rule = await service.upsert({ guildId: 'guild1', kind: 'timer', key: 'channel1', config: {
             channelId: 'channel1', message: 'tick', intervalMs: 6000
@@ -493,7 +468,6 @@ describe('message and member automation platform', () => {
         const guild = { id: 'guild1', channels: { cache: new Map([
             ['channel1', { id: 'channel1', send }], ['channel2', { id: 'channel2', send }]
         ]) } };
-        const AutomationService = require('../src/services/automationService');
         service = new AutomationService({ guilds: { cache: new Map([['guild1', guild]]) } }, { batchSize: 1 });
         const first = await service.upsert({ guildId: 'guild1', kind: 'timer', key: 'channel1', config: {
             channelId: 'channel1', message: 'first', intervalMs: 6000
@@ -510,7 +484,6 @@ describe('message and member automation platform', () => {
     test('a rule disabled after polling cannot be claimed from a stale due row', async () => {
         const send = jest.fn().mockResolvedValue({ id: 'message1' });
         const guild = { id: 'guild1', channels: { cache: new Map([['channel1', { id: 'channel1', send }]]) } };
-        const AutomationService = require('../src/services/automationService');
         service = new AutomationService({ guilds: { cache: new Map([['guild1', guild]]) } });
         const rule = await service.upsert({ guildId: 'guild1', kind: 'timer', key: 'channel1', config: {
             channelId: 'channel1', message: 'tick', intervalMs: 6000
@@ -523,7 +496,6 @@ describe('message and member automation platform', () => {
     test('an already deleted message completes its durable deletion', async () => {
         const remove = jest.fn().mockRejectedValue(Object.assign(new Error('Unknown Message'), { code: 10008 }));
         const guild = { id: 'guild1', channels: { cache: new Map([['channel1', { messages: { delete: remove } }]]) } };
-        const AutomationService = require('../src/services/automationService');
         service = new AutomationService({ guilds: { cache: new Map([['guild1', guild]]) } });
         await service.upsert({ guildId: 'guild1', kind: 'delete-message', key: 'message1', config: {
             channelId: 'channel1', messageId: 'message1'
@@ -535,7 +507,6 @@ describe('message and member automation platform', () => {
     test('an uncertain delivery retry keeps the original nonce', async () => {
         const send = jest.fn().mockResolvedValue({ id: 'message1' });
         const guild = { id: 'guild1', channels: { cache: new Map([['channel1', { id: 'channel1', send }]]) } };
-        const AutomationService = require('../src/services/automationService');
         service = new AutomationService({ guilds: { cache: new Map([['guild1', guild]]) } });
         const rule = await service.upsert({ guildId: 'guild1', kind: 'timer', key: 'channel1', config: {
             channelId: 'channel1', message: 'tick', intervalMs: 6000
@@ -550,7 +521,6 @@ describe('message and member automation platform', () => {
     });
 
     test('invalid counting messages cannot grow the durable deletion queue without bound', async () => {
-        const AutomationService = require('../src/services/automationService');
         const { MAX_PENDING_DELETES } = require('../src/services/automationService');
         service = new AutomationService({ guilds: { cache: new Map() } });
         await service.upsert({ guildId: 'guild1', kind: 'counter', key: 'channel1', config: {
@@ -581,7 +551,6 @@ describe('message and member automation platform', () => {
     });
 
     test('new member workflows separate bot and member roles', async () => {
-        const AutomationService = require('../src/services/automationService');
         const send = jest.fn().mockResolvedValue({});
         service = new AutomationService({ guilds: { cache: new Map() } });
         await service.upsert({ guildId: 'guild1', kind: 'autorole', key: 'member:role1', config: { roleId: 'role1' }, createdBy: 'admin1' });
@@ -599,7 +568,6 @@ describe('message and member automation platform', () => {
     });
 
     test('vanity only touches roles that need changing and announces only real new supporters', async () => {
-        const AutomationService = require('../src/services/automationService');
         service = new AutomationService({ guilds: { cache: new Map() } });
         const role = { id: 'reward', name: 'Reward', position: 1, editable: true, managed: false, permissions: new PermissionsBitField() };
         const send = jest.fn().mockResolvedValue({});
@@ -627,7 +595,6 @@ describe('message and member automation platform', () => {
     });
 
     test('autorole and vanity grants apply current denied-role policy at execution', async () => {
-        const AutomationService = require('../src/services/automationService');
         service = new AutomationService({ guilds: { cache: new Map() } });
         const role = { id: 'reward', name: 'Reward', position: 1, editable: true, managed: false,
             permissions: { has: permission => permission === PermissionFlagsBits.Administrator } };
@@ -657,7 +624,6 @@ describe('message and member automation platform', () => {
     });
 
     test('counting channels atomically accept the next number and queue invalid-message cleanup', async () => {
-        const AutomationService = require('../src/services/automationService');
         service = new AutomationService({ guilds: { cache: new Map() } });
         await service.upsert({ guildId: 'guild1', kind: 'counter', key: 'channel1', config: {
             mode: 'counting', channelId: 'channel1', current: 0, lastUserId: null
@@ -690,7 +656,6 @@ describe('message and member automation platform', () => {
                 ['bot1', { user: { bot: true }, presence: { status: 'idle' } }]
             ]) }
         };
-        const AutomationService = require('../src/services/automationService');
         service = new AutomationService({ guilds: { cache: new Map([['guild1', guild]]) } });
         await service.upsert({ guildId: 'guild1', kind: 'counter', key: 'channel1', config: {
             mode: 'metric', channelId: 'channel1', metric: 'bots', intervalMs: 300000
@@ -706,7 +671,6 @@ describe('message and member automation platform', () => {
 
     test('tracking uses configured availability windows and arms matching personal notifications', async () => {
         const guild = { id: 'guild1', channels: { cache: new Map([['channel1', { send: jest.fn().mockResolvedValue({}) }]]) } };
-        const AutomationService = require('../src/services/automationService');
         service = new AutomationService({ guilds: { cache: new Map([['guild1', guild]]) } });
         await service.upsert({ guildId: 'guild1', kind: 'tracking', key: 'channel1', config: {
             mode: 'channel', channelId: 'channel1', types: ['username'], usernameDays: 2
@@ -719,5 +683,24 @@ describe('message and member automation platform', () => {
         const dropped = JSON.parse((await service.get('guild1', 'tracking', 'channel1')).config).dropped[0];
         expect(dropped.availableAt).toBeGreaterThanOrEqual(before + 2 * 86400000);
         expect((await service.get('guild1', 'tracking', 'notify:user1:username:oldname')).nextRunAt).toBe(dropped.availableAt);
+    });
+
+    test('a changed vanity is recorded, announced with the custom message and arms its notification', async () => {
+        const channel = { id: 'channel1', send: jest.fn().mockResolvedValue({}) };
+        const guild = { id: 'guild1', vanityURLCode: 'new', channels: { cache: new Map([['channel1', channel]]) } };
+        service = new AutomationService({ guilds: { cache: new Map([['guild1', guild]]) } });
+        await service.upsert({ guildId: 'guild1', kind: 'tracking', key: 'channel1', config: {
+            mode: 'channel', channelId: 'channel1', types: ['vanity'], message: '{vanity} is free'
+        }, createdBy: 'admin1' });
+        await service.upsert({ guildId: 'guild1', kind: 'tracking', key: 'notify:user1:vanity:old', config: {
+            mode: 'notify', type: 'vanity', desired: 'OLD', userId: 'user1'
+        }, createdBy: 'user1' });
+        const before = Date.now();
+        await service.handleGuildUpdate({ vanityURLCode: 'old' }, guild);
+        const [dropped] = JSON.parse((await service.get('guild1', 'tracking', 'channel1')).config).dropped;
+        expect(dropped).toMatchObject({ type: 'vanity', value: 'old' });
+        expect(dropped.availableAt).toBeGreaterThanOrEqual(before + 16 * 86400000);
+        expect(channel.send).toHaveBeenCalledWith(expect.objectContaining({ content: 'old is free' }));
+        expect((await service.get('guild1', 'tracking', 'notify:user1:vanity:old')).nextRunAt).toBe(dropped.availableAt);
     });
 });

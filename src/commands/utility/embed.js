@@ -1,5 +1,6 @@
 const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
-const { boundedList, configOf } = require('../../services/roleAutomationService');
+const { configOf } = require('../../services/roleAutomationService');
+const boundedList = require('../../utils/boundedList');
 const { messageToScript, sourceReply } = require('../../services/richContentService');
 const { fetchReadableMessage } = require('../../utils/messageAccess');
 const { sendRichMessage } = require('../../utils/richMessageSend');

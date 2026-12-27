@@ -9,7 +9,6 @@ function aliasFor(interaction) {
     if (group === 'guild') {
         return {
             commandName: 'guild',
-            requirePath: 'src/commands/developer/guild.js',
             subcommand,
             subcommandGroup: null
         };
@@ -18,7 +17,6 @@ function aliasFor(interaction) {
     if (group === 'achievement') {
         return {
             commandName: 'check-achievements',
-            requirePath: 'src/commands/developer/check-achievements.js',
             subcommand: null,
             subcommandGroup: null
         };
@@ -26,7 +24,6 @@ function aliasFor(interaction) {
 
     return {
         commandName: subcommand,
-        requirePath: `src/commands/${subcommand === 'help' || subcommand === 'ping' ? 'utility' : 'developer'}/${subcommand}.js`,
         subcommand: null,
         subcommandGroup: null
     };

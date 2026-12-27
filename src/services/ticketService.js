@@ -4,7 +4,8 @@ const {
     ModalBuilder, TextInputBuilder, TextInputStyle
 } = require('discord.js');
 const logger = require('../utils/logger');
-const { renderScript } = require('./richContentService');
+const { renderScript, SAFE_MENTIONS } = require('./richContentService');
+const boundedList = require('../utils/boundedList');
 
 const ACTIVE_STATES = ['pending', 'open', 'claimed', 'closed', 'deleting'];
 const CONFIG_COLUMNS = {
@@ -20,7 +21,6 @@ const CONFIG_COLUMNS = {
     ratingsEnabled: 'ratings_enabled',
     vouchChannelId: 'vouch_channel_id'
 };
-const SAFE_MENTIONS = { parse: [], repliedUser: false };
 const MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024;
 const TRANSCRIPT_TOO_LARGE = 'This complete transcript exceeds ByteBot’s safe 8 MiB attachment limit; the ticket was not deleted.';
 const STYLE = {
@@ -34,20 +34,13 @@ function rowToTicket(row) {
         ...row,
         guildId: row.guild_id,
         openerId: row.opener_id,
-        panelId: row.panel_id,
         optionId: row.option_id,
-        topicId: row.topic_id,
         topicName: row.topic_name,
         channelId: row.channel_id,
         claimerId: row.claimer_id,
-        formSnapshot: row.form_snapshot,
         accessSnapshot: (() => { try { return JSON.parse(row.access_snapshot || 'null'); } catch { return null; } })(),
         inactivityDeadline: row.inactivity_deadline,
-        warnedAt: row.warned_at,
-        createdAt: row.created_at,
-        updatedAt: row.updated_at,
-        closedAt: row.closed_at,
-        deletedAt: row.deleted_at
+        closedAt: row.closed_at
     };
 }
 
@@ -79,16 +72,9 @@ function renderTranscriptDocument(ticket, rows) {
     return html;
 }
 
-function boundedLines(lines, empty) {
-    if (!lines.length) return empty;
-    const kept = [];
-    for (const line of lines) {
-        if (`${kept.join('\n')}\n${line}`.length > 1850) break;
-        kept.push(line);
-    }
-    const omitted = lines.length - kept.length;
-    return `${kept.join('\n')}${omitted ? `\n… ${omitted} more. Use the shown IDs with the manager.` : ''}`;
-}
+const boundedLines = (lines, empty) => boundedList(lines, empty, {
+    limit: 1950, more: count => `… ${count} more. Use the shown IDs with the manager.`
+});
 
 class TicketService {
     constructor(client, options = {}) {
@@ -150,13 +136,8 @@ class TicketService {
             throw new Error('This server already has the public maximum of 15 panels.');
         }
         const now = this.now();
-        try {
-            return this.sqlite.prepare(`INSERT INTO ticket_panels (guild_id, name, mode, created_by, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?) RETURNING *`).get(guildId, cleanName, mode, createdBy, now, now);
-        } catch (error) {
-            if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') throw new Error('A panel with that name already exists.');
-            throw error;
-        }
+        return this.sqlite.prepare(`INSERT INTO ticket_panels (guild_id, name, mode, created_by, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?) RETURNING *`).get(guildId, cleanName, mode, createdBy, now, now);
     }
 
     getPanel(guildId, nameOrId) {
@@ -204,11 +185,10 @@ class TicketService {
         return this.sqlite.prepare('SELECT * FROM ticket_options WHERE panel_id = ? ORDER BY position').all(panelId);
     }
 
-    setOptionRole(optionId, roleId, kind, enabled = true) {
+    setOptionRole(optionId, roleId, kind) {
         if (!['support', 'trainee'].includes(kind)) throw new Error('Invalid ticket role kind.');
-        if (enabled) this.sqlite.prepare(`INSERT INTO ticket_option_roles (option_id, role_id, kind) VALUES (?, ?, ?)
+        this.sqlite.prepare(`INSERT INTO ticket_option_roles (option_id, role_id, kind) VALUES (?, ?, ?)
             ON CONFLICT (option_id, role_id, kind) DO NOTHING`).run(optionId, roleId, kind);
-        else this.sqlite.prepare('DELETE FROM ticket_option_roles WHERE option_id = ? AND role_id = ? AND kind = ?').run(optionId, roleId, kind);
     }
 
     createForm(panelId, name) {
@@ -451,6 +431,16 @@ class TicketService {
         }
     }
 
+    confirmRemoval(interaction, noun, name, customId) {
+        return interaction.reply({
+            content: `Remove ${noun} **${name}**? Existing ticket snapshots are preserved.`,
+            components: [new ActionRowBuilder().addComponents(
+                new ButtonBuilder().setCustomId(customId).setLabel(`Remove ${noun}`).setStyle(ButtonStyle.Danger)
+            )],
+            flags: [MessageFlags.Ephemeral]
+        });
+    }
+
     ticketControls(ticketId, state) {
         const buttons = [];
         if (state !== 'closed') buttons.push(new ButtonBuilder().setCustomId(`ticket:action:claim:${ticketId}`).setLabel('Claim').setStyle(ButtonStyle.Primary));
@@ -652,10 +642,8 @@ class TicketService {
         };
     }
 
-    formManagerPayload(formId) {
-        const form = this.sqlite.prepare('SELECT * FROM ticket_forms WHERE id = ?').get(formId);
-        if (!form) throw new Error('Form not found.');
-        const fields = this.sqlite.prepare('SELECT * FROM ticket_form_fields WHERE form_id = ? ORDER BY position').all(formId);
+    formManagerPayload(form) {
+        const fields = this.sqlite.prepare('SELECT * FROM ticket_form_fields WHERE form_id = ? ORDER BY position').all(form.id);
         const rows = [];
         if (fields.length < 5) rows.push(new ActionRowBuilder().addComponents(new ButtonBuilder()
             .setCustomId(`ticket:manage:add-field:${form.id}`).setLabel('Add field').setStyle(ButtonStyle.Primary)));
@@ -779,7 +767,7 @@ class TicketService {
                 if (formId) {
                     const form = this.sqlite.prepare('SELECT * FROM ticket_forms WHERE id = ? AND panel_id = ?').get(formId, panel.id);
                     if (!form) throw new Error('That form does not belong to this panel.');
-                    return interaction.editReply(this.formManagerPayload(form.id));
+                    return interaction.editReply(this.formManagerPayload(form));
                 }
                 return interaction.editReply(this.managerPayload(panel));
             }
@@ -1082,11 +1070,7 @@ class TicketService {
         if (['add-field', 'field-modal', 'remove-form', 'remove-form-confirm'].includes(action)) {
             const form = this.sqlite.prepare(`SELECT f.*, p.guild_id FROM ticket_forms f JOIN ticket_panels p ON p.id = f.panel_id WHERE f.id = ?`).get(panelId);
             if (!form || form.guild_id !== interaction.guild.id) throw new Error('Form not found.');
-            if (action === 'remove-form') return interaction.reply({
-                content: `Remove form **${form.name}**? Existing ticket snapshots are preserved.`,
-                components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`ticket:manage:remove-form-confirm:${form.id}`).setLabel('Remove form').setStyle(ButtonStyle.Danger))],
-                flags: [MessageFlags.Ephemeral]
-            });
+            if (action === 'remove-form') return this.confirmRemoval(interaction, 'form', form.name, `ticket:manage:remove-form-confirm:${form.id}`);
             if (action === 'remove-form-confirm') {
                 this.sqlite.transaction(() => {
                     this.sqlite.prepare('UPDATE ticket_options SET form_id = NULL WHERE form_id = ?').run(form.id);
@@ -1113,15 +1097,10 @@ class TicketService {
             const field = this.sqlite.prepare(`SELECT ff.*, f.panel_id, p.guild_id FROM ticket_form_fields ff
                 JOIN ticket_forms f ON f.id = ff.form_id JOIN ticket_panels p ON p.id = f.panel_id WHERE ff.id = ?`).get(panelId);
             if (!field || field.guild_id !== interaction.guild.id) throw new Error('Form field not found.');
-            if (action === 'remove-field') return interaction.reply({
-                content: `Remove field **${field.label}**? Existing ticket snapshots are preserved.`,
-                components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`ticket:manage:remove-field-confirm:${field.id}`).setLabel('Remove field').setStyle(ButtonStyle.Danger))],
-                flags: [MessageFlags.Ephemeral]
-            });
+            if (action === 'remove-field') return this.confirmRemoval(interaction, 'field', field.label, `ticket:manage:remove-field-confirm:${field.id}`);
             this.sqlite.transaction(() => {
                 this.sqlite.prepare('DELETE FROM ticket_form_fields WHERE id = ?').run(field.id);
                 const remaining = this.sqlite.prepare('SELECT id FROM ticket_form_fields WHERE form_id = ? ORDER BY position').all(field.form_id);
-                remaining.forEach((row, index) => this.sqlite.prepare('UPDATE ticket_form_fields SET position = ? WHERE id = ?').run(100 + index, row.id));
                 remaining.forEach((row, index) => this.sqlite.prepare('UPDATE ticket_form_fields SET position = ? WHERE id = ?').run(index + 1, row.id));
             })();
             return interaction.update({ content: 'Form field removed.', components: [] });
@@ -1182,7 +1161,7 @@ class TicketService {
             const formId = Number(interaction.values[0]);
             const form = this.sqlite.prepare('SELECT * FROM ticket_forms WHERE id = ? AND panel_id = ?').get(formId, panelId);
             if (!form) throw new Error('Form not found.');
-            return interaction.reply(this.formManagerPayload(formId));
+            return interaction.reply(this.formManagerPayload(form));
         }
     }
 
@@ -1194,7 +1173,7 @@ class TicketService {
         if (['support', 'trainee'].includes(action)) {
             this.sqlite.transaction(() => {
                 this.sqlite.prepare('DELETE FROM ticket_option_roles WHERE option_id = ? AND kind = ?').run(option.id, action);
-                for (const roleId of interaction.values) this.setOptionRole(option.id, roleId, action, true);
+                for (const roleId of interaction.values) this.setOptionRole(option.id, roleId, action);
             })();
         } else if (action === 'category') {
             this.sqlite.prepare('UPDATE ticket_options SET category_id = ? WHERE id = ?').run(interaction.values[0] || null, option.id);
@@ -1217,17 +1196,12 @@ class TicketService {
             this.sqlite.prepare('UPDATE ticket_options SET form_id = ?, topic_id = ? WHERE id = ?').run(formId, topicId, option.id);
             return interaction.reply({ content: 'Option form and topic updated.', flags: [MessageFlags.Ephemeral] });
         } else if (action === 'remove') {
-            return interaction.reply({
-                content: `Remove option **${option.label}**? Existing ticket snapshots are preserved.`,
-                components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`ticket:option:remove-confirm:${option.id}`).setLabel('Remove option').setStyle(ButtonStyle.Danger))],
-                flags: [MessageFlags.Ephemeral]
-            });
+            return this.confirmRemoval(interaction, 'option', option.label, `ticket:option:remove-confirm:${option.id}`);
         } else if (action === 'remove-confirm') {
             this.sqlite.transaction(() => {
                 this.sqlite.prepare('DELETE FROM ticket_option_roles WHERE option_id = ?').run(option.id);
                 this.sqlite.prepare('DELETE FROM ticket_options WHERE id = ?').run(option.id);
                 const remaining = this.sqlite.prepare('SELECT id FROM ticket_options WHERE panel_id = ? ORDER BY position').all(option.panel_id);
-                remaining.forEach((row, index) => this.sqlite.prepare('UPDATE ticket_options SET position = ? WHERE id = ?').run(100 + index, row.id));
                 remaining.forEach((row, index) => this.sqlite.prepare('UPDATE ticket_options SET position = ? WHERE id = ?').run(index + 1, row.id));
             })();
             return interaction.update({ content: 'Option removed.', components: [] });
@@ -1390,10 +1364,6 @@ class TicketService {
     recordAction(ticketId, actorId, action, detail = null) {
         this.sqlite.prepare('INSERT INTO ticket_actions (ticket_id, actor_id, action, detail, created_at) VALUES (?, ?, ?, ?, ?)')
             .run(ticketId, actorId, action, detail, this.now());
-    }
-
-    renderTranscript({ ticket, messages }) {
-        return renderTranscriptDocument(ticket, messages.map(renderTranscriptMessage));
     }
 
     async handleMessage(message) {

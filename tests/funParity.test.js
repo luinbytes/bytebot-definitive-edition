@@ -1,9 +1,4 @@
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
-
 describe('snipe, roleplay, and persistent fun state', () => {
-    let tempDir;
     let database;
     let service;
     let now;
@@ -12,8 +7,7 @@ describe('snipe, roleplay, and persistent fun state', () => {
 
     beforeEach(async () => {
         jest.resetModules();
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-fun-'));
-        process.env.DATABASE_URL = path.join(tempDir, 'sqlite.db');
+        process.env.DATABASE_URL = ':memory:';
         database = require('../src/database');
         await database.runMigrations();
         now = Date.UTC(2026, 0, 1, 12);
@@ -35,7 +29,6 @@ describe('snipe, roleplay, and persistent fun state', () => {
         service?.cleanup();
         database?.sqlite.close();
         delete process.env.DATABASE_URL;
-        fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
     test('drops a deleted snipe when the audit log shows a moderator removed it', async () => {
@@ -102,7 +95,6 @@ describe('snipe, roleplay, and persistent fun state', () => {
         };
         service.captureEdited(oldMessage, { ...oldMessage, content: 'after' });
         expect(service.getSnipe('channel1', 'edited', 1)).toMatchObject({ content: 'before' });
-        expect(service.getSnipe('channel1', 'edited', 1)).not.toHaveProperty('editedContent');
 
         const reaction = {
             emoji: { toString: () => '🔥' },

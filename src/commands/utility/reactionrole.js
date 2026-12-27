@@ -1,5 +1,6 @@
 const { SlashCommandBuilder, PermissionFlagsBits, MessageFlags } = require('discord.js');
-const { boundedList, configOf } = require('../../services/roleAutomationService');
+const { configOf } = require('../../services/roleAutomationService');
+const boundedList = require('../../utils/boundedList');
 
 const link = option => option.setName('message_link').setDescription('Discord message link from this server').setRequired(true);
 const emoji = option => option.setName('emoji').setDescription('Unicode or accessible custom emoji').setMaxLength(100).setRequired(true);

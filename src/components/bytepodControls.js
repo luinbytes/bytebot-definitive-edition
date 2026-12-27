@@ -18,7 +18,7 @@ function mentionList(ids) {
     return value;
 }
 
-function getControlPanel(channelId, isLocked = false, userLimit = 0, whitelist = [], coOwners = []) {
+function getControlPanel(isLocked = false, userLimit = 0, whitelist = [], coOwners = []) {
     const embed = embeds.success(
         'BytePod Controls',
         'Manage your voice channel using the buttons below.\n\n' +

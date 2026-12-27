@@ -1,6 +1,3 @@
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
 const { Collection, PermissionFlagsBits } = require('discord.js');
 
 function adminInteraction(subcommand, values = {}) {
@@ -30,8 +27,22 @@ function adminInteraction(subcommand, values = {}) {
     };
 }
 
+function memberInteraction(userId, roleIds = [], has = () => false) {
+    return {
+        commandName: 'fun',
+        channelId: 'channel1',
+        guild: { id: 'guild1' },
+        user: { id: userId },
+        member: {
+            id: userId,
+            roles: { cache: new Map(roleIds.map(id => [id, {}])) },
+            permissions: { has }
+        },
+        options: { getSubcommandGroup: () => null, getSubcommand: () => 'uwuify' }
+    };
+}
+
 describe('server command access controls', () => {
-    let tempDir;
     let database;
     let server;
     let fun;
@@ -42,8 +53,7 @@ describe('server command access controls', () => {
 
     beforeEach(async () => {
         jest.resetModules();
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-access-'));
-        process.env.DATABASE_URL = path.join(tempDir, 'sqlite.db');
+        process.env.DATABASE_URL = ':memory:';
         database = require('../src/database');
         await database.runMigrations();
         server = require('../src/commands/administration/server');
@@ -51,13 +61,12 @@ describe('server command access controls', () => {
         modActions = require('../src/commands/context-menus/modactions');
         checkUserPermissions = require('../src/utils/permissions').checkUserPermissions;
         RoleManager = require('../src/utils/discordApiUtil').RoleManager;
-        client = { commands: new Collection([['fun', fun]]) };
+        client = { commands: new Collection([['fun', fun], ['perm', require('../src/commands/administration/perm')]]) };
     });
 
     afterEach(() => {
         database.sqlite.close();
         delete process.env.DATABASE_URL;
-        fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
     test('an administrator can disable and re-enable a command in one channel', async () => {
@@ -66,30 +75,54 @@ describe('server command access controls', () => {
             channel: { id: 'channel1' }
         }), client);
 
-        const memberInteraction = {
-            commandName: 'fun',
-            channelId: 'channel1',
-            guild: { id: 'guild1' },
-            user: { id: 'user1' },
-            member: {
-                id: 'user1',
-                roles: { cache: new Map() },
-                permissions: { has: jest.fn(permission => permission === PermissionFlagsBits.SendMessages) }
-            },
-            options: {
-                getSubcommandGroup: jest.fn().mockReturnValue(null),
-                getSubcommand: jest.fn().mockReturnValue('uwuify')
-            }
-        };
+        const interaction = memberInteraction('user1', [], permission => permission === PermissionFlagsBits.SendMessages);
 
-        expect((await checkUserPermissions(memberInteraction, fun)).allowed).toBe(false);
+        expect((await checkUserPermissions(interaction, fun)).allowed).toBe(false);
 
         await server.execute(adminInteraction('enable', {
             command: 'fun uwuify',
             channel: { id: 'channel1' }
         }), client);
 
-        expect((await checkUserPermissions(memberInteraction, fun)).allowed).toBe(true);
+        expect((await checkUserPermissions(interaction, fun)).allowed).toBe(true);
+    });
+
+    test.each([
+        ['mod', 'channel', 'clear', 'moderation/clear', 'clear'],
+        ['server', 'starboard', 'view', 'administration/starboard', 'starboard config'],
+        ['me', 'bookmark', 'remove', 'utility/bookmark', 'bookmark manage delete']
+    ])('a rule saved on a hidden command path also restricts /%s %s %s', async (hub, group, subcommand, file, path) => {
+        const hidden = require(`../src/commands/${file}`);
+        const execute = jest.spyOn(hidden, 'execute').mockResolvedValue();
+        client.commands.set(hidden.data.name, hidden);
+        const run = async () => {
+            const interaction = {
+                ...memberInteraction('user1', [], permission => permission !== PermissionFlagsBits.Administrator),
+                commandName: hub,
+                options: { getSubcommandGroup: () => group, getSubcommand: () => subcommand },
+                deferReply: jest.fn(),
+                reply: jest.fn()
+            };
+            await require(`../src/commands/${{ mod: 'moderation', server: 'administration', me: 'utility' }[hub]}/${hub}`).execute(interaction, client);
+            return interaction.reply.mock.calls[0]?.[0].embeds[0].data.title;
+        };
+
+        await server.execute(adminInteraction('disable', { command: path }), client);
+        expect(await run()).toContain('Access Denied');
+        expect(execute).not.toHaveBeenCalled();
+
+        await server.execute(adminInteraction('enable', { command: path }), client);
+        expect(await run()).toBeUndefined();
+        expect(execute).toHaveBeenCalledTimes(1);
+    });
+
+    test('command autocomplete offers only registered commands', async () => {
+        const interaction = { options: { getFocused: () => '' }, respond: jest.fn() };
+        await client.commands.get('perm').autocomplete(interaction, client);
+
+        const names = interaction.respond.mock.calls[0][0].map(choice => choice.name);
+        expect(names).toContain('fun uwuify');
+        expect(names).not.toContain('perm');
     });
 
     test('allow rules form an allowlist and a matching deny wins', async () => {
@@ -97,22 +130,6 @@ describe('server command access controls', () => {
             command: 'fun uwuify',
             role: { id: 'role1', toString: () => '<@&role1>' }
         }), client);
-
-        const memberInteraction = (userId, roleIds) => ({
-            commandName: 'fun',
-            channelId: 'channel1',
-            guild: { id: 'guild1' },
-            user: { id: userId },
-            member: {
-                id: userId,
-                roles: { cache: new Map(roleIds.map(id => [id, {}])) },
-                permissions: { has: jest.fn().mockReturnValue(false) }
-            },
-            options: {
-                getSubcommandGroup: jest.fn().mockReturnValue(null),
-                getSubcommand: jest.fn().mockReturnValue('uwuify')
-            }
-        });
 
         expect((await checkUserPermissions(memberInteraction('user1', []), fun)).allowed).toBe(false);
         expect((await checkUserPermissions(memberInteraction('user1', ['role1']), fun)).allowed).toBe(true);
@@ -173,33 +190,17 @@ describe('server command access controls', () => {
             member: { id: 'user1', toString: () => '<@user1>' }
         }), client);
 
-        const interaction = userId => ({
-            commandName: 'fun',
-            channelId: 'channel1',
-            guild: { id: 'guild1' },
-            user: { id: userId },
-            member: {
-                id: userId,
-                roles: { cache: new Map() },
-                permissions: { has: jest.fn().mockReturnValue(false) }
-            },
-            options: {
-                getSubcommandGroup: jest.fn().mockReturnValue(null),
-                getSubcommand: jest.fn().mockReturnValue('uwuify')
-            }
-        });
-
-        expect((await checkUserPermissions(interaction('user1'), fun)).allowed).toBe(true);
-        expect((await checkUserPermissions(interaction('user2'), fun)).allowed).toBe(false);
+        expect((await checkUserPermissions(memberInteraction('user1'), fun)).allowed).toBe(true);
+        expect((await checkUserPermissions(memberInteraction('user2'), fun)).allowed).toBe(false);
 
         await server.execute(adminInteraction('unrestrict', {
             command: 'fun uwuify',
             member: { id: 'user1', toString: () => '<@user1>' }
         }), client);
-        expect((await checkUserPermissions(interaction('user1'), fun)).allowed).toBe(false);
+        expect((await checkUserPermissions(memberInteraction('user1'), fun)).allowed).toBe(false);
 
         await server.execute(adminInteraction('enable', { command: 'fun uwuify' }), client);
-        expect((await checkUserPermissions(interaction('user2'), fun)).allowed).toBe(true);
+        expect((await checkUserPermissions(memberInteraction('user2'), fun)).allowed).toBe(true);
     });
 
     test('denyperm blocks assignment of roles carrying a configured permission', async () => {

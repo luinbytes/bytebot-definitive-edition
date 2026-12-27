@@ -1,5 +1,6 @@
 const { MessageFlags, PermissionFlagsBits } = require('discord.js');
 const { sqlite } = require('../database');
+const { respond } = require('./serverPresentationCommand');
 const { GuildBackupService, SECTIONS } = require('../services/guildBackupService');
 
 function addBackupGroup(builder) {
@@ -30,12 +31,6 @@ function addBackupGroup(builder) {
             return sub.addStringOption(opt => opt.setName('confirmation').setDescription('Code from the exact restore preview')
                 .setMinLength(8).setMaxLength(36));
         }));
-}
-
-async function respond(interaction, content) {
-    const payload = { content, allowedMentions: { parse: [] } };
-    if (!interaction.deferred) payload.flags = [MessageFlags.Ephemeral];
-    return interaction.deferred || interaction.replied ? interaction.editReply(payload) : interaction.reply(payload);
 }
 
 function counts(value) {

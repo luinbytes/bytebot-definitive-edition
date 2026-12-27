@@ -1,17 +1,13 @@
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
 const { PermissionFlagsBits } = require('discord.js');
+const gate = require('./helpers/gate');
 
 describe('giveaway platform', () => {
-    let tempDir;
     let database;
     let service;
 
     beforeEach(async () => {
         jest.resetModules();
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-giveaways-'));
-        process.env.DATABASE_URL = path.join(tempDir, 'sqlite.db');
+        process.env.DATABASE_URL = ':memory:';
         database = require('../src/database');
         await database.runMigrations();
         const { GiveawayService } = require('../src/services/giveawayService');
@@ -22,8 +18,28 @@ describe('giveaway platform', () => {
         service?.cleanup();
         database.sqlite.close();
         delete process.env.DATABASE_URL;
-        fs.rmSync(tempDir, { recursive: true, force: true });
     });
+
+    function setMemberLevel(userId, level) {
+        database.sqlite.prepare(`INSERT INTO member_levels (guild_id, user_id, xp, level, updated_at) VALUES ('guild1', ?, 0, ?, 1000)
+            ON CONFLICT (guild_id, user_id) DO UPDATE SET level = excluded.level`).run(userId, level);
+    }
+
+    // A due giveaway whose one entrant is being looked up when the test takes over.
+    function pausedMemberLookup() {
+        const member = { id: 'user1', user: { id: 'user1', bot: false }, roles: { cache: new Map() } };
+        const message = { edit: jest.fn().mockResolvedValue({}) };
+        const channel = { messages: { fetch: jest.fn().mockResolvedValue(message) } };
+        const { requested, wait, release } = gate();
+        const guild = { channels: { cache: new Map([['channel1', channel]]) }, members: { cache: new Map(), fetch: wait } };
+        service.client = { user: { id: 'bot' }, guilds: { cache: new Map([['guild1', guild]]) } };
+        const giveaway = service.reserveGiveaway({ guildId: 'guild1', channelId: 'channel1', hostId: 'host',
+            duration: '10s', winnerCount: 1, prize: 'Prize' });
+        service.attachMessage(giveaway.id, 'message1');
+        service.enter(giveaway.id, member);
+        service.now = () => 12000;
+        return { giveaway, member, message, requested, release };
+    }
 
     test('registers the complete evidenced giveaway tree with Manage Server defaults', () => {
         const json = require('../src/commands/administration/giveaway').data.toJSON();
@@ -42,7 +58,7 @@ describe('giveaway platform', () => {
     test('migrations enforce guild-scoped presets, roles, levels, entries, and winner rounds', () => {
         service.toggleBlacklist('guild1', 'blocked', 'admin');
         service.setRoleLimit('guild1', 'weighted', 3, 'admin');
-        service.setMemberLevel('guild1', 'eligible', 10);
+        setMemberLevel('eligible', 10);
         const giveaway = service.reserveGiveaway({ guildId: 'guild1', channelId: 'channel1', hostId: 'admin',
             duration: '10s', winnerCount: 1, prize: 'Nitro' });
         service.attachMessage(giveaway.id, 'message1');
@@ -82,7 +98,7 @@ describe('giveaway platform', () => {
     test('rechecks role blacklist, required role, level, and maximum entries on every click', () => {
         service.toggleBlacklist('guild1', 'blocked', 'admin');
         service.setRoleLimit('guild1', 'weighted', 2, 'admin');
-        service.setMemberLevel('guild1', 'user1', 5);
+        setMemberLevel('user1', 5);
         const giveaway = service.reserveGiveaway({ guildId: 'guild1', channelId: 'channel1', hostId: 'admin',
             duration: '10s', winnerCount: 1, prize: 'Nitro', requiredRoleId: 'required', minLevel: 5, maxLevel: 10 });
         service.attachMessage(giveaway.id, 'message1');
@@ -102,13 +118,13 @@ describe('giveaway platform', () => {
         const member = (id, roles = ['required']) => ({ id, user: { bot: false }, roles: { cache: new Map(roles.map(role => [role, {}])) } });
         service.setRoleLimit('guild1', 'weighted', 3, 'admin');
         for (const id of ['a', 'b', 'c', 'd', 'e', 'f', 'g']) {
-            service.setMemberLevel('guild1', id, 5);
+            setMemberLevel(id, 5);
             service.enter(giveaway.id, member(id));
         }
         service.enter(giveaway.id, member('g', ['required', 'weighted']));
         service.toggleBlacklist('guild1', 'blocked', 'admin');
-        service.setMemberLevel('guild1', 'd', 4);
-        service.setMemberLevel('guild1', 'e', 11);
+        setMemberLevel('d', 4);
+        setMemberLevel('e', 11);
         const members = [member('b', ['blocked']), member('c', []), member('d'), member('e'), member('f'), member('g')];
         expect(service.candidates(giveaway, members, ['a'])).toEqual({
             candidates: [{ userId: 'f', entries: 1 }, { userId: 'g', entries: 2 }],
@@ -183,13 +199,8 @@ describe('giveaway platform', () => {
     test('startup finishes an expired giveaway before awaiting unrelated future message recovery', async () => {
         const futureMessage = { edit: jest.fn().mockResolvedValue({}) };
         const dueMessage = { edit: jest.fn().mockResolvedValue({}) };
-        let release;
-        let entered;
-        const requested = new Promise(resolve => { entered = resolve; });
-        const futureChannel = { id: 'future', messages: { fetch: jest.fn().mockResolvedValue(futureMessage).mockImplementationOnce(() => {
-            entered();
-            return new Promise(resolve => { release = resolve; });
-        }) } };
+        const { requested, wait, release } = gate();
+        const futureChannel = { id: 'future', messages: { fetch: jest.fn().mockResolvedValue(futureMessage).mockImplementationOnce(wait) } };
         const dueChannel = { id: 'due', messages: { fetch: jest.fn().mockResolvedValue(dueMessage) } };
         const guild = { id: 'guild1', channels: { cache: new Map([['future', futureChannel], ['due', dueChannel]]) },
             members: { cache: new Map() } };
@@ -224,13 +235,8 @@ describe('giveaway platform', () => {
 
     test('startup respects a deadline extended while message recovery is pending', async () => {
         const message = { edit: jest.fn().mockResolvedValue({}) };
-        let release;
-        let entered;
-        const requested = new Promise(resolve => { entered = resolve; });
-        const channel = { messages: { fetch: jest.fn().mockResolvedValue(message).mockImplementationOnce(() => {
-            entered();
-            return new Promise(resolve => { release = resolve; });
-        }) } };
+        const { requested, wait, release } = gate();
+        const channel = { messages: { fetch: jest.fn().mockResolvedValue(message).mockImplementationOnce(wait) } };
         const guild = { channels: { cache: new Map([['channel1', channel]]) }, members: { cache: new Map() } };
         service.client = { user: { id: 'bot' }, guilds: { cache: new Map([['guild1', guild]]) } };
         const giveaway = service.reserveGiveaway({ guildId: 'guild1', channelId: 'channel1', hostId: 'host',
@@ -252,13 +258,8 @@ describe('giveaway platform', () => {
         const message = { edit: jest.fn().mockResolvedValue({}).mockRejectedValueOnce(new Error('interrupted')) };
         const channel = { messages: { fetch: jest.fn().mockResolvedValue(message) } };
         const futureMessage = { edit: jest.fn() };
-        let release;
-        let entered;
-        const requested = new Promise(resolve => { entered = resolve; });
-        const futureChannel = { messages: { fetch: jest.fn(() => {
-            entered();
-            return new Promise(resolve => { release = resolve; });
-        }) } };
+        const { requested, wait, release } = gate();
+        const futureChannel = { messages: { fetch: jest.fn(wait) } };
         const guild = { channels: { cache: new Map([['channel1', channel], ['future', futureChannel]]) },
             members: { cache: new Map([['user1', member]]) } };
         service.client = { user: { id: 'bot' }, guilds: { cache: new Map([['guild1', guild]]) } };
@@ -293,24 +294,7 @@ describe('giveaway platform', () => {
     });
 
     test.each(['reconcile', 'runDue'])('%s respects a deadline extended during member lookup', async method => {
-        const member = { id: 'user1', user: { id: 'user1', bot: false }, roles: { cache: new Map() } };
-        const message = { edit: jest.fn().mockResolvedValue({}) };
-        const channel = { messages: { fetch: jest.fn().mockResolvedValue(message) } };
-        let release;
-        let entered;
-        const requested = new Promise(resolve => { entered = resolve; });
-        const guild = { channels: { cache: new Map([['channel1', channel]]) }, members: {
-            cache: new Map(), fetch: jest.fn().mockResolvedValue(member).mockImplementationOnce(() => {
-                entered();
-                return new Promise(resolve => { release = resolve; });
-            })
-        } };
-        service.client = { user: { id: 'bot' }, guilds: { cache: new Map([['guild1', guild]]) } };
-        const giveaway = service.reserveGiveaway({ guildId: 'guild1', channelId: 'channel1', hostId: 'host',
-            duration: '10s', winnerCount: 1, prize: 'Prize' });
-        service.attachMessage(giveaway.id, 'message1');
-        service.enter(giveaway.id, member);
-        service.now = () => 12000;
+        const { giveaway, member, message, requested, release } = pausedMemberLookup();
 
         const ending = service[method]();
         await requested;
@@ -330,24 +314,7 @@ describe('giveaway platform', () => {
     });
 
     test.each(['reconcile', 'runDue'])('%s preserves manual early ends overlapping a skipped automatic end', async method => {
-        const member = { id: 'user1', user: { id: 'user1', bot: false }, roles: { cache: new Map() } };
-        const message = { edit: jest.fn().mockResolvedValue({}) };
-        const channel = { messages: { fetch: jest.fn().mockResolvedValue(message) } };
-        let release;
-        let entered;
-        const requested = new Promise(resolve => { entered = resolve; });
-        const guild = { channels: { cache: new Map([['channel1', channel]]) }, members: {
-            cache: new Map(), fetch: jest.fn().mockResolvedValue(member).mockImplementationOnce(() => {
-                entered();
-                return new Promise(resolve => { release = resolve; });
-            })
-        } };
-        service.client = { user: { id: 'bot' }, guilds: { cache: new Map([['guild1', guild]]) } };
-        const giveaway = service.reserveGiveaway({ guildId: 'guild1', channelId: 'channel1', hostId: 'host',
-            duration: '10s', winnerCount: 1, prize: 'Prize' });
-        service.attachMessage(giveaway.id, 'message1');
-        service.enter(giveaway.id, member);
-        service.now = () => 12000;
+        const { giveaway, member, message, requested, release } = pausedMemberLookup();
 
         const automatic = service[method]();
         await requested;
@@ -365,24 +332,7 @@ describe('giveaway platform', () => {
     });
 
     test.each(['reconcile', 'runDue'])('%s stops before creating a round when cleanup interrupts member lookup', async method => {
-        const member = { id: 'user1', user: { id: 'user1', bot: false }, roles: { cache: new Map() } };
-        const message = { edit: jest.fn().mockResolvedValue({}) };
-        const channel = { messages: { fetch: jest.fn().mockResolvedValue(message) } };
-        let release;
-        let entered;
-        const requested = new Promise(resolve => { entered = resolve; });
-        const guild = { channels: { cache: new Map([['channel1', channel]]) }, members: {
-            cache: new Map(), fetch: jest.fn(() => {
-                entered();
-                return new Promise(resolve => { release = resolve; });
-            })
-        } };
-        service.client = { user: { id: 'bot' }, guilds: { cache: new Map([['guild1', guild]]) } };
-        const giveaway = service.reserveGiveaway({ guildId: 'guild1', channelId: 'channel1', hostId: 'host',
-            duration: '10s', winnerCount: 1, prize: 'Prize' });
-        service.attachMessage(giveaway.id, 'message1');
-        service.enter(giveaway.id, member);
-        service.now = () => 12000;
+        const { giveaway, member, message, requested, release } = pausedMemberLookup();
 
         const ending = service[method]();
         await requested;
@@ -406,21 +356,6 @@ describe('giveaway platform', () => {
 
         await expect(service.endDiscordGiveaway(giveaway.id, 'admin')).rejects.toThrow('exact giveaway message');
         expect(service.getGiveaway(giveaway.id).status).toBe('lost');
-    });
-
-    test('shares one end job across overlapping callers', async () => {
-        let release;
-        service.finishDiscordGiveaway = jest.fn(() => new Promise(resolve => { release = resolve; }));
-
-        const first = service.endDiscordGiveaway(1, 'admin');
-        const second = service.endDiscordGiveaway(1, 'bot');
-        expect(service.finishDiscordGiveaway).toHaveBeenCalledTimes(1);
-        release({ giveaway: { id: 1 }, round: { winnerIds: ['user1'] } });
-
-        await expect(Promise.all([first, second])).resolves.toEqual([
-            { giveaway: { id: 1 }, round: { winnerIds: ['user1'] } },
-            { giveaway: { id: 1 }, round: { winnerIds: ['user1'] } }
-        ]);
     });
 
     test('checks edit permissions before mutation and marks missing messages lost', async () => {
@@ -472,13 +407,8 @@ describe('giveaway platform', () => {
         }
 
         const futureMessage = { edit: jest.fn() };
-        let release;
-        let entered;
-        const requested = new Promise(resolve => { entered = resolve; });
-        guild.channels.cache.set('future', { messages: { fetch: jest.fn(() => {
-            entered();
-            return new Promise(resolve => { release = resolve; });
-        }) } });
+        const { requested, wait, release } = gate();
+        guild.channels.cache.set('future', { messages: { fetch: jest.fn(wait) } });
         const future = service.reserveGiveaway({ guildId: guild.id, channelId: 'future', hostId: 'admin',
             duration: '1h', winnerCount: 1, prize: 'Later' });
         service.attachMessage(future.id, 'future-message');

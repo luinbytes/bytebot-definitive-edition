@@ -1,99 +1,36 @@
-const { ApplicationCommandOptionType, SlashCommandBuilder, PermissionFlagsBits, MessageFlags } = require('discord.js');
+const { SlashCommandBuilder, PermissionFlagsBits, MessageFlags } = require('discord.js');
 const { db } = require('../../database/index');
 const { commandPermissions, commandAccessRules, fakePermissions, deniedRolePermissions, protectedTargets } = require('../../database/schema');
 const embeds = require('../../utils/embeds');
 const { handleCommandError } = require('../../utils/errorHandlerUtil');
 const { eq, and, or } = require('drizzle-orm');
 const { dbLog } = require('../../utils/dbLogger');
-
-function commandPaths(command) {
-    const data = command.data.toJSON();
-    const paths = [data.name];
-
-    for (const option of data.options || []) {
-        if (option.type === ApplicationCommandOptionType.Subcommand) {
-            paths.push(`${data.name} ${option.name}`);
-        }
-        if (option.type === ApplicationCommandOptionType.SubcommandGroup) {
-            for (const subcommand of option.options || []) {
-                paths.push(`${data.name} ${option.name} ${subcommand.name}`);
-            }
-        }
-    }
-
-    return paths;
-}
+const { shouldRegisterCommand } = require('../../utils/commandRegistration');
+const { commandPaths } = require('../../utils/commandPathAliases');
+const boundedList = require('../../utils/boundedList');
+const addSubcommands = require('../../utils/common/addSubcommands');
 
 const PERMISSION_NAMES = Object.keys(PermissionFlagsBits);
 const canonicalPermission = input => input && PERMISSION_NAMES
     .find(name => name.toLowerCase() === input.trim().toLowerCase());
 
-function boundedDescription(lines, empty) {
-    if (lines.length === 0) return empty;
-
-    const included = [];
-    for (const line of lines) {
-        const remaining = lines.length - included.length - 1;
-        const suffix = remaining > 0 ? `… and ${remaining} more` : '';
-        if ([...included, line, suffix].filter(Boolean).join('\n').length > 4000) break;
-        included.push(line);
-    }
-
-    const omitted = lines.length - included.length;
-    return [...included, omitted > 0 ? `… and ${omitted} more` : ''].filter(Boolean).join('\n');
-}
+const LIST_LIMITS = { limit: 4000, more: count => `… and ${count} more` };
 
 module.exports = {
     register: false,
-    data: new SlashCommandBuilder()
+    data: addSubcommands(new SlashCommandBuilder()
         .setName('perm')
         .setDescription('Manage custom command permissions for this server.')
-        // Only Dropdown/Menu interactions or specific text inputs? 
-        // Subcommands are best for clarity.
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('add')
-                .setDescription('Allow a role to use a specific command.')
-                .addStringOption(option =>
-                    option.setName('command')
-                        .setDescription('The name of the command.')
-                        .setRequired(true)
-                        .setAutocomplete(true))
-                .addRoleOption(option =>
-                    option.setName('role')
-                        .setDescription('The role to allow.')
-                        .setRequired(true)))
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('remove')
-                .setDescription('Remove a role from a command\'s allowlist.')
-                .addStringOption(option =>
-                    option.setName('command')
-                        .setDescription('The name of the command.')
-                        .setRequired(true)
-                        .setAutocomplete(true))
-                .addRoleOption(option =>
-                    option.setName('role')
-                        .setDescription('The role to remove.')
-                        .setRequired(true)))
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('list')
-                .setDescription('List all custom command permissions.'))
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('reset')
-                .setDescription('Reset a command to its default permissions.')
-                .addStringOption(option =>
-                    option.setName('command')
-                        .setDescription('The name of the command.')
-                        .setRequired(true)
-                        .setAutocomplete(true)))
-        .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+        .setDefaultMemberPermissions(PermissionFlagsBits.Administrator), [
+        ['add', 'Allow a role to use a specific command.'],
+        ['remove', 'Remove a role from a command\'s allowlist.'],
+        ['list', 'List all custom command permissions.'],
+        ['reset', 'Reset a command to its default permissions.']
+    ]),
 
     async autocomplete(interaction, client) {
         const focusedValue = interaction.options.getFocused().trim().toLowerCase();
-        const choices = Array.from(client.commands.values()).flatMap(commandPaths);
+        const choices = Array.from(client.commands.values()).filter(shouldRegisterCommand).flatMap(commandPaths);
         const filtered = choices.filter(choice => choice.startsWith(focusedValue));
         await interaction.respond(
             filtered.map(choice => ({ name: choice, value: choice })).slice(0, 25)
@@ -191,9 +128,10 @@ module.exports = {
                         : eq(fakePermissions.guildId, interaction.guild.id)),
                     { guildId: interaction.guild.id, roleId: role?.id }
                 );
-                const description = boundedDescription(
+                const description = boundedList(
                     labels.map(label => `<@&${label.roleId}>: \`${label.permission}\``),
-                    'No virtual permission labels are configured.'
+                    'No virtual permission labels are configured.',
+                    LIST_LIMITS
                 );
                 return interaction.editReply({
                     embeds: [embeds.info('Fake Permissions', description)]
@@ -280,11 +218,12 @@ module.exports = {
                             .where(eq(protectedTargets.guildId, interaction.guild.id)),
                         { guildId: interaction.guild.id }
                     );
-                    const description = boundedDescription(
+                    const description = boundedList(
                         protectedRows.map(target => target.targetType === 'member'
                             ? `<@${target.targetId}> (member)`
                             : `<@&${target.targetId}> (role)`),
-                        'No members or roles are protected from moderation.'
+                        'No members or roles are protected from moderation.',
+                        LIST_LIMITS
                     );
                     return interaction.editReply({
                         embeds: [embeds.info('Protected Targets', description)]
@@ -336,33 +275,26 @@ module.exports = {
                     label: 'this server'
                 };
 
+                const addRule = effect => dbLog.insert('commandAccessRules',
+                    () => db.insert(commandAccessRules).values({
+                        guildId: interaction.guild.id,
+                        commandPath: commandName,
+                        effect,
+                        scopeType: scope.type,
+                        scopeId: scope.id
+                    }).onConflictDoNothing(),
+                    { guildId: interaction.guild.id, commandName }
+                );
+
                 if (subcommand === 'disable') {
-                    await dbLog.insert('commandAccessRules',
-                        () => db.insert(commandAccessRules).values({
-                            guildId: interaction.guild.id,
-                            commandPath: commandName,
-                            effect: 'disabled',
-                            scopeType: scope.type,
-                            scopeId: scope.id
-                        }).onConflictDoNothing(),
-                        { guildId: interaction.guild.id, commandName }
-                    );
+                    await addRule('disabled');
                     return interaction.editReply({
                         embeds: [embeds.success('Command Disabled', `\`/${commandName}\` is disabled in ${scope.label}.`)]
                     });
                 }
 
                 if (subcommand === 'allow' || subcommand === 'deny') {
-                    await dbLog.insert('commandAccessRules',
-                        () => db.insert(commandAccessRules).values({
-                            guildId: interaction.guild.id,
-                            commandPath: commandName,
-                            effect: subcommand,
-                            scopeType: scope.type,
-                            scopeId: scope.id
-                        }).onConflictDoNothing(),
-                        { guildId: interaction.guild.id, commandName }
-                    );
+                    await addRule(subcommand);
                     await dbLog.delete('commandAccessRules',
                         () => db.delete(commandAccessRules).where(and(
                             eq(commandAccessRules.guildId, interaction.guild.id),
@@ -421,7 +353,6 @@ module.exports = {
             }
 
             if (subcommand === 'add') {
-                // Check if exists
                 const existing = await dbLog.select('commandPermissions',
                     () => db.select().from(commandPermissions)
                         .where(and(
@@ -525,9 +456,10 @@ module.exports = {
                         : `${rule.effect === 'allow' ? 'allowed' : 'denied'} for`;
                     return `**/${rule.commandPath}**: ${action} ${scopeLabel(rule)}`;
                 });
-                const description = boundedDescription(
+                const description = boundedList(
                     [...roleLines, ...ruleLines],
-                    'This server checks default bot permissions for all commands.'
+                    'This server checks default bot permissions for all commands.',
+                    LIST_LIMITS
                 );
 
                 return interaction.editReply({

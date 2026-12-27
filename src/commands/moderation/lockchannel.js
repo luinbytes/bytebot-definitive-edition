@@ -16,8 +16,7 @@ module.exports = {
         .addSubcommand(subcommand =>
             subcommand
                 .setName('unlock')
-                .setDescription('Unlock the current channel (allows @everyone to send messages)'))
-        .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels),
+                .setDescription('Unlock the current channel (allows @everyone to send messages)')),
 
     permissions: [PermissionFlagsBits.ManageChannels],
     longRunning: true,
@@ -41,15 +40,10 @@ module.exports = {
                     if (!result.success) throw new Error(result.error);
                 }
             });
-            if (subcommand === 'lock') {
-                await interaction.editReply({
-                    embeds: [embeds.success('Channel Locked', 'The @everyone role can no longer send messages in this channel.')]
-                });
-            } else {
-                await interaction.editReply({
-                    embeds: [embeds.success('Channel Unlocked', 'The @everyone role can now send messages in this channel again.')]
-                });
-            }
+            const [title, text] = subcommand === 'lock'
+                ? ['Channel Locked', 'The @everyone role can no longer send messages in this channel.']
+                : ['Channel Unlocked', 'The @everyone role can now send messages in this channel again.'];
+            await interaction.editReply({ embeds: [embeds.success(title, text)] });
         } catch (error) {
             await handleCommandError(error, interaction, `${subcommand}ing the channel`, { ephemeral: false });
         }

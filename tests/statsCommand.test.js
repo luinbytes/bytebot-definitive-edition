@@ -1,5 +1,6 @@
 const Database = require('better-sqlite3');
 const { drizzle } = require('drizzle-orm/better-sqlite3');
+const { migrate } = require('drizzle-orm/better-sqlite3/migrator');
 const { Collection, ChannelType } = require('discord.js');
 
 let mockDb;
@@ -23,62 +24,9 @@ describe('/stats server', () => {
     beforeEach(() => {
         jest.useFakeTimers({ now: Date.UTC(2026, 7, 1) });
         sqlite = new Database(':memory:');
+        mockDb = drizzle(sqlite);
+        migrate(mockDb, { migrationsFolder: 'drizzle' });
         sqlite.exec(`
-            CREATE TABLE users (
-                id TEXT PRIMARY KEY,
-                guild_id TEXT NOT NULL,
-                commands_run INTEGER DEFAULT 0
-            );
-            CREATE TABLE activity_logs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id TEXT NOT NULL,
-                guild_id TEXT NOT NULL,
-                activity_date TEXT NOT NULL,
-                message_count INTEGER DEFAULT 0 NOT NULL,
-                voice_minutes INTEGER DEFAULT 0 NOT NULL,
-                commands_run INTEGER DEFAULT 0 NOT NULL
-                ,reactions_given INTEGER DEFAULT 0 NOT NULL
-            );
-            CREATE TABLE moderation_cases (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                guild_id TEXT NOT NULL,
-                case_number INTEGER NOT NULL,
-                target_id TEXT NOT NULL,
-                executor_id TEXT NOT NULL,
-                action TEXT NOT NULL,
-                status TEXT NOT NULL,
-                created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL
-            );
-            CREATE TABLE bytepods (
-                channel_id TEXT PRIMARY KEY,
-                guild_id TEXT NOT NULL,
-                owner_id TEXT NOT NULL
-            );
-            CREATE TABLE bytepod_voice_stats (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id TEXT NOT NULL,
-                guild_id TEXT NOT NULL,
-                total_seconds INTEGER DEFAULT 0,
-                session_count INTEGER DEFAULT 0
-            );
-            CREATE TABLE server_daily_metrics (
-                guild_id TEXT NOT NULL,
-                activity_date TEXT NOT NULL,
-                message_count INTEGER DEFAULT 0 NOT NULL,
-                reaction_count INTEGER DEFAULT 0 NOT NULL,
-                voice_seconds INTEGER DEFAULT 0 NOT NULL,
-                joins INTEGER DEFAULT 0 NOT NULL,
-                leaves INTEGER DEFAULT 0 NOT NULL,
-                member_count INTEGER,
-                baseline_at INTEGER,
-                updated_at INTEGER NOT NULL,
-                PRIMARY KEY (guild_id, activity_date)
-            );
-
-            INSERT INTO users (id, guild_id, commands_run) VALUES
-                ('user-1', 'guild-a', 9),
-                ('user-2', 'guild-b', 4);
             INSERT INTO activity_logs
                 (user_id, guild_id, activity_date, message_count, voice_minutes, commands_run, reactions_given)
             VALUES
@@ -92,7 +40,6 @@ describe('/stats server', () => {
                 ('guild-a', '2026-07-30', 20, 6, 480, 2, 1, 2, 1, 1),
                 ('guild-b', '2026-07-30', 99, 50, 5400, 0, 0, 1, 1, 1);
         `);
-        mockDb = drizzle(sqlite);
     });
 
     afterEach(() => {

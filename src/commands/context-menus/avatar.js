@@ -13,7 +13,6 @@ module.exports = {
         const user = interaction.targetUser;
         const member = interaction.targetMember; // null if in DMs
 
-        // Build avatar embed using shared utility
         const embed = buildAvatarEmbed(user, member);
 
         return interaction.reply({

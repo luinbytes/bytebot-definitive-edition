@@ -1,7 +1,6 @@
 const { AttachmentBuilder, SlashCommandBuilder } = require('discord.js');
 const embeds = require('../../utils/embeds');
 const { evaluateExpression } = require('../../services/informationLookupService');
-const { UserFacingError } = require('../../utils/errorHandlerUtil');
 const addSubcommands = require('../../utils/common/addSubcommands');
 
 const textOption = (name, description, maxLength) => sub => sub
@@ -27,13 +26,11 @@ const data = addSubcommands(
 module.exports = {
     data,
     longRunning: true,
-    sourceCategories: ['Information', 'Utility'],
 
     async execute(interaction, client) {
         const action = interaction.options.getSubcommand();
         const group = interaction.options.getSubcommandGroup(false);
         const service = client.informationLookupService;
-        if (!service) throw new UserFacingError('Lookup service is temporarily unavailable.');
 
         if (group === 'github') {
             if (action === 'user') {
@@ -112,12 +109,9 @@ module.exports = {
             const word = interaction.options.getString('word', true);
             const definitions = await service.define(word);
             const embed = embeds.brand(`Definitions: ${word}`);
-            let remaining = 5500;
             definitions.forEach((entry, index) => {
-                if (remaining <= 0) return;
                 const votes = `👍 ${entry.up} · 👎 ${entry.down}`;
-                const body = `${entry.definition}${entry.example ? `\n\n*${entry.example}*` : ''}\n${votes}`.slice(0, Math.min(1024, remaining));
-                remaining -= body.length;
+                const body = `${entry.definition}${entry.example ? `\n\n*${entry.example}*` : ''}\n${votes}`.slice(0, 1024);
                 embed.addFields({ name: `Definition ${index + 1}`, value: body });
             });
             return interaction.editReply({ embeds: [embed], allowedMentions: { parse: [] } });

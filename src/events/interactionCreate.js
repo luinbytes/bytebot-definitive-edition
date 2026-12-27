@@ -1,4 +1,4 @@
-const { Events, Collection, PermissionFlagsBits, MessageFlags } = require('discord.js');
+const { Events, PermissionFlagsBits, MessageFlags } = require('discord.js');
 const logger = require('../utils/logger');
 const embeds = require('../utils/embeds');
 const config = require('../utils/config');
@@ -6,7 +6,9 @@ const { db } = require('../database/index');
 const { users, customAchievements } = require('../database/schema');
 const { sql, eq, and } = require('drizzle-orm');
 const { dbLog } = require('../utils/dbLogger');
-const { publicErrorMessage } = require('../utils/errorHandlerUtil');
+const { publicErrorMessage, safeReply } = require('../utils/errorHandlerUtil');
+const { checkUserPermissions, getPermissionNames } = require('../utils/permissions');
+const { cooldownEnd, startCooldown } = require('../utils/cooldown');
 
 // Track processed interactions to prevent duplicates
 const processedInteractions = new Set();
@@ -16,24 +18,49 @@ const cleanupInterval = setInterval(() => {
 // Allow Jest to exit cleanly
 if (cleanupInterval.unref) cleanupInterval.unref();
 
-const BOT_PERMISSION_NAMES = new Map([
-    [PermissionFlagsBits.SendMessages, 'Send Messages'],
-    [PermissionFlagsBits.EmbedLinks, 'Embed Links'],
-    [PermissionFlagsBits.AttachFiles, 'Attach Files']
-]);
+const DEFAULT_COOLDOWN_SECONDS = 3;
+const BUTTON = ['isButton'];
+const BUTTON_OR_SELECT = ['isButton', 'isAnySelectMenu'];
+const ANY_COMPONENT = ['isButton', 'isAnySelectMenu', 'isModalSubmit'];
 
-const COMMAND_COMPONENTS = [
-    { prefix: 'bytepod_', accepts: 'any', command: 'bytepod', label: 'BytePod Interaction Error', description: 'An error occurred while processing this action. The channel may have been deleted or the bot lacks permissions.' },
-    { prefix: 'bookmark_', accepts: 'button', command: 'bookmark', label: 'Bookmark Interaction Error', description: 'An error occurred while processing this action.' },
-    { prefix: 'help_page_', accepts: 'button', command: 'help', label: 'Help Interaction Error', description: 'An error occurred while loading this page.' },
-    { prefix: 'mod_', accepts: 'button', menu: 'Moderate User', method: 'handleButton', label: 'Moderation Button Error', description: 'An error occurred while processing this moderation action.' },
-    { prefix: 'modal_', accepts: 'modal', menu: 'Moderate User', method: 'handleModal', label: 'Moderation Modal Error', title: 'Action Failed', description: 'An error occurred while processing this moderation action.' }
+const SERVICE_COMPONENTS = [
+    { prefix: 'eventlogs:', accepts: BUTTON_OR_SELECT, service: 'eventLoggingService', label: 'Event Log', unavailable: { content: 'Event logging is temporarily unavailable.' } },
+    { prefix: 'levels:', accepts: ANY_COMPONENT, command: 'levels', label: 'Levels', unavailable: { content: 'Level service is temporarily unavailable.' } },
+    { prefix: 'community:', accepts: ['isButton', 'isStringSelectMenu', 'isModalSubmit'], service: 'communityUtilityService', label: 'Community', unavailable: { content: 'Community utilities are temporarily unavailable.' } },
+    { prefix: 'fun:', accepts: BUTTON, service: 'funService', label: 'Fun', unavailable: { embeds: [embeds.error('Game Unavailable', 'Fun games are temporarily unavailable.')] } },
+    { prefix: 'economy:', accepts: ['isButton', 'isStringSelectMenu'], service: 'economyService', label: 'Economy', unavailable: { embeds: [embeds.error('Economy Unavailable', 'Economy is temporarily unavailable.')] } },
+    { prefix: 'giveaway:', accepts: BUTTON, service: 'giveawayService', label: 'Giveaway', unavailable: { content: 'Giveaway service is temporarily unavailable.' } },
+    { prefix: 'ticket:', accepts: ANY_COMPONENT, service: 'ticketService', label: 'Ticket', unavailable: { content: 'Ticket service is temporarily unavailable.' } }
 ];
 
-function acceptsComponent(interaction, accepts) {
-    if (accepts === 'button') return interaction.isButton();
-    if (accepts === 'modal') return interaction.isModalSubmit();
-    return interaction.isButton() || interaction.isAnySelectMenu() || interaction.isModalSubmit();
+const COMMAND_COMPONENTS = [
+    { prefix: 'bytepod_', accepts: ANY_COMPONENT, command: 'bytepod', label: 'BytePod Interaction Error', description: 'An error occurred while processing this action. The channel may have been deleted or the bot lacks permissions. Try `/pod panel` for a fresh control panel.' },
+    { prefix: 'bookmark_', accepts: BUTTON, command: 'bookmark', label: 'Bookmark Interaction Error', description: 'An error occurred while processing this action.' },
+    { prefix: 'help_page_', accepts: BUTTON, command: 'help', label: 'Help Interaction Error', description: 'An error occurred while loading this page.' },
+    { prefix: 'mod_', accepts: BUTTON, menu: 'Moderate User', method: 'handleButton', label: 'Moderation Button Error', description: 'An error occurred while processing this moderation action.' },
+    { prefix: 'modal_', accepts: ['isModalSubmit'], menu: 'Moderate User', method: 'handleModal', label: 'Moderation Modal Error', title: 'Action Failed', description: 'An error occurred while processing this moderation action.' }
+];
+
+function findRoute(routes, interaction) {
+    return routes.find(route => interaction.customId?.startsWith(route.prefix)
+        && route.accepts.some(check => interaction[check]?.()));
+}
+
+function sendError(interaction, payload) {
+    const reply = interaction.replied || interaction.deferred ? 'followUp' : 'reply';
+    return interaction[reply]({ ...payload, flags: [MessageFlags.Ephemeral] });
+}
+
+async function trackCommandUsage(interaction, client, commandPath) {
+    const service = client.activityStreakService;
+    if (!service || !interaction.guild) return;
+    try {
+        await service.recordActivity(interaction.user.id, interaction.guild.id, 'command', 1);
+        // Command Explorer counts each subcommand: there are too few top-level commands to reach 50
+        await service.recordCommandUsage(interaction.user.id, interaction.guild.id, commandPath);
+    } catch (error) {
+        logger.error('Activity streak tracking error:', error);
+    }
 }
 
 async function runGuardedComponent(interaction, { label, title = 'Interaction Failed', description, context = {} }, work) {
@@ -44,9 +71,7 @@ async function runGuardedComponent(interaction, { label, title = 'Interaction Fa
             customId: interaction.customId, userId: interaction.user?.id, guildId: interaction.guildId, ...context
         });
         try {
-            const errorEmbed = embeds.error(title, description);
-            const reply = interaction.replied || interaction.deferred ? 'followUp' : 'reply';
-            await interaction[reply]({ embeds: [errorEmbed], flags: [MessageFlags.Ephemeral] });
+            await sendError(interaction, { embeds: [embeds.error(title, description)] });
         } catch (deliveryError) {
             logger.error('Failed to send error response to user:', deliveryError);
         }
@@ -65,14 +90,20 @@ async function runCommandComponent(route, interaction, client) {
     }, () => handler[method](interaction, client));
 }
 
-function serviceFailure(label) {
-    return { label: `${label} Interaction Error`, description: 'An error occurred while processing this action.' };
+async function runServiceComponent(route, interaction, client) {
+    const handler = route.command ? client.commands.get(route.command) : client[route.service];
+    if (!handler?.handleInteraction) {
+        await interaction.reply({ ...route.unavailable, flags: [MessageFlags.Ephemeral], allowedMentions: { parse: [] } }).catch(() => null);
+        return;
+    }
+    await runGuardedComponent(interaction, {
+        label: `${route.label} Interaction Error`, description: 'An error occurred while processing this action.'
+    }, () => handler.handleInteraction(interaction, client));
 }
 
 module.exports = {
     name: Events.InteractionCreate,
     async execute(interaction, client) {
-        // Prevent duplicate processing of the same interaction
         if (processedInteractions.has(interaction.id)) {
             logger.debug(`Skipping duplicate interaction: ${interaction.id}`);
             return;
@@ -91,61 +122,9 @@ module.exports = {
                 flags: [MessageFlags.Ephemeral], allowedMentions: { parse: [] }
             });
         }
-        if (interaction.customId?.startsWith('eventlogs:')
-            && (interaction.isButton() || interaction.isAnySelectMenu())) {
-            if (!client.eventLoggingService) return interaction.reply({ content: 'Event logging is temporarily unavailable.', flags: [MessageFlags.Ephemeral] });
-            await runGuardedComponent(interaction, serviceFailure('Event Log'), () => client.eventLoggingService.handleInteraction(interaction));
-            return;
-        }
-        if (interaction.customId?.startsWith('levels:')
-            && (interaction.isButton() || interaction.isAnySelectMenu() || interaction.isModalSubmit())) {
-            const command = client.commands.get('levels');
-            if (!command?.handleInteraction) return interaction.reply({ content: 'Level service is temporarily unavailable.', flags: [MessageFlags.Ephemeral] });
-            await runGuardedComponent(interaction, serviceFailure('Levels'), () => command.handleInteraction(interaction, client));
-            return;
-        }
-        if (interaction.customId?.startsWith('community:')
-            && (interaction.isButton() || interaction.isStringSelectMenu?.() || interaction.isModalSubmit())) {
-            if (!client.communityUtilityService) {
-                return interaction.reply({ content: 'Community utilities are temporarily unavailable.', flags: [MessageFlags.Ephemeral] }).catch(() => null);
-            }
-            await runGuardedComponent(interaction, serviceFailure('Community'), () => client.communityUtilityService.handleInteraction(interaction));
-            return;
-        }
-        if (interaction.customId?.startsWith('fun:') && interaction.isButton()) {
-            if (!client.funService) {
-                return interaction.reply({
-                    embeds: [embeds.error('Game Unavailable', 'Fun games are temporarily unavailable.')],
-                    flags: [MessageFlags.Ephemeral]
-                }).catch(() => null);
-            }
-            await runGuardedComponent(interaction, serviceFailure('Fun'), () => client.funService.handleInteraction(interaction));
-            return;
-        }
-        if (interaction.customId?.startsWith('economy:')
-            && (interaction.isButton() || interaction.isStringSelectMenu())) {
-            if (!client.economyService) {
-                return interaction.reply({
-                    embeds: [embeds.error('Economy Unavailable', 'Economy is temporarily unavailable.')],
-                    flags: [MessageFlags.Ephemeral], allowedMentions: { parse: [] }
-                }).catch(() => null);
-            }
-            await runGuardedComponent(interaction, serviceFailure('Economy'), () => client.economyService.handleInteraction(interaction));
-            return;
-        }
-        if (interaction.customId?.startsWith('giveaway:') && interaction.isButton()) {
-            if (!client.giveawayService) {
-                return interaction.reply({ content: 'Giveaway service is temporarily unavailable.', flags: [MessageFlags.Ephemeral] }).catch(() => null);
-            }
-            await runGuardedComponent(interaction, serviceFailure('Giveaway'), () => client.giveawayService.handleInteraction(interaction));
-            return;
-        }
-        if (interaction.customId?.startsWith('ticket:')
-            && (interaction.isButton() || interaction.isAnySelectMenu() || interaction.isModalSubmit())) {
-            if (!client.ticketService) {
-                return interaction.reply({ content: 'Ticket service is temporarily unavailable.', flags: [MessageFlags.Ephemeral] }).catch(() => null);
-            }
-            await runGuardedComponent(interaction, serviceFailure('Ticket'), () => client.ticketService.handleInteraction(interaction));
+        const serviceRoute = findRoute(SERVICE_COMPONENTS, interaction);
+        if (serviceRoute) {
+            await runServiceComponent(serviceRoute, interaction, client);
             return;
         }
         if (interaction.customId?.startsWith('rich:custom:') && interaction.isButton()) {
@@ -168,7 +147,6 @@ module.exports = {
             }
             return;
         }
-        // Handle Autocomplete interactions
         if (interaction.isAutocomplete()) {
             const command = client.commands.get(interaction.commandName);
             if (!command) return;
@@ -189,61 +167,31 @@ module.exports = {
             }).catch(() => null);
         }
 
-        if (interaction.customId) {
-            const route = COMMAND_COMPONENTS.find(route => interaction.customId.startsWith(route.prefix));
-            if (route && acceptsComponent(interaction, route.accepts)) {
-                await runCommandComponent(route, interaction, client);
-                return;
-            }
-        }
-
-        // Handle Community Hub Button Interactions
-        if (interaction.customId?.startsWith('community_page_') && interaction.isButton()) {
-            const command = client.commands.get('community');
-            const respondUnavailable = async () => {
-                try {
-                    const errorEmbed = embeds.error('Community Unavailable', 'This community action is temporarily unavailable. Open `/community` again later.');
-                    if (interaction.replied || interaction.deferred) {
-                        await interaction.followUp({ embeds: [errorEmbed], flags: [MessageFlags.Ephemeral] });
-                    } else {
-                        await interaction.reply({ embeds: [errorEmbed], flags: [MessageFlags.Ephemeral] });
-                    }
-                } catch (deliveryError) {
-                    logger.error('Failed to send community interaction fallback:', deliveryError);
-                }
-            };
-
-            if (!command || typeof command.handleInteraction !== 'function') {
-                await respondUnavailable();
-                return;
-            }
-
-            try {
-                await command.handleInteraction(interaction, client);
-            } catch (error) {
-                logger.errorContext('Community Hub Interaction Error', error, {
-                    customId: interaction.customId,
-                    userId: interaction.user?.id,
-                    guildId: interaction.guildId
-                });
-                await respondUnavailable();
-            }
+        const commandRoute = findRoute(COMMAND_COMPONENTS, interaction);
+        if (commandRoute) {
+            await runCommandComponent(commandRoute, interaction, client);
             return;
         }
 
-        // Handle Achievement Creation Modal Submission
+        if (interaction.customId?.startsWith('community_page_') && interaction.isButton()) {
+            await runGuardedComponent(interaction, {
+                label: 'Community Hub Interaction Error',
+                title: 'Community Unavailable',
+                description: 'This community action is temporarily unavailable. Open `/community` again later.'
+            }, () => client.commands.get('community').handleInteraction(interaction, client));
+            return;
+        }
+
         if (interaction.customId === 'achievement_create_modal' && interaction.isModalSubmit()) {
             try {
                 await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
 
-                // Extract field values
                 const title = interaction.fields.getTextInputValue('achievement_title').trim();
                 const description = interaction.fields.getTextInputValue('achievement_description').trim();
                 const emoji = interaction.fields.getTextInputValue('achievement_emoji').trim();
                 const rarity = interaction.fields.getTextInputValue('achievement_rarity').trim().toLowerCase();
                 const pointsStr = interaction.fields.getTextInputValue('achievement_points').trim();
 
-                // Validate rarity
                 const validRarities = ['common', 'uncommon', 'rare', 'epic', 'legendary', 'mythic'];
                 if (!validRarities.includes(rarity)) {
                     return interaction.editReply({
@@ -254,7 +202,6 @@ module.exports = {
                     });
                 }
 
-                // Validate points
                 const points = parseInt(pointsStr);
                 if (isNaN(points) || points < 1 || points > 1000) {
                     return interaction.editReply({
@@ -262,10 +209,8 @@ module.exports = {
                     });
                 }
 
-                // Generate achievement ID from title
                 const achievementId = `custom_${interaction.guild.id}_${title.toLowerCase().replace(/[^a-z0-9]/g, '_').substring(0, 50)}`;
 
-                // Check if achievement with this ID already exists
                 const existing = await dbLog.select('customAchievements',
                     () => db.select()
                         .from(customAchievements)
@@ -286,7 +231,6 @@ module.exports = {
                     });
                 }
 
-                // Create the custom achievement
                 await dbLog.insert('customAchievements',
                     () => db.insert(customAchievements).values({
                         guildId: interaction.guild.id,
@@ -306,11 +250,6 @@ module.exports = {
                     }),
                     { guildId: interaction.guild.id, achievementId, createdBy: interaction.user.id }
                 );
-
-                // Invalidate achievement cache
-                if (client.activityStreakService) {
-                    client.activityStreakService.achievementManager.invalidateCache();
-                }
 
                 const embed = embeds.success(
                     '✨ Custom Achievement Created!',
@@ -333,17 +272,13 @@ module.exports = {
 
             } catch (error) {
                 logger.error('Error creating custom achievement:', error);
-                const errorEmbed = embeds.error('Creation Failed', 'An error occurred while creating the achievement.');
-                if (interaction.deferred || interaction.replied) {
-                    await interaction.editReply({ embeds: [errorEmbed] });
-                } else {
-                    await interaction.reply({ embeds: [errorEmbed], flags: [MessageFlags.Ephemeral] });
-                }
+                await safeReply(interaction, {
+                    embeds: [embeds.error('Creation Failed', 'An error occurred while creating the achievement.')], flags: [MessageFlags.Ephemeral]
+                });
             }
             return;
         }
 
-        // Handle Context Menu Commands (User & Message)
         if (interaction.isUserContextMenuCommand() || interaction.isMessageContextMenuCommand()) {
             const menu = client.contextMenus.get(interaction.commandName);
 
@@ -352,9 +287,6 @@ module.exports = {
                 return;
             }
 
-            // Same security pipeline as slash commands
-
-            // 1. DM Check
             const isDM = !interaction.guild;
             const dmAllowed = menu.data.dm_permission !== false;
 
@@ -365,9 +297,7 @@ module.exports = {
                 });
             }
 
-            // 2. Permission checks (if in guild)
             if (interaction.guild && menu.permissions) {
-                const { checkUserPermissions } = require('../utils/permissions');
                 const { allowed, error } = await checkUserPermissions(interaction, menu);
 
                 if (!allowed) {
@@ -378,62 +308,25 @@ module.exports = {
                 }
             }
 
-            // 3. Cooldown (if defined)
             if (menu.cooldown) {
-                const { cooldowns } = client;
-                if (!cooldowns.has(menu.data.name)) {
-                    cooldowns.set(menu.data.name, new Collection());
+                const cooldownEnds = cooldownEnd(client.cooldowns, menu.data.name, interaction.user.id, menu.cooldown);
+                if (cooldownEnds) {
+                    return interaction.reply({
+                        embeds: [embeds.warn('Cooldown Active', `Please wait, you can use this again <t:${cooldownEnds}:R>.`)],
+                        flags: [MessageFlags.Ephemeral]
+                    });
                 }
-
-                const now = Date.now();
-                const timestamps = cooldowns.get(menu.data.name);
-                const cooldownAmount = menu.cooldown * 1000;
-
-                if (timestamps.has(interaction.user.id)) {
-                    const expirationTime = timestamps.get(interaction.user.id) + cooldownAmount;
-
-                    if (now < expirationTime) {
-                        const expiredTimestamp = Math.round(expirationTime / 1000);
-                        return interaction.reply({
-                            embeds: [embeds.warn('Cooldown Active', `Please wait, you can use this again <t:${expiredTimestamp}:R>.`)],
-                            flags: [MessageFlags.Ephemeral]
-                        });
-                    }
-                }
-
-                timestamps.set(interaction.user.id, now);
-                setTimeout(() => timestamps.delete(interaction.user.id), cooldownAmount);
+                startCooldown(client.cooldowns, menu.data.name, interaction.user.id, menu.cooldown);
             }
 
-            // 4. Auto-defer if long-running
             if (menu.longRunning) {
                 await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
             }
 
-            // 5. Execute
             try {
                 await menu.execute(interaction, client);
 
-                // Track context menu usage for achievements
-                if (client.activityStreakService && interaction.guild) {
-                    try {
-                        await client.activityStreakService.recordActivity(
-                            interaction.user.id,
-                            interaction.guild.id,
-                            'command',
-                            1
-                        );
-
-                        // Track unique command usage for Command Explorer achievement
-                        await client.activityStreakService.recordCommandUsage(
-                            interaction.user.id,
-                            interaction.guild.id,
-                            interaction.commandName
-                        );
-                    } catch (trackError) {
-                        logger.debug('Activity streak tracking error:', trackError);
-                    }
-                }
+                await trackCommandUsage(interaction, client, interaction.commandName);
             } catch (error) {
                 logger.errorContext(`Error executing context menu: ${interaction.commandName}`, error, {
                     menuName: interaction.commandName,
@@ -442,14 +335,8 @@ module.exports = {
                     targetType: interaction.targetType
                 });
 
-                const errorMessage = embeds.error('Error', 'An unexpected error occurred while processing this action.');
-
                 try {
-                    if (interaction.replied || interaction.deferred) {
-                        await interaction.followUp({ embeds: [errorMessage], flags: [MessageFlags.Ephemeral] });
-                    } else {
-                        await interaction.reply({ embeds: [errorMessage], flags: [MessageFlags.Ephemeral] });
-                    }
+                    await sendError(interaction, { embeds: [embeds.error('Error', 'An unexpected error occurred while processing this action.')] });
                 } catch (replyError) {
                     // Interaction expired or already handled - log but don't crash
                     logger.debug(`Could not send error response: ${replyError.message}`);
@@ -468,9 +355,6 @@ module.exports = {
             return;
         }
 
-        // --- SECURITY & EDGE CASES ---
-
-        // 1. Guild Only Restriction (Check data.dm_permission if undefined, default to true for slash commands)
         const isDM = !interaction.guild;
         const dmAllowed = command.data.dm_permission !== false;
 
@@ -481,7 +365,6 @@ module.exports = {
             });
         }
 
-        // 2. Bot Permission Verification (Only if in a guild)
         if (interaction.guild) {
             const botMember = interaction.guild.members.me;
             const commandPermissions = typeof command.botPermissions === 'function'
@@ -493,7 +376,7 @@ module.exports = {
             if (missing.length) {
                 try {
                     return await interaction.reply({
-                        content: `❌ I need ${missing.map(permission => `"${BOT_PERMISSION_NAMES.get(permission) || permission}"`).join(', ')} in this channel.`,
+                        content: `❌ I need ${getPermissionNames(missing).map(name => `"${name.replace(/([a-z])([A-Z])/g, '$1 $2')}"`).join(', ')} in this channel.`,
                         flags: [MessageFlags.Ephemeral]
                     });
                 } catch (e) {
@@ -503,7 +386,6 @@ module.exports = {
             }
         }
 
-        // 3. Developer Only Check
         if (command.devOnly && !config.developers.includes(interaction.user.id)) {
             return interaction.reply({
                 embeds: [embeds.error('Access Denied', 'This command is restricted to bot developers.')],
@@ -511,9 +393,7 @@ module.exports = {
             });
         }
 
-        // 4. Permission Checks (Modular)
         if (interaction.guild) {
-            const { checkUserPermissions } = require('../utils/permissions');
             const { allowed, error } = await checkUserPermissions(interaction, command);
 
             if (!allowed) {
@@ -524,27 +404,13 @@ module.exports = {
             }
         }
 
-        // 5. Cooldown Logic
-        const { cooldowns } = client;
-        if (!cooldowns.has(command.data.name)) {
-            cooldowns.set(command.data.name, new Collection());
-        }
-
-        const now = Date.now();
-        const timestamps = cooldowns.get(command.data.name);
-        const defaultCooldownDuration = 3;
-        const cooldownAmount = (command.cooldown ?? defaultCooldownDuration) * 1000;
-
-        if (timestamps.has(interaction.user.id)) {
-            const expirationTime = timestamps.get(interaction.user.id) + cooldownAmount;
-
-            if (now < expirationTime) {
-                const expiredTimestamp = Math.round(expirationTime / 1000);
-                return interaction.reply({
-                    embeds: [embeds.warn('Cooldown Active', `Please wait, you can use this command again <t:${expiredTimestamp}:R>.`)],
-                    flags: [MessageFlags.Ephemeral]
-                });
-            }
+        const cooldownSeconds = command.cooldown ?? DEFAULT_COOLDOWN_SECONDS;
+        const cooldownEnds = cooldownEnd(client.cooldowns, command.data.name, interaction.user.id, cooldownSeconds);
+        if (cooldownEnds) {
+            return interaction.reply({
+                embeds: [embeds.warn('Cooldown Active', `Please wait, you can use this command again <t:${cooldownEnds}:R>.`)],
+                flags: [MessageFlags.Ephemeral]
+            });
         }
 
         const throughput = client.commandRateLimiter?.consume(interaction.user.id, interaction.guildId);
@@ -555,9 +421,6 @@ module.exports = {
             });
         }
 
-        // --- AUTHORIZED EXECUTION START ---
-
-        // 5a. Interaction Deferral
         // Defer before non-critical writes so slow SQLite/disk I/O cannot expire
         // the Discord interaction token for long-running commands.
         if (command.longRunning) {
@@ -585,10 +448,8 @@ module.exports = {
             logger.error(`Failed to update user stats: ${error}`);
         }
 
-        timestamps.set(interaction.user.id, now);
-        setTimeout(() => timestamps.delete(interaction.user.id), cooldownAmount);
+        startCooldown(client.cooldowns, command.data.name, interaction.user.id, cooldownSeconds);
 
-        // 7. Execution
         const commandPath = [
             interaction.commandName,
             interaction.options.getSubcommandGroup(false),
@@ -597,47 +458,12 @@ module.exports = {
         try {
             await command.execute(interaction, client);
 
-            // 8. Activity Streak Tracking (only on successful command execution)
-            if (client.activityStreakService && interaction.guild) {
-                try {
-                    await client.activityStreakService.recordActivity(
-                        interaction.user.id,
-                        interaction.guild.id,
-                        'command',
-                        1
-                    );
-
-                    // Command Explorer counts each subcommand: there are too few top-level commands to reach 50
-                    await client.activityStreakService.recordCommandUsage(
-                        interaction.user.id,
-                        interaction.guild.id,
-                        commandPath
-                    );
-                } catch (trackError) {
-                    logger.error('Activity streak tracking error:', trackError);
-                    // Don't crash on tracking errors, just log
-                }
-            }
+            await trackCommandUsage(interaction, client, commandPath);
         } catch (error) {
-            // Extract options for context (avoid sensitive data)
-            const options = {};
-            try {
-                interaction.options.data.forEach(opt => {
-                    if (opt.type === 1) { // Subcommand
-                        opt.options?.forEach(o => {
-                            options[o.name] = o.value;
-                        });
-                    } else if (opt.type === 2) { // Subcommand Group
-                        opt.options?.forEach(sub => {
-                            sub.options?.forEach(o => {
-                                options[o.name] = o.value;
-                            });
-                        });
-                    } else {
-                        options[opt.name] = opt.value;
-                    }
-                });
-            } catch { }
+            const leaves = option => option.options
+                ? option.options.flatMap(leaves)
+                : option.value === undefined ? [] : [[option.name, option.value]];
+            const options = Object.fromEntries((interaction.options.data ?? []).flatMap(leaves));
 
             logger.errorContext(`Error executing command: ${commandPath}`, error, {
                 command: commandPath,
@@ -653,11 +479,7 @@ module.exports = {
                 : embeds.error('Critical Error', 'An unexpected error occurred while executing this command. The developers have been notified.');
 
             try {
-                if (interaction.replied || interaction.deferred) {
-                    await interaction.followUp({ embeds: [errorMessage], flags: [MessageFlags.Ephemeral], allowedMentions: { parse: [] } });
-                } else {
-                    await interaction.reply({ embeds: [errorMessage], flags: [MessageFlags.Ephemeral], allowedMentions: { parse: [] } });
-                }
+                await sendError(interaction, { embeds: [errorMessage], allowedMentions: { parse: [] } });
             } catch (replyError) {
                 // Interaction expired or already handled - log but don't crash
                 logger.debug(`Could not send error response: ${replyError.message}`);

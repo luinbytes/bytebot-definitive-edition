@@ -1,7 +1,5 @@
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
 const { PermissionFlagsBits, PermissionsBitField } = require('discord.js');
+const interaction = require('./helpers/modInteraction');
 
 function moderator() {
     return {
@@ -43,34 +41,7 @@ function targetMember(guild) {
     };
 }
 
-function interaction({ guild, member, group = 'user', subcommand, values = {} }) {
-    return {
-        commandName: 'mod',
-        guild,
-        channelId: 'channel1',
-        user: member.user,
-        member,
-        options: {
-            getSubcommandGroup: jest.fn().mockReturnValue(group),
-            getSubcommand: jest.fn().mockReturnValue(subcommand),
-            getString: jest.fn(name => values[name] ?? null),
-            getInteger: jest.fn(name => values[name] ?? null),
-            getBoolean: jest.fn(name => values[name] ?? null),
-            getMember: jest.fn(name => values[name] ?? null),
-            getUser: jest.fn(name => values[name]?.user || values[name] || null),
-            getRole: jest.fn(name => values[name] ?? null),
-            getChannel: jest.fn(name => values[name] ?? null)
-        },
-        deferReply: jest.fn(function defer() { this.deferred = true; }),
-        editReply: jest.fn(),
-        reply: jest.fn(),
-        deferred: false,
-        replied: false
-    };
-}
-
 describe('core moderation workflow', () => {
-    let tempDir;
     let database;
     let mod;
     let guild;
@@ -79,8 +50,7 @@ describe('core moderation workflow', () => {
 
     beforeEach(async () => {
         jest.resetModules();
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-moderation-'));
-        process.env.DATABASE_URL = path.join(tempDir, 'sqlite.db');
+        process.env.DATABASE_URL = ':memory:';
         database = require('../src/database');
         await database.runMigrations();
         mod = require('../src/commands/moderation/mod');
@@ -107,7 +77,6 @@ describe('core moderation workflow', () => {
     afterEach(() => {
         database.sqlite.close();
         delete process.env.DATABASE_URL;
-        fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
     test('timeout creates an inspectable case that can be undone', async () => {

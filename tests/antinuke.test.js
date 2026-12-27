@@ -1,6 +1,3 @@
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
 const { AuditLogEvent, PermissionFlagsBits } = require('discord.js');
 
 function permissions(granted = true) {
@@ -74,7 +71,6 @@ function securityInteraction(guild, userId, subcommand, values = {}) {
 }
 
 describe('Greed-compatible AntiNuke', () => {
-    let tempDir;
     let database;
     let service;
     let event;
@@ -82,8 +78,7 @@ describe('Greed-compatible AntiNuke', () => {
 
     beforeEach(async () => {
         jest.resetModules();
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-antinuke-'));
-        process.env.DATABASE_URL = path.join(tempDir, 'sqlite.db');
+        process.env.DATABASE_URL = ':memory:';
         database = require('../src/database');
         await database.runMigrations();
         service = require('../src/services/antinukeService');
@@ -94,7 +89,6 @@ describe('Greed-compatible AntiNuke', () => {
     afterEach(() => {
         database.sqlite.close();
         delete process.env.DATABASE_URL;
-        fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
     function enable(module = 'channeldelete', { threshold = 2, punishment = 'strip', logChannelId = null } = {}) {
@@ -103,6 +97,17 @@ describe('Greed-compatible AntiNuke', () => {
             UPDATE antinuke_config SET enabled = 1, punishment = ?, log_channel_id = ? WHERE guild_id = 'guild1'
         `).run(punishment, logChannelId);
         service.upsertModule('guild1', module, { enabled: 1, threshold });
+    }
+
+    // An incident a worker had started applying at `applyingAt` when the bot stopped.
+    function claimApplying(guild, attacker, auditEntryId, applyingAt = 1) {
+        const claimed = service.claimIncident({
+            guildId: guild.id, actorId: attacker.id, module: 'channeldelete', auditEntryId,
+            occurredAt: Date.now(), windowSeconds: 60, threshold: 1, punishment: 'strip'
+        });
+        expect(database.sqlite.prepare('SELECT status FROM antinuke_incidents WHERE id = ?').get(claimed.id).status).toBe('pending');
+        database.sqlite.prepare("UPDATE antinuke_incidents SET status = 'applying', applying_at = ? WHERE id = ?").run(applyingAt, claimed.id);
+        return claimed;
     }
 
     test('exposes all 27 documented modules and six current punishments under /security antinuke', () => {
@@ -204,8 +209,7 @@ describe('Greed-compatible AntiNuke', () => {
     test('bans a moderator runs through ByteBot count against that moderator, not the bot', async () => {
         const { guild, attacker } = makeGuild();
         enable('ban', { threshold: 2 });
-        const { recordDelegatedAction, clearDelegations } = require('../src/services/antinukeDelegation');
-        clearDelegations();
+        const { recordDelegatedAction } = require('../src/services/antinukeDelegation');
         const botBan = (id, targetId) => ({ id, action: AuditLogEvent.MemberBanAdd, executorId: guild.members.me.id,
             targetId, createdTimestamp: Date.now(), changes: [] });
 
@@ -261,18 +265,7 @@ describe('Greed-compatible AntiNuke', () => {
     test('recovers an applying threshold claim once across concurrent startup workers', async () => {
         const { guild, attacker } = makeGuild();
         enable(undefined, { threshold: 1 });
-        const claimed = service.claimIncident({
-            guildId: guild.id,
-            actorId: attacker.id,
-            module: 'channeldelete',
-            auditEntryId: 'crashed-audit',
-            occurredAt: Date.now(),
-            windowSeconds: 60,
-            threshold: 1,
-            punishment: 'strip'
-        });
-        expect(database.sqlite.prepare('SELECT status FROM antinuke_incidents WHERE id = ?').get(claimed.id).status).toBe('pending');
-        database.sqlite.prepare("UPDATE antinuke_incidents SET status = 'applying', applying_at = 1 WHERE id = ?").run(claimed.id);
+        const claimed = claimApplying(guild, attacker, 'crashed-audit');
 
         const client = { guilds: { cache: new Map([[guild.id, guild]]), fetch: jest.fn() } };
         const [first, second] = await Promise.all([
@@ -290,12 +283,7 @@ describe('Greed-compatible AntiNuke', () => {
     test('an active applying lease blocks overlapping recovery workers', async () => {
         const { guild, attacker } = makeGuild();
         enable(undefined, { threshold: 1 });
-        const claimed = service.claimIncident({
-            guildId: guild.id, actorId: attacker.id, module: 'channeldelete', auditEntryId: 'leased-audit',
-            occurredAt: Date.now(), windowSeconds: 60, threshold: 1, punishment: 'strip'
-        });
-        database.sqlite.prepare("UPDATE antinuke_incidents SET status = 'applying', applying_at = ? WHERE id = ?")
-            .run(Date.now(), claimed.id);
+        claimApplying(guild, attacker, 'leased-audit', Date.now());
         const client = { guilds: { cache: new Map([[guild.id, guild]]), fetch: jest.fn() } };
 
         const [first, second] = await Promise.all([
@@ -313,12 +301,7 @@ describe('Greed-compatible AntiNuke', () => {
         try {
             const { guild, attacker } = makeGuild();
             enable(undefined, { threshold: 1 });
-            const claimed = service.claimIncident({
-                guildId: guild.id, actorId: attacker.id, module: 'channeldelete', auditEntryId: 'slow-audit',
-                occurredAt: Date.now(), windowSeconds: 60, threshold: 1, punishment: 'strip'
-            });
-            database.sqlite.prepare("UPDATE antinuke_incidents SET status = 'applying', applying_at = 1 WHERE id = ?")
-                .run(claimed.id);
+            const claimed = claimApplying(guild, attacker, 'slow-audit');
             let release;
             attacker.roles.remove.mockImplementation(() => new Promise(resolve => { release = resolve; }));
             const client = { guilds: { cache: new Map([[guild.id, guild]]), fetch: jest.fn() } };

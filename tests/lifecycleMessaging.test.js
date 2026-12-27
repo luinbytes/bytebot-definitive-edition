@@ -1,17 +1,12 @@
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
 const { PermissionFlagsBits, SystemChannelFlagsBitField } = require('discord.js');
 
 describe('lifecycle messaging', () => {
-    let tempDir;
     let database;
     let lifecycle;
 
     beforeEach(async () => {
         jest.resetModules();
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-lifecycle-'));
-        process.env.DATABASE_URL = path.join(tempDir, 'sqlite.db');
+        process.env.DATABASE_URL = ':memory:';
         database = require('../src/database');
         await database.runMigrations();
         lifecycle = require('../src/services/lifecycleMessageService');
@@ -20,7 +15,6 @@ describe('lifecycle messaging', () => {
     afterEach(() => {
         database.sqlite.close();
         delete process.env.DATABASE_URL;
-        fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
     function guild() {
@@ -47,6 +41,17 @@ describe('lifecycle messaging', () => {
                 id: 'user1', username: 'User', tag: 'User', createdAt: new Date('2020-01-01T00:00:00Z'),
                 displayAvatarURL: jest.fn().mockReturnValue('https://example.com/avatar.png')
             }
+        };
+    }
+
+    function lifecycleInteraction(server, group, subcommand, options = {}) {
+        return {
+            guild: server, user: { id: 'admin1' }, member: { permissions: { has: () => true } },
+            options: {
+                getSubcommandGroup: () => group, getSubcommand: () => subcommand,
+                getChannel: () => null, getString: () => null, getInteger: () => null, ...options
+            },
+            deferReply: jest.fn().mockResolvedValue({}), editReply: jest.fn().mockResolvedValue({}), reply: jest.fn().mockResolvedValue({})
         };
     }
 
@@ -279,16 +284,8 @@ describe('lifecycle messaging', () => {
     test('system controls require real Manage Guild and update Discord native settings', async () => {
         const command = require('../src/utils/lifecycleMessageCommand');
         const { value: server } = guild();
-        const interaction = {
-            guild: server, user: { id: 'admin1' },
-            member: { permissions: { has: jest.fn(permission => permission === PermissionFlagsBits.ManageGuild) } },
-            options: {
-                getSubcommandGroup: jest.fn().mockReturnValue('system'), getSubcommand: jest.fn().mockReturnValue('welcome'),
-                getBoolean: jest.fn().mockReturnValue(false), getChannel: jest.fn().mockReturnValue(null), getString: jest.fn().mockReturnValue(null),
-                getInteger: jest.fn().mockReturnValue(null)
-            },
-            reply: jest.fn().mockResolvedValue({}), deferReply: jest.fn().mockResolvedValue({}), editReply: jest.fn().mockResolvedValue({})
-        };
+        const interaction = lifecycleInteraction(server, 'system', 'welcome', { getBoolean: () => false });
+        interaction.member.permissions.has = jest.fn(permission => permission === PermissionFlagsBits.ManageGuild);
         await command.executeLifecycle(interaction);
         expect(server.setSystemChannelFlags).toHaveBeenCalledTimes(1);
         expect(server.setSystemChannelFlags.mock.calls[0][0].toArray()).toEqual(['SuppressJoinNotifications']);
@@ -314,11 +311,7 @@ describe('lifecycle messaging', () => {
     test('variables response exposes every accepted lifecycle variable', async () => {
         const command = require('../src/utils/lifecycleMessageCommand');
         const { value: server } = guild();
-        const interaction = {
-            guild: server, user: { id: 'admin1' }, member: { permissions: { has: jest.fn().mockReturnValue(true) } },
-            options: { getSubcommandGroup: () => 'welcome', getSubcommand: () => 'variables' },
-            deferReply: jest.fn(), editReply: jest.fn(), reply: jest.fn()
-        };
+        const interaction = lifecycleInteraction(server, 'welcome', 'variables');
 
         await command.executeLifecycle(interaction);
 
@@ -330,16 +323,8 @@ describe('lifecycle messaging', () => {
     test('pinned channel setup activates delivery and message requires setup', async () => {
         const command = require('../src/utils/lifecycleMessageCommand');
         const { value: server, channel } = guild();
-        const interaction = (subcommand, selectedChannel = null) => ({
-            guild: server, user: { id: 'admin1' },
-            member: { permissions: { has: jest.fn().mockReturnValue(true) } },
-            options: {
-                getSubcommandGroup: jest.fn().mockReturnValue('boost'), getSubcommand: jest.fn().mockReturnValue(subcommand),
-                getChannel: jest.fn().mockReturnValue(selectedChannel), getString: jest.fn().mockReturnValue('Thanks {user}'),
-                getInteger: jest.fn().mockReturnValue(null)
-            },
-            deferReply: jest.fn().mockResolvedValue({}), editReply: jest.fn().mockResolvedValue({}), reply: jest.fn().mockResolvedValue({})
-        });
+        const interaction = (subcommand, selectedChannel = null) => lifecycleInteraction(server, 'boost', subcommand,
+            { getChannel: () => selectedChannel, getString: () => 'Thanks {user}' });
         await command.executeLifecycle(interaction('message'));
         expect(lifecycle.getConfig(server.id, 'boost')).toBeNull();
         await command.executeLifecycle(interaction('channel', channel));
@@ -352,15 +337,7 @@ describe('lifecycle messaging', () => {
         lifecycle.setConfig(server.id, 'welcome', { channelId: 'channel1', enabled: true });
         lifecycle.setConfig(server.id, 'join_dm', { enabled: true, template: 'Direct' });
         database.sqlite.prepare("INSERT INTO join_dm_deliveries (guild_id, user_id, sent_at) VALUES ('guild1', 'user1', ?)").run(Date.now());
-        const interaction = {
-            guild: server, user: { id: 'admin1' },
-            member: { permissions: { has: jest.fn().mockReturnValue(true) } },
-            options: {
-                getSubcommandGroup: () => 'welcome', getSubcommand: () => 'reset',
-                getChannel: () => null, getString: () => null, getInteger: () => null
-            },
-            deferReply: jest.fn(), editReply: jest.fn(), reply: jest.fn()
-        };
+        const interaction = lifecycleInteraction(server, 'welcome', 'reset');
 
         await command.executeLifecycle(interaction);
 
@@ -374,14 +351,7 @@ describe('lifecycle messaging', () => {
         lifecycle.setConfig(server.id, 'boost', { channelId: channel.id, enabled: true, template: 'Boost {user}', format: 'text' });
         const target = member(server);
         target.permissions = { has: jest.fn().mockReturnValue(true) };
-        const interaction = {
-            guild: server, user: target.user, member: target,
-            options: {
-                getSubcommandGroup: () => 'boost', getSubcommand: () => 'view',
-                getChannel: () => null, getString: () => null, getInteger: () => null
-            },
-            deferReply: jest.fn(), editReply: jest.fn(), reply: jest.fn()
-        };
+        const interaction = { ...lifecycleInteraction(server, 'boost', 'view'), user: target.user, member: target };
 
         await command.executeLifecycle(interaction);
 

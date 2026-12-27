@@ -8,10 +8,6 @@ function reply(interaction, content) {
     return interaction.reply({ content, allowedMentions: SAFE_MENTIONS, flags: PRIVATE });
 }
 
-function utcDate(now = new Date()) {
-    return now.toISOString().slice(0, 10);
-}
-
 async function afk(interaction, action) {
     if (action === 'set') {
         if (await service.getAfk(interaction.user.id)) return reply(interaction, 'You are already AFK. Send a message to clear it first.');
@@ -58,7 +54,7 @@ async function diary(interaction, action) {
     if (action === 'create') {
         const entry = await service.createDiaryEntry(
             interaction.user.id,
-            utcDate(),
+            new Date().toISOString().slice(0, 10),
             interaction.options.getString('content', true)
         );
         return reply(interaction, `Diary entry #${entry.id} saved for ${entry.entryDate}.`);
@@ -88,4 +84,4 @@ async function executePersonalUtility(interaction) {
     throw new Error(`Unsupported personal utility path: ${group} ${action}`);
 }
 
-module.exports = { executePersonalUtility, utcDate };
+module.exports = { executePersonalUtility };

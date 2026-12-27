@@ -12,15 +12,6 @@ jest.mock('../src/utils/logger', () => ({
     error: jest.fn()
 }));
 
-jest.mock('../src/utils/embeds', () => ({
-    brand: jest.fn(() => ({
-        setDescription: jest.fn().mockReturnThis(),
-        addFields: jest.fn().mockReturnThis(),
-        setFooter: jest.fn().mockReturnThis()
-    })),
-    warn: jest.fn(() => ({}))
-}));
-
 jest.mock('../src/services/moderationService', () => ({ recordCompletedCase: jest.fn() }));
 jest.mock('../src/utils/moderationUtil', () => ({ validateProtectedTarget: jest.fn(() => ({ valid: true })) }));
 
@@ -30,11 +21,8 @@ function chain(result) {
     return {
         from: jest.fn().mockReturnThis(),
         where: jest.fn().mockReturnThis(),
-        orderBy: jest.fn().mockReturnThis(),
-        limit: jest.fn().mockReturnThis(),
         prepare: jest.fn().mockReturnThis(),
         get: jest.fn(() => result),
-        all: jest.fn(() => Array.isArray(result) ? result : [])
     };
 }
 
@@ -121,9 +109,7 @@ describe('Honeypot enforcement behavior', () => {
         const msg = message();
         db.select
             .mockReturnValueOnce(chain({ guildId: 'guild1', channelId: 'danger1', enabled: true, shameBoardMessageId: null }))
-            .mockReturnValueOnce(chain(null))
-            .mockReturnValueOnce(chain([]))
-            .mockReturnValue(chain([]));
+            .mockReturnValueOnce(chain(null));
         db.insert.mockReturnValue(insertChain());
 
         const handled = await handleHoneypotMessage(msg);

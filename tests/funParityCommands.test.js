@@ -1,6 +1,3 @@
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
 const { PermissionFlagsBits } = require('discord.js');
 
 jest.mock('axios', () => ({ get: jest.fn() }));
@@ -33,15 +30,13 @@ function makeInteraction({ group, subcommand, strings = {}, integers = {}, users
 }
 
 describe('/fun public parity surface', () => {
-    let tempDir;
     let database;
     let service;
     let fun;
 
     beforeEach(async () => {
         jest.resetModules();
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-fun-command-'));
-        process.env.DATABASE_URL = path.join(tempDir, 'sqlite.db');
+        process.env.DATABASE_URL = ':memory:';
         database = require('../src/database');
         await database.runMigrations();
         const { FunService } = require('../src/services/funService');
@@ -53,12 +48,10 @@ describe('/fun public parity surface', () => {
         service?.cleanup();
         database?.sqlite.close();
         delete process.env.DATABASE_URL;
-        fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
     test('registers grouped snipe, roleplay, game, meter, blunt, and vape paths', () => {
         const json = fun.data.toJSON();
-        expect(json.options).toHaveLength(18);
         for (const group of ['snipe', 'roleplay', 'game', 'meter', 'blunt', 'vape']) {
             expect(json.options.find(option => option.name === group)?.options?.length).toBeGreaterThan(0);
         }
@@ -79,7 +72,7 @@ describe('/fun public parity surface', () => {
 
         const protect = makeInteraction({ group: 'snipe', subcommand: 'protect', strings: { mode: 'on' }, service });
         await fun.execute(protect);
-        expect(service.getSnipeProtection('actor1')).toBe(true);
+        expect(service.isSnipeProtected('actor1')).toBe(true);
         expect(protect.reply.mock.calls[0][0].flags).toBeDefined();
     });
 

@@ -2,6 +2,8 @@ const { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, PermissionFl
 const { and, eq } = require('drizzle-orm');
 const { db } = require('../database');
 const { automationRules, deniedRolePermissions } = require('../database/schema');
+const { createKeyedLock } = require('../utils/guildLifecycle');
+const { configOf } = require('./automationService');
 const { RoleManager, dangerousSelfAssignPermission } = require('../utils/discordApiUtil');
 
 const BUTTON_STYLES = {
@@ -11,15 +13,11 @@ const BUTTON_STYLES = {
     danger: ButtonStyle.Danger
 };
 
-function configOf(rule) {
-    try { return JSON.parse(rule.config || '{}'); } catch { return {}; }
-}
-
-function boundedList(lines, empty) {
-    if (!lines.length) return empty;
-    const visible = [];
-    while (lines.length && `${visible.join('\n')}\n${lines[0]}`.length <= 1800) visible.push(lines.shift());
-    return `${visible.join('\n')}${lines.length ? `\n… ${lines.length} more configured.` : ''}`;
+/** Fetches a member, or returns undefined once they have left. Other errors are thrown. */
+function fetchPresentMember(guild, userId) {
+    return guild.members.fetch(userId).catch(error => {
+        if (error.code !== 10007) throw error;
+    });
 }
 
 function emojiKey(emoji) {
@@ -38,7 +36,7 @@ class RoleAutomationService {
         this.client = client;
         this.automation = automationService;
         this.boosterLists = new Map();
-        this.boosterLocks = new Map();
+        this.withBoosterLock = createKeyedLock();
     }
 
     async validateRole(guild, role, actor) {
@@ -74,20 +72,13 @@ class RoleAutomationService {
         const existing = await this.automation.get(guild.id, 'reaction-role', key);
         const reaction = await message.react(emoji);
         try {
-            const now = Date.now();
-            const saved = db.transaction(tx => {
-                const rules = tx.select().from(automationRules).where(and(
-                    eq(automationRules.guildId, guild.id), eq(automationRules.kind, 'reaction-role')
-                )).all();
+            const saved = db.transaction(() => {
+                const rules = this.automation.list(guild.id, 'reaction-role');
                 if (rules.length >= 500 && !rules.some(rule => rule.key === key)) return null;
-                return tx.insert(automationRules).values({
-                    guildId: guild.id, kind: 'reaction-role', key,
-                    config: JSON.stringify({ channelId: message.channel.id, messageId: message.id, emoji, roleId: role.id }),
-                    enabled: true, createdBy, createdAt: now, updatedAt: now
-                }).onConflictDoUpdate({
-                    target: [automationRules.guildId, automationRules.kind, automationRules.key],
-                    set: { config: JSON.stringify({ channelId: message.channel.id, messageId: message.id, emoji, roleId: role.id }), enabled: true, updatedAt: now }
-                }).returning().get();
+                return this.automation.upsert({
+                    guildId: guild.id, kind: 'reaction-role', key, createdBy,
+                    config: { channelId: message.channel.id, messageId: message.id, emoji, roleId: role.id }
+                });
             });
             if (!saved) throw new Error('This server has reached the 500 reaction-role limit.');
             return saved;
@@ -111,10 +102,9 @@ class RoleAutomationService {
         const config = configOf(rule);
         const member = await reaction.message.guild.members.fetch(user.id).catch(() => null);
         if (!member) return;
-        const result = adding
+        return adding
             ? await RoleManager.addRole(member, config.roleId, { reason: 'Reaction role', logContext: 'reaction-role', selfAssign: true })
             : await RoleManager.removeRole(member, config.roleId, { reason: 'Reaction role removed', logContext: 'reaction-role' });
-        return result;
     }
 
     async addButtonRole({ guild, messageLink, role, actor, style = 'secondary', emoji, label, createdBy }) {
@@ -195,21 +185,6 @@ class RoleAutomationService {
         });
     }
 
-    async withBoosterLock(key, work) {
-        const previous = this.boosterLocks.get(key) || Promise.resolve();
-        let release;
-        const gate = new Promise(resolve => { release = resolve; });
-        const tail = previous.then(() => gate);
-        this.boosterLocks.set(key, tail);
-        await previous;
-        try {
-            return await work();
-        } finally {
-            release();
-            if (this.boosterLocks.get(key) === tail) this.boosterLocks.delete(key);
-        }
-    }
-
     async reconcileBooster(rule) {
         const guild = this.client.guilds.cache.get(rule.guildId);
         if (!guild) throw new Error('Guild is temporarily unavailable');
@@ -221,24 +196,12 @@ class RoleAutomationService {
             await this.automation.remove(guild.id, 'booster-role', rule.key);
             return false;
         }
-        let role = config.roleId && guild.roles.cache.get(config.roleId);
-        if (config.roleId && !role) {
-            try {
-                role = await guild.roles.fetch(config.roleId);
-            } catch (error) {
-                if (error.code !== 10011) throw error;
-            }
-        }
+        const role = config.roleId && (guild.roles.cache.get(config.roleId) || await guild.roles.fetch(config.roleId));
         if (!role) {
             await this.automation.remove(guild.id, 'booster-role', rule.key);
             return false;
         }
-        let member;
-        try {
-            member = await guild.members.fetch(rule.key);
-        } catch (error) {
-            if (error.code !== 10007) throw error;
-        }
+        const member = await fetchPresentMember(guild, rule.key);
         if (config.pendingGrant && member?.premiumSince) {
             if (!member.roles.cache.has(role.id)) {
                 await this.automation.remove(guild.id, 'booster-role', rule.key);
@@ -284,12 +247,7 @@ class RoleAutomationService {
         const role = member.guild.roles.cache.get(config.roleId) || await member.guild.roles.fetch(config.roleId);
         if (config.included && role) {
             for (const userId of config.shares || []) {
-                let shared;
-                try {
-                    shared = await member.guild.members.fetch(userId);
-                } catch (error) {
-                    if (error.code !== 10007) throw error;
-                }
+                const shared = await fetchPresentMember(member.guild, userId);
                 if (shared) {
                     const removed = await RoleManager.removeRole(shared, role, { reason: 'Booster role owner stopped boosting', logContext: 'booster-role' });
                     if (!removed.success) throw new Error(removed.error);
@@ -316,4 +274,3 @@ class RoleAutomationService {
 
 module.exports = RoleAutomationService;
 module.exports.configOf = configOf;
-module.exports.boundedList = boundedList;

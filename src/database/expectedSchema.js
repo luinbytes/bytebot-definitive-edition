@@ -1,4 +1,4 @@
-const { is, SQL } = require('drizzle-orm');
+const { is } = require('drizzle-orm');
 const { getTableConfig, SQLiteTable } = require('drizzle-orm/sqlite-core');
 
 // The compatibility repair's view of the schema, derived from schema.js so there is one source of truth.
@@ -10,7 +10,7 @@ function columnDefinition(column) {
     if (column.primary) parts.push(column.autoIncrement ? 'PRIMARY KEY AUTOINCREMENT' : 'PRIMARY KEY');
     else if (column.notNull) parts.push('NOT NULL');
     const value = column.default;
-    if (column.hasDefault && value !== undefined && value !== null && !is(value, SQL)) {
+    if (column.hasDefault) {
         if (typeof value === 'boolean') parts.push(`DEFAULT ${value ? 1 : 0}`);
         else if (typeof value === 'number') parts.push(`DEFAULT ${value}`);
         else if (typeof value === 'string') parts.push(`DEFAULT '${value.replace(/'/g, "''")}'`);

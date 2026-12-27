@@ -1,18 +1,9 @@
 const Database = require('better-sqlite3');
-const { drizzle } = require('drizzle-orm/better-sqlite3');
 
-let mockDb;
 let rawSqlite;
-const mockDbProxy = {
-    insert: (...args) => mockDb.insert(...args),
-    select: (...args) => mockDb.select(...args),
-    update: (...args) => mockDb.update(...args),
-    delete: (...args) => mockDb.delete(...args)
-};
-
 const sqliteProxy = { prepare: (...args) => rawSqlite.prepare(...args) };
 
-jest.mock('../src/database', () => ({ db: mockDbProxy, sqlite: sqliteProxy }));
+jest.mock('../src/database', () => ({ sqlite: sqliteProxy }));
 
 const modactions = require('../src/commands/context-menus/modactions');
 
@@ -40,7 +31,6 @@ describe('moderation history context menu', () => {
                 (1, 'guild-a', 'target-1', 'mod-a', 'WARN', 'Guild A reason', 'completed', 1000),
                 (1, 'guild-b', 'target-1', 'mod-b', 'BAN', 'Guild B secret', 'completed', 2000);
         `);
-        mockDb = drizzle(sqlite);
     });
 
     afterEach(() => sqlite.close());

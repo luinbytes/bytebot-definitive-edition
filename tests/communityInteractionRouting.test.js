@@ -138,22 +138,6 @@ describe('community public interaction routing', () => {
         expect(client.activityStreakService.recordCommandUsage).toHaveBeenCalledWith('member-1', 'guild-1', path);
     });
 
-    test('routes the public Starboard page with the Discord client and a safe edited response', async () => {
-        const interaction = createInteraction({ id: 'community-starboard-button', type: 'button', customId: 'community_page_starboard' });
-        const client = createClient();
-        const starboardEmbed = { toJSON: () => ({ title: '⭐ Top Starred Messages' }) };
-        starboard.getTopStarboardEmbed.mockResolvedValue(starboardEmbed);
-
-        await interactionCreate.execute(interaction, client);
-
-        expect(starboard.getTopStarboardEmbed).toHaveBeenCalledWith(interaction.guild, client, 10, interaction.member);
-        expect(interaction.deferUpdate).toHaveBeenCalledTimes(1);
-        expect(interaction.editReplyPayload()).toEqual(expect.objectContaining({
-            embeds: [starboardEmbed],
-            components: expect.any(Array)
-        }));
-    });
-
     test('uses a follow-up error after a deferred community button destination fails', async () => {
         const interaction = createInteraction({ id: 'community-starboard-error', type: 'button', customId: 'community_page_starboard' });
         starboard.getTopStarboardEmbed.mockRejectedValue(new Error('starboard lookup failed'));
@@ -227,7 +211,7 @@ describe('community public interaction routing', () => {
 
         await interactionCreate.execute(interaction, { ...createClient(), [name]: service });
 
-        expect(service.handleInteraction).toHaveBeenCalledWith(interaction);
+        expect(service.handleInteraction.mock.calls[0][0]).toBe(interaction);
     });
 
     test('acknowledges long-running commands before recording command usage', async () => {
@@ -262,18 +246,6 @@ describe('community public interaction routing', () => {
         expect(execute).toHaveBeenCalledTimes(1);
     });
 
-    test('routes /server community view through the server alias', async () => {
-        const interaction = createInteraction({
-            id: 'community-view', type: 'command', commandName: 'server', group: 'community', subcommand: 'view'
-        });
-
-        await interactionCreate.execute(interaction, createClient());
-
-        expect(interaction.deferReply).toHaveBeenCalledWith({ flags: expect.any(Array) });
-        expect(interaction.editReplyPayload().embeds[0].toJSON().title).toContain('Community Status');
-        expect(interaction.member.permissions.has).toHaveBeenCalledWith([PermissionFlagsBits.Administrator]);
-    });
-
     test('routes a fully configured /server community view through the admin boundary', async () => {
         const { db } = require('../src/database');
         const rowsByTable = new Map([
@@ -300,7 +272,9 @@ describe('community public interaction routing', () => {
 
         await interactionCreate.execute(interaction, createClient());
 
+        expect(interaction.deferReply).toHaveBeenCalledWith({ flags: expect.any(Array) });
         const embed = interaction.editReplyPayload().embeds[0].toJSON();
+        expect(embed.title).toContain('Community Status');
         expect(embed.fields.find(field => field.name === 'Missing Configuration').value).toBe('None');
         expect(embed.fields.find(field => field.name === 'BytePods').value).toContain('Enabled');
         expect(interaction.member.permissions.has).toHaveBeenCalledWith([PermissionFlagsBits.Administrator]);

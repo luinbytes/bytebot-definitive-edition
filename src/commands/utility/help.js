@@ -138,13 +138,9 @@ function splitText(text, limit) {
     return parts;
 }
 
-function heading(text) {
-    return text.length <= 256 ? text : `${splitText(text, 255)[0]}…`;
-}
-
 function pagesFor(book, view) {
     const content = viewContent(book, view);
-    const title = heading(content.title);
+    const title = content.title;
     const pages = [];
     let fields = [];
     // Reserve space for the footer and its final page numbers before packing fields.
@@ -153,7 +149,7 @@ function pagesFor(book, view) {
     for (const field of content.fields) {
         const values = splitText(field.value, 1024);
         for (let index = 0; index < values.length; index++) {
-            const name = heading(`${field.name}${index ? ' (continued)' : ''}`);
+            const name = `${field.name}${index ? ' (continued)' : ''}`;
             const value = values[index];
             if (fields.length === 25 || used + name.length + value.length > budget) {
                 pages.push({ title, fields });

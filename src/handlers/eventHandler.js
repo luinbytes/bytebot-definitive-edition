@@ -13,14 +13,11 @@ async function execute(event, client, args, eventName = event.name) {
             : event.execute(...args, client));
     } catch (error) {
         logger.error(`Event handler ${eventName} failed:`, error);
-        return undefined;
     }
 }
 
 module.exports = async (client) => {
     const eventFiles = await glob('src/events/**/*.js');
-
-    logger.info(`Found ${eventFiles.length} event files.`);
 
     for (const file of eventFiles) {
         const filePath = path.resolve(file);

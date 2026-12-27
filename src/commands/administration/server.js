@@ -5,49 +5,34 @@ const embeds = require('../../utils/embeds');
 const { addBackupGroup, executeBackup } = require('../../utils/serverBackupCommand');
 const { addPresentationGroups, executeCustomize, executeDiscovery } = require('../../utils/serverPresentationCommand');
 const { executeServerLookup } = require('../../utils/informationCommand');
+const { METRIC_CHOICES } = require('../utility/stats');
+const { MODULES } = require('../../services/eventLoggingService');
 const { executeCommunityUtilityAdmin } = require('../../utils/communityUtilityCommand');
 
-const LOG_MODULE_CHOICES = [
-    'messages', 'members', 'moderation', 'server', 'voice', 'channels',
-    'roles', 'invites', 'emojis', 'stickers', 'integrations', 'soundboard'
-].map(value => ({ name: value, value }));
+const LOG_MODULE_CHOICES = MODULES.map(value => ({ name: value, value }));
 
 const TARGETS = {
-    info: { commandName: 'serverinfo', requirePath: 'src/commands/utility/serverinfo.js' },
-    stats: { commandName: 'stats', requirePath: 'src/commands/utility/stats.js', subcommand: 'server' },
-    config: { commandName: 'config', requirePath: 'src/commands/administration/config.js' },
-    logs: { commandName: 'config', requirePath: 'src/commands/administration/config.js', map: { set: 'logs', modlog: 'logs' } },
-    starboard: { commandName: 'starboard', requirePath: 'src/commands/administration/starboard.js', map: { view: 'config' } },
-    suggestion: { commandName: 'suggestion', requirePath: 'src/commands/administration/suggestion.js', map: { top: 'leaderboard' } },
-    birthday: { commandName: 'birthday', requirePath: 'src/commands/utility/birthday.js' },
-    permissions: { commandName: 'perm', requirePath: 'src/commands/administration/perm.js' },
-    achievement: { commandName: 'achievement', requirePath: 'src/commands/administration/achievement.js', map: { roles: 'list_roles' } },
-    streak: { commandName: 'streak', requirePath: 'src/commands/utility/streak.js', map: { top: 'leaderboard' } },
-    community: { commandName: 'community-status', requirePath: 'src/commands/administration/community-status.js' }
+    info: { commandName: 'serverinfo' },
+    stats: { commandName: 'stats', subcommand: 'server' },
+    config: { commandName: 'config' },
+    logs: { commandName: 'config', map: { set: 'logs', modlog: 'logs' } },
+    starboard: { commandName: 'starboard', map: { view: 'config' } },
+    suggestion: { commandName: 'suggestion', map: { top: 'leaderboard' } },
+    birthday: { commandName: 'birthday' },
+    permissions: { commandName: 'perm' },
+    achievement: { commandName: 'achievement', map: { roles: 'list_roles' } },
+    streak: { commandName: 'streak', map: { top: 'leaderboard' } },
+    community: { commandName: 'community-status' }
 };
 
 function aliasFor(interaction) {
     const group = interaction.options.getSubcommandGroup(false);
     const subcommand = interaction.options.getSubcommand(false);
 
-    if (!group) {
-        return {
-            ...TARGETS[subcommand],
-            subcommand: TARGETS[subcommand].subcommand || null,
-            subcommandGroup: null
-        };
-    }
+    if (!group) return TARGETS[subcommand];
 
     const target = TARGETS[group];
-    const legacySubcommand = target.map?.[subcommand] || subcommand;
-    const optionValues = {};
-
-    return {
-        ...target,
-        subcommand: legacySubcommand,
-        subcommandGroup: null,
-        optionValues
-    };
+    return { ...target, subcommand: target.map?.[subcommand] || subcommand };
 }
 
 function addCommandScope(subcommand) {
@@ -69,13 +54,7 @@ const serverBuilder = new SlashCommandBuilder()
             .setDescription('View server statistics')
             .addBooleanOption(opt => opt.setName('private').setDescription('Show only to you'))
             .addIntegerOption(opt => opt.setName('days').setDescription('Analytics range in days').setMinValue(1).setMaxValue(1095))
-            .addStringOption(opt => opt.setName('metric').setDescription('Activity metric').addChoices(
-                { name: 'All activity', value: 'all' },
-                { name: 'Messages', value: 'messages' },
-                { name: 'Reactions', value: 'reactions' },
-                { name: 'Voice', value: 'voice' },
-                { name: 'Membership', value: 'membership' }
-            )))
+            .addStringOption(opt => opt.setName('metric').setDescription('Activity metric').addChoices(...METRIC_CHOICES)))
         .addSubcommandGroup(group => group.setName('role').setDescription('Role information')
             .addSubcommand(sub => sub.setName('info').setDescription('View role details')
                 .addRoleOption(opt => opt.setName('role').setDescription('Role to view')))
@@ -177,7 +156,9 @@ const serverBuilder = new SlashCommandBuilder()
             .addSubcommand(sub => sub
                 .setName('list')
                 .setDescription('List suggestions')
-                .addStringOption(opt => opt.setName('status').setDescription('Filter by status'))
+                .addStringOption(opt => opt.setName('status').setDescription('Filter by status').addChoices(
+                    { name: 'Pending', value: 'pending' }, { name: 'Approved', value: 'approved' },
+                    { name: 'Denied', value: 'denied' }, { name: 'Implemented', value: 'implemented' }))
                 .addIntegerOption(opt => opt.setName('limit').setDescription('Suggestions to show').setMinValue(1).setMaxValue(25)))
             .addSubcommand(sub => sub
                 .setName('top')
@@ -290,7 +271,10 @@ const serverBuilder = new SlashCommandBuilder()
             .addSubcommand(sub => sub
                 .setName('top')
                 .setDescription('View streak leaderboard')
-                .addStringOption(opt => opt.setName('type').setDescription('Leaderboard type'))))
+                .addStringOption(opt => opt.setName('type').setDescription('Leaderboard type').addChoices(
+                    { name: 'Current Streak', value: 'current' }, { name: 'Longest Streak', value: 'longest' },
+                    { name: 'Achievement Count', value: 'achievements' }, { name: 'Achievement Points', value: 'points' },
+                    { name: 'Rarest Achievements', value: 'rare' }))))
         .addSubcommandGroup(group => group
             .setName('community')
             .setDescription('Community feature controls')
@@ -378,8 +362,7 @@ module.exports = {
                 flags: [MessageFlags.Ephemeral], allowedMentions: { parse: [] }
             });
         }
-        if (interaction.options.getSubcommandGroup(false) === 'logs'
-            && !['set', 'modlog'].includes(interaction.options.getSubcommand())) {
+        if (interaction.options.getSubcommandGroup(false) === 'logs') {
             if (!client.eventLoggingService) throw new Error('Event logging service is unavailable');
             return client.eventLoggingService.execute(interaction);
         }
@@ -391,10 +374,5 @@ module.exports = {
             return executeCommunityUtilityAdmin(interaction, client);
         }
         return executeAliasCommand(interaction, client, aliasFor(interaction));
-    },
-
-    async handleInteraction(interaction, client) {
-        if (!client.eventLoggingService) throw new Error('Event logging service is unavailable');
-        return client.eventLoggingService.handleInteraction(interaction);
     }
 };

@@ -1,9 +1,4 @@
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
-
 describe('economy games and progression', () => {
-    let tempDir;
     let database;
     let service;
     let now;
@@ -12,8 +7,7 @@ describe('economy games and progression', () => {
 
     beforeEach(async () => {
         jest.resetModules();
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-economy-progression-'));
-        process.env.DATABASE_URL = path.join(tempDir, 'sqlite.db');
+        process.env.DATABASE_URL = ':memory:';
         database = require('../src/database');
         await database.runMigrations();
         const { EconomyService } = require('../src/services/economyService');
@@ -41,15 +35,16 @@ describe('economy games and progression', () => {
     afterEach(() => {
         database?.sqlite.close();
         delete process.env.DATABASE_URL;
-        fs.rmSync(tempDir, { recursive: true, force: true });
     });
+
+    const ledger = () => database.sqlite.prepare("SELECT * FROM economy_ledger WHERE user_id = 'user1' ORDER BY id").all();
 
     test('settles one-shot games once through the shared ledger at the table payout', () => {
         draws.push(0);
         expect(service.playGame({ guildId: 'guild1', userId: 'user1', game: 'coinflip', bet: 100, choice: 'heads' }))
             .toMatchObject({ status: 'won', bet: 100, credit: 200, net: 100 });
         expect(service.balance({ guildId: 'guild1', userId: 'user1' }).wallet).toBe(20100);
-        expect(service.history({ guildId: 'guild1', userId: 'user1' }).slice(-2).map(row => [row.kind, row.walletDelta]))
+        expect(ledger().slice(-2).map(row => [row.kind, row.wallet_delta]))
             .toEqual([['game_bet', -100], ['game_settlement', 200]]);
         expect(service.circulation({ guildId: 'guild1', userId: 'user1' }))
             .toMatchObject({ minted: 40200n, destroyed: 100n, circulation: 40100 });
@@ -57,13 +52,13 @@ describe('economy games and progression', () => {
 
     test('rolls back an invalid choice without consuming a wager, session or payout draw', () => {
         const player = { guildId: 'guild1', userId: 'user1' };
-        const history = service.history(player);
+        const history = ledger();
         const totals = service.circulation(player);
         draws.push(1);
         expect(() => service.playGame({ ...player, game: 'coinflip', bet: 100, choice: 'invalid' }))
             .toThrow('Choose heads or tails.');
         expect(service.balance(player).wallet).toBe(20000);
-        expect(service.history(player)).toEqual(history);
+        expect(ledger()).toEqual(history);
         expect(service.circulation(player)).toEqual(totals);
         expect(database.sqlite.prepare('SELECT COUNT(*) AS count FROM economy_game_sessions').get().count).toBe(0);
         expect(draws).toEqual([1]);
@@ -260,10 +255,10 @@ describe('economy games and progression', () => {
     test('applies the fixed laboratory upgrade and ampoule tables atomically', () => {
         service.grant({ guildId: 'guild1', actorId: 'admin1', targetId: 'user1', amount: 20000, reason: 'Test funds' });
         service.buyLab({ guildId: 'guild1', userId: 'user1', operationId: 'op-buy' });
-        expect(service.buyAmpoules({
-            guildId: 'guild1', userId: 'user1', operationId: 'op-ampoules', amount: 2
+        expect(service.updateLabPurchase({
+            guildId: 'guild1', userId: 'user1', operationId: 'op-ampoules', kind: 'ampoules', amount: 2
         })).toMatchObject({ ampoules: 3, wallet: 26000 });
-        expect(service.upgradeLab({ guildId: 'guild1', userId: 'user1', operationId: 'op-upgrade' }))
+        expect(service.updateLabPurchase({ guildId: 'guild1', userId: 'user1', operationId: 'op-upgrade', kind: 'upgrade' }))
             .toMatchObject({ level: 2, storage: 2000, wallet: 16000 });
         expect(service.labStatus({ guildId: 'guild1', userId: 'user1' })).toMatchObject({ hourly: 300, nextUpgrade: 15000 });
     });

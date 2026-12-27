@@ -164,13 +164,9 @@ function requireAdministrator(interaction) {
     }
 }
 
-function option(interaction, type, name) {
-    return interaction.options[`get${type}`](name);
-}
-
 function targetOption(interaction, action) {
-    const user = option(interaction, 'User', 'user');
-    const role = option(interaction, 'Role', 'role');
+    const user = interaction.options.getUser('user');
+    const role = interaction.options.getRole('role');
     const channel = interaction.options.getChannel?.('channel');
     const targets = [user && ['user', user.id], role && ['role', role.id], channel && ['channel', channel.id]].filter(Boolean);
     if (action !== 'list' && targets.length !== 1) throw new Error('Choose exactly one user, role, or channel.');
@@ -202,45 +198,46 @@ async function executeAntiraid(interaction) {
         const guildId = interaction.guild.id;
         const sub = interaction.options.getSubcommand();
         if (sub === 'settings') return reply(interaction, 'AntiRaid Settings', antiraidSettings(guildId));
+        const showModule = module => reply(interaction, `AntiRaid: ${module}`,
+            JSON.stringify(antiraid.upsertModule(guildId, module, {}), null, 2));
         if (sub === 'toggle') {
-            const enabled = option(interaction, 'Boolean', 'enabled');
+            const enabled = interaction.options.getBoolean('enabled');
             await recorded(interaction, 'ANTIRAID_TOGGLE', guildId, () => {
                 antiraid.ensureConfig(guildId);
                 sqlite.prepare('UPDATE antiraid_config SET enabled = ? WHERE guild_id = ?').run(Number(enabled), guildId);
             });
         } else if (sub === 'punishment') {
-            const punishment = option(interaction, 'String', 'punishment');
+            const punishment = interaction.options.getString('punishment');
             await recorded(interaction, 'ANTIRAID_PUNISHMENT', guildId, () => {
                 antiraid.ensureConfig(guildId);
                 sqlite.prepare('UPDATE antiraid_config SET punishment = ? WHERE guild_id = ?').run(punishment, guildId);
             });
         } else if (sub === 'module') {
-            const action = option(interaction, 'String', 'action');
-            const module = option(interaction, 'String', 'module');
+            const action = interaction.options.getString('action');
+            const module = interaction.options.getString('module');
             if (action === 'view') {
-                const row = antiraid.upsertModule(guildId, module, {});
-                return reply(interaction, `AntiRaid: ${module}`, JSON.stringify(row, null, 2));
+                return showModule(module);
             }
             const changes = {};
             if (['toggle', 'lockchannels', 'punishmembers'].includes(action)) {
                 if (['lockchannels', 'punishmembers'].includes(action) && module !== 'massjoin') throw new Error('That action is only supported by massjoin.');
-                const enabled = option(interaction, 'Boolean', 'enabled');
+                const enabled = interaction.options.getBoolean('enabled');
                 if (enabled == null) throw new Error('enabled is required for this action.');
                 changes[{ toggle: 'enabled', lockchannels: 'lockChannels', punishmembers: 'punishMembers' }[action]] = Number(enabled);
-            } else if (action === 'threshold') changes.threshold = option(interaction, 'Integer', 'threshold');
-            else if (action === 'window') changes.windowSeconds = option(interaction, 'Integer', 'seconds');
+            } else if (action === 'threshold') changes.threshold = interaction.options.getInteger('threshold');
+            else if (action === 'window') changes.windowSeconds = interaction.options.getInteger('seconds');
             else if (action === 'punishment') {
-                const value = option(interaction, 'String', 'punishment');
+                const value = interaction.options.getString('punishment');
                 changes.punishment = value === 'default' ? null : value;
             }
             if (Object.values(changes).some(value => value === null) && action !== 'punishment') throw new Error('The action value is required.');
             await recorded(interaction, 'ANTIRAID_MODULE', module, () => antiraid.upsertModule(guildId, module, changes));
         } else if (sub === 'username') {
-            const action = option(interaction, 'String', 'action');
-            const pattern = option(interaction, 'String', 'pattern')?.trim().toLowerCase();
+            const action = interaction.options.getString('action');
+            const pattern = interaction.options.getString('pattern')?.trim().toLowerCase();
             if (action === 'list') return listRules(interaction, 'AntiRaid Username Patterns', 'antiraid_username_patterns', guildId, 'pattern');
             if (action === 'punishment') {
-                const punishment = option(interaction, 'String', 'punishment');
+                const punishment = interaction.options.getString('punishment');
                 if (!punishment) throw new Error('punishment is required.');
                 await recorded(interaction, 'ANTIRAID_USERNAME_PUNISHMENT', guildId, () => {
                     antiraid.ensureConfig(guildId);
@@ -254,31 +251,30 @@ async function executeAntiraid(interaction) {
                         if (count >= 1000) throw new Error('Username patterns have reached their 1000 entry limit.');
                         sqlite.prepare(`
                             INSERT INTO antiraid_username_patterns (guild_id, pattern, punishment, created_at) VALUES (?, ?, ?, ?)
-                        `).run(guildId, pattern, option(interaction, 'String', 'punishment'), Date.now());
+                        `).run(guildId, pattern, interaction.options.getString('punishment'), Date.now());
                     }
                     else sqlite.prepare('DELETE FROM antiraid_username_patterns WHERE guild_id = ? AND pattern = ?').run(guildId, pattern);
                 });
             }
         } else if (sub === 'massmention' || sub === 'unverifiedbots') {
-            const action = option(interaction, 'String', 'action');
+            const action = interaction.options.getString('action');
             const module = sub === 'massmention' ? 'massmention' : 'unverifiedbots';
             if (action === 'view') {
-                const row = antiraid.upsertModule(guildId, module, {});
-                return reply(interaction, `AntiRaid: ${module}`, JSON.stringify(row, null, 2));
+                return showModule(module);
             }
             if (action === 'toggle') {
-                const enabled = option(interaction, 'Boolean', 'enabled');
+                const enabled = interaction.options.getBoolean('enabled');
                 if (enabled == null) throw new Error('enabled is required.');
                 await recorded(interaction, `ANTIRAID_${module.toUpperCase()}_TOGGLE`, module,
                     () => antiraid.upsertModule(guildId, module, { enabled: Number(enabled) }));
             } else if (action === 'threshold') {
                 if (module !== 'massmention') throw new Error('Unverified-bot detection does not use a threshold.');
-                const threshold = option(interaction, 'Integer', 'threshold');
+                const threshold = interaction.options.getInteger('threshold');
                 if (threshold == null) throw new Error('threshold is required.');
                 await recorded(interaction, 'ANTIRAID_MASSMENTION_THRESHOLD', module,
                     () => antiraid.upsertModule(guildId, module, { threshold }));
             } else if (action === 'punishment') {
-                const punishment = option(interaction, 'String', 'punishment');
+                const punishment = interaction.options.getString('punishment');
                 if (!punishment) throw new Error('punishment is required.');
                 await recorded(interaction, `ANTIRAID_${module.toUpperCase()}_PUNISHMENT`, module, () => {
                     antiraid.ensureConfig(guildId);
@@ -286,7 +282,7 @@ async function executeAntiraid(interaction) {
                     sqlite.prepare(`UPDATE antiraid_config SET ${column} = ? WHERE guild_id = ?`).run(punishment, guildId);
                 });
             } else if (action === 'lockdown') {
-                const seconds = option(interaction, 'Integer', 'seconds');
+                const seconds = interaction.options.getInteger('seconds');
                 if (seconds == null) throw new Error('seconds is required.');
                 await recorded(interaction, 'ANTIRAID_MASSMENTION_LOCKDOWN', module, () => {
                     antiraid.ensureConfig(guildId);
@@ -294,7 +290,7 @@ async function executeAntiraid(interaction) {
                 });
             }
         } else if (sub === 'lockdown') {
-            const enabled = option(interaction, 'Boolean', 'enabled');
+            const enabled = interaction.options.getBoolean('enabled');
             await lockdownAll({ guild: interaction.guild, executor: interaction.member, reason: 'Manual AntiRaid lockdown', unlock: !enabled });
             antiraid.ensureConfig(guildId);
             sqlite.prepare('UPDATE antiraid_config SET lockdown_enabled = ?, lockdown_expires_at = NULL WHERE guild_id = ?').run(Number(enabled), guildId);
@@ -331,7 +327,7 @@ async function executeAutomod(interaction) {
         if (sub === 'toggle') {
             await recorded(interaction, 'AUTOMOD_TOGGLE', guildId, async () => {
                 const config = automod.ensureConfig(guildId);
-                const enabled = Number(option(interaction, 'Boolean', 'enabled'));
+                const enabled = Number(interaction.options.getBoolean('enabled'));
                 const filters = new Map(sqlite.prepare("SELECT filter, enabled FROM automod_filters WHERE guild_id = ? AND filter IN ('keywords', 'nsfw')")
                     .all(guildId).map(row => [row.filter, Boolean(row.enabled)]));
                 for (const [id, filter] of [[config.native_rule_id, 'keywords'], [config.native_nsfw_rule_id, 'nsfw']].filter(([id]) => id)) {
@@ -345,20 +341,20 @@ async function executeAutomod(interaction) {
             await recorded(interaction, 'AUTOMOD_TIMEOUT', guildId, () => {
                 automod.ensureConfig(guildId);
                 sqlite.prepare('UPDATE automod_config SET timeout_ms = ? WHERE guild_id = ?')
-                    .run(option(interaction, 'Integer', 'minutes') * 60000, guildId);
+                    .run(interaction.options.getInteger('minutes') * 60000, guildId);
             });
         } else if (sub === 'filter') {
-            const action = option(interaction, 'String', 'action');
-            const filter = option(interaction, 'String', 'filter');
+            const action = interaction.options.getString('action');
+            const filter = interaction.options.getString('filter');
             if (action === 'view') return reply(interaction, `AutoMod: ${filter}`, JSON.stringify(automod.upsertFilter(guildId, filter, {}), null, 2));
             const changes = {};
-            if (action === 'toggle') changes.enabled = Number(option(interaction, 'Boolean', 'enabled'));
+            if (action === 'toggle') changes.enabled = Number(interaction.options.getBoolean('enabled'));
             if (action === 'threshold') {
-                changes.threshold = option(interaction, 'Integer', 'threshold');
-                const secondary = option(interaction, 'Integer', 'secondary');
+                changes.threshold = interaction.options.getInteger('threshold');
+                const secondary = interaction.options.getInteger('secondary');
                 if (secondary != null) changes.secondaryThreshold = secondary;
             }
-            if (action === 'punishment') changes.action = option(interaction, 'String', 'punishment');
+            if (action === 'punishment') changes.action = interaction.options.getString('punishment');
             if (Object.values(changes).some(value => value == null)) throw new Error('The action value is required.');
             await recorded(interaction, 'AUTOMOD_FILTER', filter, async () => {
                 const row = automod.upsertFilter(guildId, filter, changes);
@@ -418,12 +414,12 @@ async function syncKeywordRule(guild) {
 }
 
 async function manageRules(interaction, kind) {
-    const action = option(interaction, 'String', 'action');
-    const value = option(interaction, 'String', 'value');
+    const action = interaction.options.getString('action');
+    const value = interaction.options.getString('value');
     const syncs = ['keyword', 'allowword'].includes(kind);
     if (action === 'list') return listRules(interaction, `AutoMod ${kind}`, 'automod_rules', interaction.guild.id, 'value', 'AND kind = ?', [kind]);
     if (action === 'clear') {
-        if (!option(interaction, 'Boolean', 'confirm')) throw new Error('Set confirm:true to clear this list.');
+        if (!interaction.options.getBoolean('confirm')) throw new Error('Set confirm:true to clear this list.');
         await recorded(interaction, `AUTOMOD_${kind.toUpperCase()}_CLEAR`, interaction.guild.id,
             async () => {
                 sqlite.prepare('DELETE FROM automod_rules WHERE guild_id = ? AND kind = ?').run(interaction.guild.id, kind);
@@ -441,26 +437,26 @@ async function manageRules(interaction, kind) {
 }
 
 async function manageRegex(interaction) {
-    const action = option(interaction, 'String', 'action');
-    const name = option(interaction, 'String', 'name')?.trim().toLowerCase();
+    const action = interaction.options.getString('action');
+    const name = interaction.options.getString('name')?.trim().toLowerCase();
     if (action === 'list') return listRules(interaction, 'AutoMod Regex', 'automod_rules', interaction.guild.id, 'name', "AND kind = 'regex'");
     if (action === 'test') {
-        if (!name || !option(interaction, 'String', 'text')) throw new Error('name and text are required.');
+        if (!name || !interaction.options.getString('text')) throw new Error('name and text are required.');
         const rule = sqlite.prepare("SELECT value FROM automod_rules WHERE guild_id = ? AND kind = 'regex' AND name = ?").get(interaction.guild.id, name);
         if (!rule) throw new Error('Regex rule not found.');
-        const result = await automod.testRegex(rule.value, option(interaction, 'String', 'text'));
+        const result = await automod.testRegex(rule.value, interaction.options.getString('text'));
         return reply(interaction, `Regex: ${name}`, result.timedOut ? 'Evaluation timed out safely.' : result.matched ? 'Matched.' : 'No match.');
     }
     if (!name) throw new Error('name is required.');
     await recorded(interaction, `AUTOMOD_REGEX_${action.toUpperCase()}`, name, async () => {
-        if (action === 'add') await automod.addRegex(interaction.guild.id, name, option(interaction, 'String', 'pattern'));
+        if (action === 'add') await automod.addRegex(interaction.guild.id, name, interaction.options.getString('pattern'));
         else sqlite.prepare("DELETE FROM automod_rules WHERE guild_id = ? AND kind = 'regex' AND name = ?").run(interaction.guild.id, name);
     });
     return reply(interaction, 'AutoMod Updated', automodSettings(interaction.guild.id));
 }
 
 async function manageExemptions(interaction, table, title) {
-    const action = option(interaction, 'String', 'action');
+    const action = interaction.options.getString('action');
     if (action === 'list') {
         const count = sqlite.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE guild_id = ?`).get(interaction.guild.id).count;
         const rows = sqlite.prepare(`SELECT target_type, target_id FROM ${table} WHERE guild_id = ? ORDER BY target_type, target_id LIMIT 50`).all(interaction.guild.id);
@@ -491,29 +487,29 @@ async function manageExemptions(interaction, table, title) {
 
 async function manageStrikes(interaction) {
     const guildId = interaction.guild.id;
-    const action = option(interaction, 'String', 'action');
+    const action = interaction.options.getString('action');
     const config = automod.ensureConfig(guildId);
     if (action === 'settings') {
         const levels = sqlite.prepare('SELECT * FROM automod_strike_levels WHERE guild_id = ? ORDER BY level').all(guildId);
         return reply(interaction, 'AutoMod Strikes', `Status: ${config.strikes_enabled ? 'on' : 'off'}\nDecay: ${config.strike_decay_hours}h\nCap: ${config.strike_cap}\n${levels.map(row => `${row.level}: ${row.action}`).join('\n') || 'No levels.'}`);
     }
     if (action === 'view' || action === 'reset') {
-        const user = option(interaction, 'User', 'user');
+        const user = interaction.options.getUser('user');
         if (!user) throw new Error('user is required.');
         if (action === 'view') return reply(interaction, 'AutoMod Strikes', `<@${user.id}> has **${automod.getActiveStrikes(guildId, user.id).count}** strikes.`);
         await recorded(interaction, 'AUTOMOD_STRIKES_RESET', user.id,
             () => sqlite.prepare('DELETE FROM automod_strikes WHERE guild_id = ? AND user_id = ?').run(guildId, user.id));
     } else if (action === 'set') {
-        const level = option(interaction, 'Integer', 'level');
-        const punishment = option(interaction, 'String', 'punishment');
+        const level = interaction.options.getInteger('level');
+        const punishment = interaction.options.getString('punishment');
         if (!level || !punishment) throw new Error('level and punishment are required.');
         await recorded(interaction, 'AUTOMOD_STRIKES_LEVEL', String(level),
-            () => automod.setStrikeLevel(guildId, level, punishment, (option(interaction, 'Integer', 'minutes') || 5) * 60000));
+            () => automod.setStrikeLevel(guildId, level, punishment, (interaction.options.getInteger('minutes') || 5) * 60000));
     } else {
         const values = {
-            toggle: ['strikes_enabled', Number(option(interaction, 'Boolean', 'enabled'))],
-            decay: ['strike_decay_hours', option(interaction, 'Integer', 'hours')],
-            cap: ['strike_cap', option(interaction, 'Integer', 'cap')]
+            toggle: ['strikes_enabled', Number(interaction.options.getBoolean('enabled'))],
+            decay: ['strike_decay_hours', interaction.options.getInteger('hours')],
+            cap: ['strike_cap', interaction.options.getInteger('cap')]
         }[action];
         if (!values || values[1] == null) throw new Error('The action value is required.');
         await recorded(interaction, `AUTOMOD_STRIKES_${action.toUpperCase()}`, guildId,
@@ -523,17 +519,17 @@ async function manageStrikes(interaction) {
 }
 
 async function cleanupRaid(interaction) {
-    if (!option(interaction, 'Boolean', 'confirm')) throw new Error('Set confirm:true to run raid cleanup.');
+    if (!interaction.options.getBoolean('confirm')) throw new Error('Set confirm:true to run raid cleanup.');
     await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
     const members = [...(await interaction.guild.members.fetch()).values()].filter(member => !antiraid.isExempt(member))
         .sort((a, b) => b.joinedTimestamp - a.joinedTimestamp);
-    const mode = option(interaction, 'String', 'mode');
+    const mode = interaction.options.getString('mode');
     const matched = mode === 'recent'
-        ? members.slice(0, option(interaction, 'Integer', 'amount') || 0)
-        : members.filter(member => member.joinedTimestamp >= Date.now() - (option(interaction, 'Integer', 'minutes') || 0) * 60000);
+        ? members.slice(0, interaction.options.getInteger('amount') || 0)
+        : members.filter(member => member.joinedTimestamp >= Date.now() - (interaction.options.getInteger('minutes') || 0) * 60000);
     const selected = matched.slice(0, 1000);
     if (!selected.length) throw new Error('No members matched the cleanup selection.');
-    const action = option(interaction, 'String', 'punishment').toUpperCase();
+    const action = interaction.options.getString('punishment').toUpperCase();
     const failures = [];
     for (const member of selected) {
         try {
@@ -546,7 +542,7 @@ async function cleanupRaid(interaction) {
 async function manageMigration(interaction) {
     if (!interaction.guild.members.me.permissions.has(PermissionFlagsBits.ManageGuild)) throw new Error('I need Manage Server to manage Discord AutoMod rules.');
     const guildId = interaction.guild.id;
-    const action = option(interaction, 'String', 'action');
+    const action = interaction.options.getString('action');
     const config = automod.ensureConfig(guildId);
     if (action === 'unmigrate') {
         for (const id of [config.native_rule_id, config.native_nsfw_rule_id].filter(Boolean)) {

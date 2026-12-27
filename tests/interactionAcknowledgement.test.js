@@ -1,6 +1,3 @@
-const fs = require('fs');
-const path = require('path');
-
 jest.mock('../src/database', () => ({ db: {}, sqlite: { prepare: jest.fn(() => ({ get: jest.fn(), all: jest.fn(() => []) })) } }));
 jest.mock('../src/utils/bookmarkUtil', () => ({ deleteAllBookmarks: jest.fn() }));
 
@@ -8,22 +5,7 @@ const { sqlite } = require('../src/database');
 const bookmarkUtil = require('../src/utils/bookmarkUtil');
 const modactions = require('../src/commands/context-menus/modactions');
 
-function readFile(relativePath) {
-    return fs.readFileSync(path.join(__dirname, '..', relativePath), 'utf8');
-}
-
 describe('Interaction acknowledgement timing', () => {
-    test('welcome command acknowledges before loading guild configuration', () => {
-        const source = readFile('src/commands/administration/welcome.js');
-        const executeStart = source.indexOf('async execute(interaction)');
-        const executeEnd = source.indexOf('\n};', executeStart);
-        const body = source.slice(executeStart, executeEnd);
-
-        expect(body.indexOf('await interaction.deferReply')).toBeGreaterThan(-1);
-        expect(body.indexOf('await interaction.deferReply')).toBeLessThan(body.indexOf("dbLog.select('guilds'"));
-        expect(body).not.toContain('interaction.reply({');
-    });
-
     // Records when each step finishes. The acknowledgement finishes late, so work that does not wait for it comes first.
     function recorder() {
         const calls = [];

@@ -18,8 +18,6 @@ describe('Event Structural Integrity', () => {
 
             expect(event.name || event.names?.length).toBeTruthy();
 
-            // Check for 'execute' function
-            expect(event).toHaveProperty('execute');
             expect(typeof event.execute).toBe('function');
         });
     });

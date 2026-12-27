@@ -1,19 +1,14 @@
 const fs = require('fs');
 const path = require('path');
 const { drizzle } = require('drizzle-orm/better-sqlite3');
-const { getTableConfig } = require('drizzle-orm/sqlite-core');
 const { readMigrationFiles } = require('drizzle-orm/migrator');
 const Database = require('better-sqlite3');
 const schema = require('./schema');
 const { buildExpectedSchema } = require('./expectedSchema');
 const { drizzleClient } = require('../utils/runtime/drizzleClient');
-const { isValidSQLIdentifier, isValidSQLType } = require('../utils/validationUtil');
-require('dotenv').config();
-
 
 const sqlite = new Database(process.env.DATABASE_URL || 'sqlite.db');
 
-// SECURITY & PERFORMANCE: Enable database hardening
 sqlite.pragma('journal_mode = WAL'); // Write-Ahead Logging for better concurrency
 sqlite.pragma('synchronous = NORMAL'); // WAL remains consistent after a crash, but power loss can roll back recent writes.
 sqlite.pragma('temp_store = MEMORY');
@@ -26,21 +21,10 @@ const db = drizzle(drizzleClient(sqlite), { schema });
 db.$client = sqlite;
 const tableLookup = sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?");
 
-/**
- * Get current columns for a table from SQLite
- */
 function getTableColumns(tableName) {
-    try {
-        const result = sqlite.prepare(`PRAGMA table_info(${tableName})`).all();
-        return result.map(col => col.name);
-    } catch (e) {
-        return []; // Table doesn't exist
-    }
+    return sqlite.prepare(`PRAGMA table_info(${tableName})`).all().map(col => col.name);
 }
 
-/**
- * Check if a table exists
- */
 function tableExists(tableName) {
     return Boolean(tableLookup.get(tableName));
 }
@@ -238,9 +222,7 @@ function warnSkippedKey(key, groups, reason) {
 function referencedByForeignKey(tableName) {
     const inDatabase = sqlite.prepare(`SELECT 1 FROM sqlite_master AS master, pragma_foreign_key_list(master.name) AS reference
         WHERE master.type = 'table' AND reference."table" = ? COLLATE NOCASE LIMIT 1`).get(tableName);
-    const inSchema = Object.values(schema).some(table => getTableConfig(table).foreignKeys
-        .some(foreignKey => getTableConfig(foreignKey.reference().foreignTable).name === tableName));
-    return Boolean(inDatabase) || inSchema;
+    return Boolean(inDatabase);
 }
 
 /**
@@ -300,10 +282,6 @@ function fixBytepodUserSettingsTable() {
     }
 }
 
-/**
- * Validate and fix database schema before running Drizzle migrations
- * This ensures missing columns are added to prevent migration failures
- */
 // Legacy XP becomes the manual adjustment on rows the level tracks have not touched (same as migration 0029).
 const BACKFILL_LEVEL_TRACKS = `UPDATE member_levels SET manual_adjustment = xp, level_floor = level
     WHERE text_xp = 0 AND voice_xp = 0 AND manual_adjustment = 0 AND level_floor = 0`;
@@ -313,56 +291,17 @@ function validateAndFixSchema() {
     const levelTracksMissing = tableExists('member_levels') && !getTableColumns('member_levels').includes('manual_adjustment');
 
     for (const [tableName, columns] of Object.entries(expectedSchema)) {
-        // SECURITY: Validate table name to prevent SQL injection
-        if (!isValidSQLIdentifier(tableName)) {
-            const logger = require('../utils/logger');
-            logger.error(`Invalid table name in expectedSchema: ${tableName}`);
-            continue;
-        }
-
         if (!tableExists(tableName)) {
-            // Create the entire table if it doesn't exist
-            const columnDefs = Object.entries(columns)
-                .map(([col, type]) => {
-                    // SECURITY: Validate column names and types
-                    if (!isValidSQLIdentifier(col)) {
-                        const logger = require('../utils/logger');
-                        logger.error(`Invalid column name: ${col} in table ${tableName}`);
-                        return null;
-                    }
-                    if (!isValidSQLType(type)) {
-                        const logger = require('../utils/logger');
-                        logger.error(`Invalid column type: ${type} for ${tableName}.${col}`);
-                        return null;
-                    }
-                    return `${col} ${type}`;
-                })
-                .filter(def => def !== null)
-                .join(', ');
+            const columnDefs = Object.entries(columns).map(([col, type]) => `${col} ${type}`).join(', ');
 
-            if (columnDefs) {
-                sqlite.exec(`CREATE TABLE IF NOT EXISTS ${tableName} (${columnDefs})`);
-                fixes.push(`Created table: ${tableName}`);
-            }
+            sqlite.exec(`CREATE TABLE IF NOT EXISTS ${tableName} (${columnDefs})`);
+            fixes.push(`Created table: ${tableName}`);
             continue;
         }
 
-        // Check for missing columns
         const existingColumns = getTableColumns(tableName);
 
         for (const [columnName, columnType] of Object.entries(columns)) {
-            // SECURITY: Validate column name and type before SQL execution
-            if (!isValidSQLIdentifier(columnName)) {
-                const logger = require('../utils/logger');
-                logger.error(`Invalid column name: ${columnName} in table ${tableName}`);
-                continue;
-            }
-            if (!isValidSQLType(columnType)) {
-                const logger = require('../utils/logger');
-                logger.error(`Invalid column type: ${columnType} for ${tableName}.${columnName}`);
-                continue;
-            }
-
             if (!existingColumns.includes(columnName)) {
                 // SQLite accepts constant defaults when adding columns; retain them so
                 // compatibility-created rows behave like migrated rows.
@@ -398,40 +337,25 @@ function validateAndFixSchema() {
         if (fix) fixes.push(fix);
     }
 
-    if (tableExists('birthday_role_grants')) {
-        sqlite.exec('CREATE INDEX IF NOT EXISTS birthday_role_grants_expiry_idx ON birthday_role_grants (expires_at)');
-    }
-    if (tableExists('bytepod_autowhitelist')) {
-        sqlite.exec('CREATE INDEX IF NOT EXISTS bytepod_autowhitelist_owner_idx ON bytepod_autowhitelist (user_id, guild_id, id)');
-    }
-    if (tableExists('automation_rules')) {
-        sqlite.exec('CREATE INDEX IF NOT EXISTS automation_due_idx ON automation_rules (enabled, next_run_at)');
-        sqlite.exec('CREATE INDEX IF NOT EXISTS automation_guild_kind_idx ON automation_rules (guild_id, kind)');
-    }
-    if (tableExists('tickets')) {
-        sqlite.exec('CREATE UNIQUE INDEX IF NOT EXISTS tickets_channel_unique ON tickets (channel_id) WHERE channel_id IS NOT NULL');
-        sqlite.exec('CREATE INDEX IF NOT EXISTS tickets_guild_opener_status_idx ON tickets (guild_id, opener_id, status)');
-        sqlite.exec('CREATE INDEX IF NOT EXISTS tickets_inactivity_deadline_idx ON tickets (inactivity_deadline, status)');
-    }
+    sqlite.exec('CREATE INDEX IF NOT EXISTS birthday_role_grants_expiry_idx ON birthday_role_grants (expires_at)');
+    sqlite.exec('CREATE INDEX IF NOT EXISTS bytepod_autowhitelist_owner_idx ON bytepod_autowhitelist (user_id, guild_id, id)');
+    sqlite.exec('CREATE INDEX IF NOT EXISTS automation_due_idx ON automation_rules (enabled, next_run_at)');
+    sqlite.exec('CREATE INDEX IF NOT EXISTS automation_guild_kind_idx ON automation_rules (guild_id, kind)');
+    sqlite.exec('CREATE UNIQUE INDEX IF NOT EXISTS tickets_channel_unique ON tickets (channel_id) WHERE channel_id IS NOT NULL');
+    sqlite.exec('CREATE INDEX IF NOT EXISTS tickets_guild_opener_status_idx ON tickets (guild_id, opener_id, status)');
+    sqlite.exec('CREATE INDEX IF NOT EXISTS tickets_inactivity_deadline_idx ON tickets (inactivity_deadline, status)');
     if (tableExists('ticket_actions')) sqlite.exec('CREATE INDEX IF NOT EXISTS ticket_actions_ticket_idx ON ticket_actions (ticket_id, id)');
     if (tableExists('bytepods')) sqlite.exec('CREATE INDEX IF NOT EXISTS bytepods_guild_state_idx ON bytepods (guild_id, state)');
-    if (tableExists('bytepod_active_sessions')) {
-        sqlite.exec('CREATE INDEX IF NOT EXISTS bytepod_active_sessions_user_pod_idx ON bytepod_active_sessions (user_id, pod_id)');
-        sqlite.exec('CREATE INDEX IF NOT EXISTS bytepod_active_sessions_pod_idx ON bytepod_active_sessions (pod_id)');
-    }
-    if (tableExists('bytepod_voice_stats')) {
-        sqlite.exec('CREATE INDEX IF NOT EXISTS bytepod_voice_stats_user_guild_idx ON bytepod_voice_stats (user_id, guild_id)');
-    }
+    sqlite.exec('CREATE INDEX IF NOT EXISTS bytepod_active_sessions_user_pod_idx ON bytepod_active_sessions (user_id, pod_id)');
+    sqlite.exec('CREATE INDEX IF NOT EXISTS bytepod_active_sessions_pod_idx ON bytepod_active_sessions (pod_id)');
+    sqlite.exec('CREATE INDEX IF NOT EXISTS bytepod_voice_stats_user_guild_idx ON bytepod_voice_stats (user_id, guild_id)');
     if (tableExists('member_levels')) {
-        const columns = new Set(sqlite.prepare("PRAGMA table_info('member_levels')").all().map(column => column.name));
         sqlite.exec('CREATE INDEX IF NOT EXISTS member_levels_guild_xp_idx ON member_levels (guild_id, xp, user_id)');
-        if (columns.has('text_xp')) sqlite.exec('CREATE INDEX IF NOT EXISTS member_levels_guild_text_xp_idx ON member_levels (guild_id, text_xp, xp, user_id)');
-        if (columns.has('voice_xp')) sqlite.exec('CREATE INDEX IF NOT EXISTS member_levels_guild_voice_xp_idx ON member_levels (guild_id, voice_xp, xp, user_id)');
+        sqlite.exec('CREATE INDEX IF NOT EXISTS member_levels_guild_text_xp_idx ON member_levels (guild_id, text_xp, xp, user_id)');
+        sqlite.exec('CREATE INDEX IF NOT EXISTS member_levels_guild_voice_xp_idx ON member_levels (guild_id, voice_xp, xp, user_id)');
     }
-    if (tableExists('diary_entries')) {
-        sqlite.exec('CREATE UNIQUE INDEX IF NOT EXISTS diary_entries_user_date_unique ON diary_entries (user_id, entry_date)');
-        sqlite.exec('CREATE INDEX IF NOT EXISTS diary_entries_user_date_idx ON diary_entries (user_id, entry_date)');
-    }
+    sqlite.exec('CREATE UNIQUE INDEX IF NOT EXISTS diary_entries_user_date_unique ON diary_entries (user_id, entry_date)');
+    sqlite.exec('CREATE INDEX IF NOT EXISTS diary_entries_user_date_idx ON diary_entries (user_id, entry_date)');
 
     return fixes;
 }
@@ -550,22 +474,15 @@ const runMigrations = async () => {
 
     // Older installations may predate the migration journal. Preserve their data by
     // adding missing tables/columns after the migration attempt instead of rebuilding.
-    try {
-        const fixes = validateAndFixSchema();
-        backfillLegacyWelcome();
-        if (fixes.length > 0) {
-            if (dbLoggingEnabled) {
-                logger.info('Database schema fixes applied:', 'Database');
-                fixes.forEach(fix => logger.info(`  → ${fix}`, 'Database'));
-            }
-        } else if (dbLoggingEnabled) {
-            logger.debug('Database schema is up to date', 'Database');
-        }
-    } catch (error) {
+    const fixes = validateAndFixSchema();
+    backfillLegacyWelcome();
+    if (fixes.length > 0) {
         if (dbLoggingEnabled) {
-            logger.error(`Schema validation error: ${error.message}`, 'Database');
+            logger.info('Database schema fixes applied:', 'Database');
+            fixes.forEach(fix => logger.info(`  → ${fix}`, 'Database'));
         }
-        throw error;
+    } else if (dbLoggingEnabled) {
+        logger.debug('Database schema is up to date', 'Database');
     }
 
     if (baseline?.failed) baseline = applyMigrations(BASELINE_MIGRATIONS, { legacy: false });

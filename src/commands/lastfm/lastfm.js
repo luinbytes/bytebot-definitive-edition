@@ -126,12 +126,6 @@ async function addReactions(message, account) {
     }
 }
 
-async function defer(interaction, privateReply) {
-    if (!interaction.deferred && !interaction.replied) {
-        await interaction.deferReply({ flags: privateReply ? [MessageFlags.Ephemeral] : [] });
-    }
-}
-
 module.exports = {
     data,
     cooldown: 3,
@@ -144,7 +138,7 @@ module.exports = {
         const group = interaction.options.getSubcommandGroup(false);
         const action = interaction.options.getSubcommand();
         const privateReply = group === 'account' || group === 'customize' || (group === 'library' && action === 'update');
-        await defer(interaction, privateReply);
+        await interaction.deferReply({ flags: privateReply ? [MessageFlags.Ephemeral] : [] });
 
         if (!group && action === 'now') {
             const selected = target(interaction, service);

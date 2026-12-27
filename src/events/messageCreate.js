@@ -18,7 +18,6 @@ module.exports = {
         // Ignore bot messages (prevents infinite loops)
         if (message.author.bot) return;
 
-        // Guild only (auto-responder doesn't work in DMs)
         if (!message.guild) return;
 
         // null, not undefined, if the clear fails, so a failure does not run the AFK handler for every message.
@@ -74,13 +73,11 @@ module.exports = {
             }
         }
 
-        // Auto-responder check
         if (client.autoResponderService) {
             try {
                 await client.autoResponderService.checkMessage(message);
             } catch (error) {
                 logger.error('Auto-responder error:', error);
-                // Don't crash on auto-responder errors, just log
             }
         }
 
@@ -119,7 +116,6 @@ module.exports = {
             }
         }
 
-        // Activity streak tracking
         if (client.activityStreakService) {
             try {
                 // Record the hour first: the calls below check achievements, and Perfect Day needs this hour
@@ -147,7 +143,6 @@ module.exports = {
                 }
             } catch (error) {
                 logger.error('Activity streak tracking error:', error);
-                // Don't crash on tracking errors, just log
             }
         }
     }

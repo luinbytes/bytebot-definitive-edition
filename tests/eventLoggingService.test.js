@@ -1,18 +1,13 @@
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
 const { Events, PermissionFlagsBits } = require('discord.js');
 
 describe('EventLoggingService', () => {
     let database;
     let service;
-    let tempDir;
     let now;
 
     beforeEach(async () => {
         jest.resetModules();
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-event-logs-'));
-        process.env.DATABASE_URL = path.join(tempDir, 'sqlite.db');
+        process.env.DATABASE_URL = ':memory:';
         database = require('../src/database');
         await database.runMigrations();
         now = Date.UTC(2026, 7, 24, 12);
@@ -27,7 +22,6 @@ describe('EventLoggingService', () => {
     afterEach(() => {
         database.sqlite.close();
         delete process.env.DATABASE_URL;
-        fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
     function guild(channels) {
@@ -38,12 +32,19 @@ describe('EventLoggingService', () => {
         };
     }
 
+    function seedOutbox(eventKey, status, overrides = {}) {
+        const row = { event_key: eventKey, status, guild_id: 'guild1', channel_id: 'channel1', module: 'messages',
+            payload: '{}', attempts: 1, next_attempt_at: 1, created_at: now, ...overrides };
+        const columns = Object.keys(row);
+        database.sqlite.prepare(`INSERT INTO event_log_outbox (${columns}) VALUES (${columns.map(name => `@${name}`)})`).run(row);
+    }
+
     test('same-module fan-out delivers each event once per configured channel', async () => {
         const first = { id: 'channel1', send: jest.fn().mockResolvedValue({}) };
         const second = { id: 'channel2', send: jest.fn().mockResolvedValue({}) };
         const server = guild([first, second]);
         service.client.guilds.cache.set(server.id, server);
-        service.add(server, first, 'message');
+        service.add(server, first, 'messages');
         service.add(server, second, 'messages');
 
         await service.log(server, 'messages', 'messageDelete:1', { title: 'Deleted', description: 'content' });
@@ -136,11 +137,7 @@ describe('EventLoggingService', () => {
         const channel = { id: 'channel1', send: jest.fn().mockResolvedValue({}) };
         const server = guild([channel]);
         service.client.guilds.cache.set(server.id, server);
-        database.sqlite.prepare(`
-            INSERT INTO event_log_outbox
-                (guild_id, event_key, channel_id, module, payload, attempts, next_attempt_at, status, created_at)
-            VALUES ('guild1', 'event1', 'channel1', 'messages', '{"title":"Event","description":"Body","color":"#8A2BE2"}', 1, 1, 'sending', ${now})
-        `).run();
+        seedOutbox('event1', 'sending', { payload: '{"title":"Event","description":"Body","color":"#8A2BE2"}' });
         const EventLoggingService = require('../src/services/eventLoggingService');
         const recovered = new EventLoggingService({ sqlite: database.sqlite, client: service.client, now: () => now });
         await recovered.processOutbox();
@@ -150,11 +147,7 @@ describe('EventLoggingService', () => {
     });
 
     test('startup never creates a fourth attempt for a delivery claimed on attempt three', () => {
-        database.sqlite.prepare(`
-            INSERT INTO event_log_outbox
-                (guild_id, event_key, channel_id, module, payload, attempts, next_attempt_at, status, created_at)
-            VALUES ('guild1', 'event3', 'channel1', 'messages', '{}', 3, 1, 'sending', ${now})
-        `).run();
+        seedOutbox('event3', 'sending', { attempts: 3 });
         const EventLoggingService = require('../src/services/eventLoggingService');
         new EventLoggingService({ sqlite: database.sqlite, client: service.client, now: () => now });
 
@@ -166,11 +159,7 @@ describe('EventLoggingService', () => {
         const channel = { id: 'channel1', send: jest.fn().mockResolvedValue({}) };
         const server = guild([channel]);
         service.client.guilds.cache.set(server.id, server);
-        database.sqlite.prepare(`
-            INSERT INTO event_log_outbox
-                (guild_id, event_key, channel_id, module, payload, attempts, next_attempt_at, status, created_at)
-            VALUES ('guild1', 'event2', 'channel1', 'messages', '{"title":"Event","description":"Body","color":"#8A2BE2"}', 1, 1, 'claimed', ${now})
-        `).run();
+        seedOutbox('event2', 'claimed', { payload: '{"title":"Event","description":"Body","color":"#8A2BE2"}' });
         const EventLoggingService = require('../src/services/eventLoggingService');
         const recovered = new EventLoggingService({ sqlite: database.sqlite, client: service.client, now: () => now });
 
@@ -238,14 +227,9 @@ describe('EventLoggingService', () => {
     });
 
     test('outbox retention removes terminal and stale uncertain deliveries', () => {
-        const insert = database.sqlite.prepare(`
-            INSERT INTO event_log_outbox
-                (guild_id, event_key, channel_id, module, payload, attempts, next_attempt_at, status, created_at)
-            VALUES ('guild1', ?, 'channel1', 'messages', '{}', 1, 1, ?, ?)
-        `);
-        insert.run('old-sent', 'sent', now - 31 * 86400000);
-        insert.run('old-uncertain', 'uncertain', now - 31 * 86400000);
-        insert.run('recoverable', 'uncertain', now);
+        seedOutbox('old-sent', 'sent', { created_at: now - 31 * 86400000 });
+        seedOutbox('old-uncertain', 'uncertain', { created_at: now - 31 * 86400000 });
+        seedOutbox('recoverable', 'uncertain');
 
         expect(service.pruneOutbox()).toBe(2);
         expect(database.sqlite.prepare(`SELECT event_key FROM event_log_outbox ORDER BY event_key`).all())
@@ -256,13 +240,8 @@ describe('EventLoggingService', () => {
         const channel = { id: 'channel1', send: jest.fn() };
         const server = guild([channel]);
         service.add(server, channel, 'messages');
-        const insert = database.sqlite.prepare(`
-            INSERT INTO event_log_outbox
-                (guild_id, event_key, channel_id, module, payload, attempts, next_attempt_at, status, created_at)
-            VALUES ('guild1', ?, 'channel1', 'messages', '{}', 0, ?, 'pending', ?)
-        `);
         database.sqlite.transaction(() => {
-            for (let index = 0; index < 5000; index++) insert.run(`queued:${index}`, now, now);
+            for (let index = 0; index < 5000; index++) seedOutbox(`queued:${index}`, 'pending');
         })();
 
         expect(await service.log(server, 'messages', 'overflow', {})).toBe(0);
@@ -274,13 +253,8 @@ describe('EventLoggingService', () => {
         const server = guild([channel]);
         service.client.guilds.cache.set(server.id, server);
         service.add(server, channel, 'messages');
-        const insert = database.sqlite.prepare(`
-            INSERT INTO event_log_outbox
-                (guild_id, event_key, channel_id, module, payload, attempts, next_attempt_at, status, created_at)
-            VALUES ('guild1', ?, 'channel1', 'messages', '{}', 1, ?, 'sent', ?)
-        `);
         database.sqlite.transaction(() => {
-            for (let index = 0; index < 5000; index++) insert.run(`delivered:${index}`, now, now);
+            for (let index = 0; index < 5000; index++) seedOutbox(`delivered:${index}`, 'sent');
         })();
 
         expect(await service.log(server, 'messages', 'after-cap', { title: 'Deleted' })).toBe(1);
@@ -292,13 +266,8 @@ describe('EventLoggingService', () => {
         const channel = { id: 'channel1', send: jest.fn().mockResolvedValue({}) };
         const server = guild([channel]);
         service.add(server, channel, 'messages');
-        const insert = database.sqlite.prepare(`
-            INSERT INTO event_log_outbox
-                (guild_id, event_key, channel_id, module, payload, attempts, next_attempt_at, status, created_at)
-            VALUES ('guild1', ?, 'channel1', 'messages', '{}', 1, ?, 'uncertain', ?)
-        `);
         database.sqlite.transaction(() => {
-            for (let index = 0; index < 5000; index++) insert.run(`uncertain:${index}`, now, now);
+            for (let index = 0; index < 5000; index++) seedOutbox(`uncertain:${index}`, 'uncertain');
         })();
 
         expect(await service.log(server, 'messages', 'during-outage', {})).toBe(0);
@@ -308,9 +277,7 @@ describe('EventLoggingService', () => {
         const channels = Array.from({ length: destinations }, (_, index) => ({ id: `channel${index}`, send: jest.fn() }));
         const server = guild(channels);
         for (const channel of channels) service.add(server, channel, 'messages');
-        database.sqlite.exec(`INSERT INTO event_log_outbox
-            (guild_id, event_key, channel_id, module, payload, status, next_attempt_at, created_at)
-            VALUES ('guild1', 'retained', 'channel0', 'messages', '{}', 'sent', 0, ${now})`);
+        seedOutbox('retained', 'sent');
         jest.spyOn(service, 'processOutbox').mockResolvedValue(0);
         const prepare = jest.spyOn(database.sqlite, 'prepare');
 
@@ -327,11 +294,8 @@ describe('EventLoggingService', () => {
         const server = guild(channels);
         for (const channel of channels) service.add(server, channel, 'messages');
         jest.spyOn(service, 'processOutbox').mockResolvedValue(0);
-        const insert = database.sqlite.prepare(`INSERT INTO event_log_outbox
-            (guild_id, event_key, channel_id, module, payload, status, next_attempt_at, created_at)
-            VALUES ('guild1', ?, 'channel0', 'messages', ?, 'pending', 0, ?)`);
         database.sqlite.transaction(() => {
-            for (let index = 0; index < 4998; index++) insert.run(`row:${index}`, '{}', now);
+            for (let index = 0; index < 4998; index++) seedOutbox(`row:${index}`, 'pending');
         })();
         expect(await service.log(server, 'messages', 'row-bound', {})).toBe(2);
         expect(database.sqlite.prepare('SELECT COUNT(*) AS count FROM event_log_outbox').get().count).toBe(5000);
@@ -340,7 +304,7 @@ describe('EventLoggingService', () => {
         await service.log(server, 'messages', 'measure', { title: 'Event', description: '🦉'.repeat(500) });
         const bytes = database.sqlite.prepare("SELECT length(CAST(payload AS BLOB)) AS bytes FROM event_log_outbox LIMIT 1").get().bytes;
         database.sqlite.exec('DELETE FROM event_log_outbox');
-        insert.run('bytes', 'x'.repeat(16 * 1024 * 1024 - 2 * bytes), now);
+        seedOutbox('bytes', 'pending', { payload: 'x'.repeat(16 * 1024 * 1024 - 2 * bytes) });
         // Rows written behind the service's back; in the bot only log() inserts, and it keeps its cache in step.
         service.backlogCache?.clear();
         expect(await service.log(server, 'messages', 'byte-bound', { title: 'Event', description: '🦉'.repeat(500) })).toBe(2);
@@ -352,10 +316,7 @@ describe('EventLoggingService', () => {
         const server = guild([{ id: 'channel1', send: jest.fn() }]);
         service.add(server, server.channels.cache.get('channel1'), 'messages');
         jest.spyOn(service, 'processOutbox').mockResolvedValue(0);
-        database.sqlite.prepare(`INSERT INTO event_log_outbox
-            (guild_id, event_key, channel_id, module, payload, status, next_attempt_at, created_at)
-            VALUES ('guild1', 'expired', 'channel1', 'messages', '{}', 'sent', 0, ?)`)
-            .run(now - 31 * 86400000);
+        seedOutbox('expired', 'sent', { created_at: now - 31 * 86400000 });
         now += 3600000;
 
         await service.log(server, 'messages', 'new', {});

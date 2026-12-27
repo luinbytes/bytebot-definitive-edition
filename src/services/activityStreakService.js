@@ -12,11 +12,12 @@ const {
 } = require('../database/schema');
 const { eq, and, or, lt, gte, isNull, desc, sql } = require('drizzle-orm');
 const { PermissionFlagsBits, escapeMarkdown } = require('discord.js');
+const { scheduleDailyUtc } = require('../utils/dailySchedule');
 const logger = require('../utils/logger');
 const embeds = require('../utils/embeds');
 const { dbLog } = require('../utils/dbLogger');
 const { fetchMember, RoleManager } = require('../utils/discordApiUtil');
-const { ACHIEVEMENT_CHAINS, CORE_ACHIEVEMENTS } = require('../data/achievementDefinitions');
+const { ACHIEVEMENT_CHAINS, ALL_ACHIEVEMENTS, CORE_ACHIEVEMENTS } = require('../data/achievementDefinitions');
 
 const NO_STREAK_COVERAGE = '';
 
@@ -34,10 +35,6 @@ for (const { id, category, checkType, criteria } of CORE_ACHIEVEMENTS) {
     else activityRules.push({ id, thresholds: Object.entries(thresholds) });
 }
 
-/**
- * Achievement Manager - Loads and caches achievement definitions from database
- * Cache expires every hour to stay fresh with any definition updates
- */
 const MISSED_ACHIEVEMENT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 class AchievementManager {
@@ -47,16 +44,10 @@ class AchievementManager {
         this.cacheExpiry = 3600000; // 1 hour in ms
     }
 
-    /**
-     * Load achievement definitions from database
-     * Includes both core achievements and custom achievements
-     * Auto-seeds achievements on first run if database is empty
-     */
     async loadDefinitions() {
         try {
             const now = Date.now();
 
-            // Return cached if still valid
             if (this.lastLoad && (now - this.lastLoad) < this.cacheExpiry) {
                 return;
             }
@@ -82,11 +73,9 @@ class AchievementManager {
                 );
             }
 
-            // Clear existing cache
             this.achievements.clear();
 
             for (const achievement of coreAchievements) {
-                // Parse JSON criteria
                 let criteria = {};
                 try {
                     criteria = JSON.parse(achievement.criteria);
@@ -94,7 +83,6 @@ class AchievementManager {
                     logger.warn(`Invalid criteria JSON for achievement ${achievement.id}`);
                 }
 
-                // Store achievement with parsed criteria
                 const achData = {
                     ...achievement,
                     criteria
@@ -111,25 +99,14 @@ class AchievementManager {
         }
     }
 
-    /**
-     * Auto-seed achievement definitions into database
-     * Called automatically on first run when database is empty
-     */
     async seedAchievements() {
         try {
-            // Clear require cache to ensure fresh data
-            const achievementPath = require.resolve('../data/achievementDefinitions');
-            delete require.cache[achievementPath];
-
-            const { ALL_ACHIEVEMENTS } = require('../data/achievementDefinitions');
-
             logger.info(`Seeding ${ALL_ACHIEVEMENTS.length} achievements...`);
 
             let inserted = 0;
 
             for (const achievement of ALL_ACHIEVEMENTS) {
                 try {
-                    // Convert string dates to Date objects for seasonal achievements
                     const achievementData = {
                         ...achievement,
                         createdAt: new Date()
@@ -143,12 +120,6 @@ class AchievementManager {
                         achievementData.endDate = new Date(achievement.endDate);
                     }
 
-                    // Debug: Check if checkType exists
-                    if (!achievementData.checkType) {
-                        logger.warn(`Achievement ${achievement.id} is missing checkType!`);
-                        logger.debug(`Achievement data: ${JSON.stringify(achievement, null, 2)}`);
-                    }
-
                     const { id: _id, createdAt: _createdAt, ...changes } = achievementData;
                     await dbLog.insert('achievementDefinitions',
                         () => db.insert(achievementDefinitions).values(achievementData)
@@ -157,10 +128,7 @@ class AchievementManager {
                     );
                     inserted++;
                 } catch (error) {
-                    // Silently skip duplicates (should never happen on first run)
-                    if (!error.message?.includes('UNIQUE constraint')) {
-                        logger.debug(`Skipped ${achievement.id}:`, error.message);
-                    }
+                    logger.debug(`Skipped ${achievement.id}:`, error.message);
                 }
             }
 
@@ -171,11 +139,6 @@ class AchievementManager {
         }
     }
 
-    /**
-     * Get achievement by ID
-     * @param {string} id - Achievement ID
-     * @returns {Object|null} - Achievement definition or null
-     */
     async getById(id, guildId) {
         await this.loadDefinitions();
         const core = this.achievements.get(id);
@@ -185,11 +148,6 @@ class AchievementManager {
         return custom.find(achievement => achievement.id === id) || null;
     }
 
-    /**
-     * Get custom achievements for a guild
-     * @param {string} guildId - Guild ID
-     * @returns {Array} - Custom achievement definitions
-     */
     async getCustomAchievements(guildId) {
         try {
             const custom = await dbLog.select('customAchievements',
@@ -203,7 +161,6 @@ class AchievementManager {
             );
 
             return custom.map(ach => {
-                // Parse JSON criteria
                 let criteria = {};
                 try {
                     criteria = ach.criteria ? JSON.parse(ach.criteria) : {};
@@ -223,19 +180,11 @@ class AchievementManager {
         }
     }
 
-    /**
-     * Check if a seasonal achievement is currently active
-     * @param {Object} achievement - Achievement definition
-     * @param {Date} checkDate - Date to check (defaults to now)
-     * @returns {boolean} - True if achievement is active/available
-     */
     isSeasonalActive(achievement, checkDate = new Date()) {
-        // Non-seasonal achievements are always active
         if (!achievement.seasonal) {
             return true;
         }
 
-        // If no date range specified, treat as inactive
         if (!achievement.startDate || !achievement.endDate) {
             logger.warn(`Seasonal achievement ${achievement.id} missing date range`);
             return false;
@@ -278,53 +227,26 @@ class AchievementManager {
 
         return now >= eventStart && now <= eventEnd;
     }
-
-    /**
-     * Check if an achievement can be awarded (respects seasonal windows)
-     * @param {string} achievementId - Achievement ID to check
-     * @param {Date} checkDate - Date to check (defaults to now)
-     * @returns {boolean} - True if achievement can currently be awarded
-     */
-    async canAward(achievementId, checkDate = new Date()) {
-        const achievement = await this.getById(achievementId);
-
-        if (!achievement) {
-            logger.warn(`Achievement ${achievementId} not found`);
-            return false;
-        }
-
-        // For seasonal achievements, check if active
-        if (achievement.seasonal) {
-            return this.isSeasonalActive(achievement, checkDate);
-        }
-
-        // Non-seasonal achievements can always be awarded
-        return true;
-    }
-
-    /**
-     * Invalidate cache to force reload on next access
-     */
-    invalidateCache() {
-        this.lastLoad = null;
-    }
 }
 
-// Global achievement manager instance
+const DAILY_COUNTERS = {
+    message: 'messageCount',
+    voice: 'voiceMinutes',
+    command: 'commandsRun',
+    reaction: 'reactionsGiven',
+    channelJoin: 'channelsJoined',
+    bytepod: 'bytepodsCreated'
+};
+
 const achievementManager = new AchievementManager();
 
 class ActivityStreakService {
     constructor(client) {
         this.client = client;
-        this.checkInterval = null;
+        this.dailyCheck = null;
         this.achievementManager = achievementManager; // Expose achievement manager
     }
 
-    /**
-     * Check if achievements are enabled for a guild
-     * @param {string} guildId - Guild ID to check
-     * @returns {Promise<boolean>} - True if enabled (or not explicitly disabled), false if disabled
-     */
     async isAchievementsEnabled(guildId) {
         try {
             const guild = await dbLog.select('guilds',
@@ -335,7 +257,6 @@ class ActivityStreakService {
                 { guildId, operation: 'checkAchievementsEnabled' }
             );
 
-            // If guild record doesn't exist, or achievementsEnabled is not explicitly false, return true (enabled by default)
             return !guild || guild.achievementsEnabled !== false;
 
         } catch (error) {
@@ -345,11 +266,6 @@ class ActivityStreakService {
         }
     }
 
-    /**
-     * Check if a user has opted out of achievements globally
-     * @param {string} userId - User ID to check
-     * @returns {Promise<boolean>} - True if user has opted out, false otherwise
-     */
     async isUserOptedOut(userId) {
         try {
             const user = await dbLog.select('users',
@@ -369,58 +285,20 @@ class ActivityStreakService {
         }
     }
 
-    /**
-     * Start the daily streak checker
-     * Calculates time until next midnight UTC and sets up recurring checks
-     */
     startDailyCheck() {
-        // Calculate ms until next midnight UTC
-        const now = new Date();
-        const tomorrow = new Date(now);
-        tomorrow.setUTCHours(24, 0, 0, 0);
-        const msUntilMidnight = tomorrow - now;
+        this.dailyCheck = scheduleDailyUtc(() => this.processDailyStreaks());
+        logger.info(`Activity Streak system initialized. First check in ${Math.round(this.dailyCheck.msUntilMidnight / 60000)} minutes (at midnight UTC)`);
 
-        logger.info(`Activity Streak system initialized. First check in ${Math.round(msUntilMidnight / 60000)} minutes (at midnight UTC)`);
-
-        // Check for missed streak updates on startup
         this.checkMissedDays();
-
-        // Schedule first check at midnight
-        setTimeout(() => {
-            this.processDailyStreaks();
-
-            // Then check every 24 hours
-            this.checkInterval = setInterval(() => {
-                this.processDailyStreaks();
-            }, 86400000); // 24 hours
-        }, msUntilMidnight);
     }
 
-    /**
-     * Check if bot missed any daily checks (was offline)
-     */
     async checkMissedDays() {
         try {
-            const allStreaks = await dbLog.select('activityStreaks',
-                // Only live streaks can miss a day; reconcileMissedStreakDays skips the rest anyway.
-                () => db.select()
-                    .from(activityStreaks)
-                    .where(sql`${activityStreaks.currentStreak} > 0`),
-                { operation: 'checkMissedDays' }
-            );
-
-            const today = this.getTodayDateString();
-            let processedCount = 0;
-
-            for (const streak of allStreaks) {
-                if (await this.reconcileMissedStreakDays(streak, today)) processedCount++;
-            }
-
+            const processedCount = await this.reconcileAllStreaks('checkMissedDays');
             if (processedCount > 0) {
                 logger.success(`Processed ${processedCount} missed streak check(s)`);
             }
 
-            // Check for achievements that should have been awarded
             await this.processMissedAchievements();
 
         } catch (error) {
@@ -428,10 +306,6 @@ class ActivityStreakService {
         }
     }
 
-    /**
-     * Process achievements for users who earned them while bot was down
-     * Checks all users with activity data and awards missing achievements
-     */
     async processMissedAchievements() {
         try {
             logger.info('Checking for achievements earned while bot was offline...');
@@ -445,31 +319,12 @@ class ActivityStreakService {
                     .where(gte(activityStreaks.updatedAt, since)),
                 { operation: 'processMissedAchievements' }
             );
-            const countFor = streak => db.select({ count: sql`count(*)` })
-                .from(activityAchievements)
-                .where(and(
-                    eq(activityAchievements.userId, streak.userId),
-                    eq(activityAchievements.guildId, streak.guildId)
-                ))
-                .get().count;
-
             let checkedUsers = 0;
             let awardsGranted = 0;
 
             for (const streak of allStreaks) {
                 try {
-                    const beforeCount = countFor(streak);
-
-                    // Check all achievements for this user
-                    await this.checkAllAchievements(streak.userId, streak.guildId);
-
-                    const afterCount = countFor(streak);
-
-                    const newAchievements = afterCount - beforeCount;
-                    if (newAchievements > 0) {
-                        awardsGranted += newAchievements;
-                    }
-
+                    awardsGranted += await this.checkAllAchievements(streak.userId, streak.guildId);
                     checkedUsers++;
                     // Let messages and interactions through between batches.
                     if (checkedUsers % 100 === 0) await new Promise(resolve => setImmediate(resolve));
@@ -487,20 +342,9 @@ class ActivityStreakService {
         }
     }
 
-    /**
-     * Check all achievements for a specific user
-     * Awards any achievements they've earned but haven't been granted yet
-     *
-     * This method:
-     * 1. Gets user's streak data and activity logs
-     * 2. Checks each achievement category (streak, total, cumulative, combo, meta)
-     * 3. Awards any newly-earned achievements
-     * 4. Sends DM notifications
-     * 5. Grants roles if enabled
-     */
+    /** Returns how many achievements were awarded. */
     async checkAllAchievements(userId, guildId) {
         try {
-            // Get user's streak data
             const streakData = await dbLog.select('activityStreaks',
                 () => db.select()
                     .from(activityStreaks)
@@ -514,22 +358,21 @@ class ActivityStreakService {
 
             if (!streakData) {
                 logger.debug(`No streak data for user ${userId} in guild ${guildId}`);
-                return;
+                return 0;
             }
 
             const awarded = await this.awardEligibleAchievements(userId, guildId, streakData.currentStreak, streakData.totalActiveDays);
             if (awarded > 0) {
                 logger.success(`Awarded ${awarded} achievements to user ${userId} in guild ${guildId}`);
             }
+            return awarded;
 
         } catch (error) {
             logger.error(`Error checking all achievements for user ${userId}:`, error);
+            return 0;
         }
     }
 
-    /**
-     * Process daily streak updates for all users
-     */
     async processDailyStreaks() {
         logger.info('Running daily activity streak check...');
 
@@ -538,25 +381,28 @@ class ActivityStreakService {
             // and a freeze spent below is not handed straight back.
             await this.resetMonthlyFreezes();
 
-            const allStreaks = await dbLog.select('activityStreaks',
-                // Only live streaks can miss a day; reconcileMissedStreakDays skips the rest anyway.
-                () => db.select()
-                    .from(activityStreaks)
-                    .where(sql`${activityStreaks.currentStreak} > 0`),
-                { operation: 'processDailyStreaks' }
-            );
-
-            const today = this.getTodayDateString();
-            let updatedCount = 0;
-
-            for (const streak of allStreaks) {
-                if (await this.reconcileMissedStreakDays(streak, today)) updatedCount++;
-            }
-
+            const updatedCount = await this.reconcileAllStreaks('processDailyStreaks');
             logger.success(`Daily streak check complete: ${updatedCount} streak(s) processed`);
         } catch (error) {
             logger.error('Error during daily streak check:', error);
         }
+    }
+
+    /** Returns how many streaks had missed days to settle. */
+    async reconcileAllStreaks(operation) {
+        const streaks = await dbLog.select('activityStreaks',
+            // Only live streaks can miss a day; reconcileMissedStreakDays skips the rest anyway.
+            () => db.select()
+                .from(activityStreaks)
+                .where(sql`${activityStreaks.currentStreak} > 0`),
+            { operation }
+        );
+        const today = this.getTodayDateString();
+        let count = 0;
+        for (const streak of streaks) {
+            if (await this.reconcileMissedStreakDays(streak, today)) count++;
+        }
+        return count;
     }
 
     async reconcileMissedStreakDays(streak, today) {
@@ -591,114 +437,47 @@ class ActivityStreakService {
         return result.changes > 0;
     }
 
-    /**
-     * Record activity for a user
-     * @param {string} userId - User ID
-     * @param {string} guildId - Guild ID
-     * @param {string} activityType - Type: 'message', 'voice', or 'command'
-     * @param {number} value - Amount (1 for message/command, minutes for voice)
-     */
+    /** Adds value to one of the member's daily counters. value is 1 per event, and minutes for voice. */
     async recordActivity(userId, guildId, activityType, value = 1) {
+        const field = DAILY_COUNTERS[activityType];
+        if (!field) return;
         try {
             const today = this.getTodayDateString();
-            const increment = {
-                message: { messageCount: sql`${activityLogs.messageCount} + ${value}` },
-                voice: { voiceMinutes: sql`${activityLogs.voiceMinutes} + ${value}` },
-                command: { commandsRun: sql`${activityLogs.commandsRun} + ${value}` }
-            }[activityType];
-            if (!increment) return;
-
             await dbLog.insert('activityLogs',
                 () => db.insert(activityLogs)
                     .values({
                         userId,
                         guildId,
                         activityDate: today,
-                        messageCount: activityType === 'message' ? value : 0,
-                        voiceMinutes: activityType === 'voice' ? value : 0,
-                        commandsRun: activityType === 'command' ? value : 0,
+                        [field]: value,
                         updatedAt: new Date()
                     })
                     .onConflictDoUpdate({
                         target: [activityLogs.userId, activityLogs.guildId, activityLogs.activityDate],
-                        set: { ...increment, updatedAt: new Date() }
+                        set: { [field]: sql`${activityLogs[field]} + ${value}`, updatedAt: new Date() }
                     }),
                 { userId, guildId, activityDate: today, activityType }
             );
-
-            // Update streak
             await this.updateStreak(userId, guildId, today);
-
         } catch (error) {
-            logger.error(`Error recording activity for user ${userId}:`, error);
+            logger.error(`Error recording ${activityType} activity for user ${userId}:`, error);
         }
     }
 
     async recordCommittedActivity(userId, guildId) {
-        try {
-            await this.updateStreak(userId, guildId, this.getTodayDateString());
-        } catch (error) {
-            logger.error(`Error recording committed activity for user ${userId}:`, error);
-        }
+        await this.updateStreak(userId, guildId, this.getTodayDateString());
     }
 
-    /**
-     * Record a reaction given by user
-     * @param {string} userId - User ID
-     * @param {string} guildId - Guild ID
-     */
-    async recordReaction(userId, guildId) {
-        try {
-            await this.incrementDailyCounter(userId, guildId, 'reactionsGiven', activityLogs.reactionsGiven, 'reaction');
-        } catch (error) {
-            logger.error(`Error recording reaction for user ${userId}:`, error);
-        }
+    recordReaction(userId, guildId) {
+        return this.recordActivity(userId, guildId, 'reaction');
     }
 
-    /**
-     * Record a voice channel join
-     * @param {string} userId - User ID
-     * @param {string} guildId - Guild ID
-     */
-    async recordChannelJoin(userId, guildId) {
-        try {
-            await this.incrementDailyCounter(userId, guildId, 'channelsJoined', activityLogs.channelsJoined, 'channelJoin');
-        } catch (error) {
-            logger.error(`Error recording channel join for user ${userId}:`, error);
-        }
+    recordChannelJoin(userId, guildId) {
+        return this.recordActivity(userId, guildId, 'channelJoin');
     }
 
-    /**
-     * Record BytePod creation
-     * @param {string} userId - User ID
-     * @param {string} guildId - Guild ID
-     */
-    async recordBytepodCreation(userId, guildId) {
-        try {
-            await this.incrementDailyCounter(userId, guildId, 'bytepodsCreated', activityLogs.bytepodsCreated, 'bytepod');
-        } catch (error) {
-            logger.error(`Error recording BytePod creation for user ${userId}:`, error);
-        }
-    }
-
-    async incrementDailyCounter(userId, guildId, field, column, operation) {
-        const today = this.getTodayDateString();
-        await dbLog.insert('activityLogs',
-            () => db.insert(activityLogs)
-                .values({
-                    userId,
-                    guildId,
-                    activityDate: today,
-                    [field]: 1,
-                    updatedAt: new Date()
-                })
-                .onConflictDoUpdate({
-                    target: [activityLogs.userId, activityLogs.guildId, activityLogs.activityDate],
-                    set: { [field]: sql`${column} + 1`, updatedAt: new Date() }
-                }),
-            { userId, guildId, activityDate: today, operation }
-        );
-        await this.updateStreak(userId, guildId, today);
+    recordBytepodCreation(userId, guildId) {
+        return this.recordActivity(userId, guildId, 'bytepod');
     }
 
     /**
@@ -797,45 +576,6 @@ class ActivityStreakService {
         }
     }
 
-    /**
-     * Start a voice session (for marathon detection)
-     * @param {string} userId - User ID
-     * @param {string} guildId - Guild ID
-     * @param {string} channelId - Voice channel ID
-     */
-    async startVoiceSession(userId, guildId, channelId) {
-        try {
-            // This is tracked for marathon achievement detection
-            // Voice session data is stored in bytepodActiveSessions for BytePods
-            // For general voice tracking, we just record the join
-            logger.debug(`Voice session started: ${userId} in ${channelId}`);
-        } catch (error) {
-            logger.error(`Error starting voice session for user ${userId}:`, error);
-        }
-    }
-
-    /**
-     * End a voice session (calculate duration for marathon check)
-     * @param {string} userId - User ID
-     * @param {string} guildId - Guild ID
-     * @param {string} channelId - Voice channel ID
-     */
-    async endVoiceSession(userId, guildId, channelId) {
-        try {
-            // This would check session duration for marathon achievement
-            // For now, voice minutes are tracked via existing voice activity recording
-            logger.debug(`Voice session ended: ${userId} from ${channelId}`);
-        } catch (error) {
-            logger.error(`Error ending voice session for user ${userId}:`, error);
-        }
-    }
-
-    /**
-     * Update user's streak
-     * @param {string} userId - User ID
-     * @param {string} guildId - Guild ID
-     * @param {string} today - Today's date string (YYYY-MM-DD)
-     */
     async updateStreak(userId, guildId, today) {
         try {
             if (!await this.isAchievementsEnabled(guildId) || await this.isUserOptedOut(userId)) {
@@ -873,7 +613,6 @@ class ActivityStreakService {
             );
 
             if (!existing) {
-                // Create new streak record
                 const insertResult = await dbLog.insert('activityStreaks',
                     () => db.insert(activityStreaks).values({
                         userId,
@@ -895,15 +634,14 @@ class ActivityStreakService {
                     return this.updateStreak(userId, guildId, today);
                 }
 
-                // Award first achievement
-                await this.checkAndAwardAchievements(userId, guildId, 1, 1);
+                await this.awardEligibleAchievements(userId, guildId, 1, 1);
                 return;
             }
 
             if ((existing.streakCoveredThrough ?? existing.lastActivityDate) === today) {
                 // Streak and total days haven't changed, but cumulative values (messages, voice, commands)
                 // may have increased, so check for achievements that depend on cumulative totals
-                await this.checkAndAwardAchievements(
+                await this.awardEligibleAchievements(
                     userId,
                     guildId,
                     existing.currentStreak,
@@ -924,12 +662,9 @@ class ActivityStreakService {
             let newStreak = existing.currentStreak;
             let newTotalDays = existing.totalActiveDays + 1;
 
-            // Check if continuing streak
             if ((existing.streakCoveredThrough ?? existing.lastActivityDate) === yesterday) {
-                // Continuing streak
                 newStreak += 1;
             } else {
-                // Streak was broken or frozen, start new
                 newStreak = 1;
             }
 
@@ -960,53 +695,10 @@ class ActivityStreakService {
                 return this.updateStreak(userId, guildId, today);
             }
 
-            // Check for achievements
-            await this.checkAndAwardAchievements(userId, guildId, newStreak, newTotalDays);
+            await this.awardEligibleAchievements(userId, guildId, newStreak, newTotalDays);
 
         } catch (error) {
             logger.error(`Error updating streak for user ${userId}:`, error);
-        }
-    }
-
-    /**
-     * Break a user's streak
-     * @param {string} userId - User ID
-     * @param {string} guildId - Guild ID
-     */
-    async breakStreak(userId, guildId) {
-        try {
-            await dbLog.update('activityStreaks',
-                () => db.update(activityStreaks)
-                    .set({
-                        currentStreak: 0,
-                        updatedAt: new Date()
-                    })
-                    .where(and(
-                        eq(activityStreaks.userId, userId),
-                        eq(activityStreaks.guildId, guildId)
-                    )),
-                { userId, guildId, operation: 'breakStreak' }
-            );
-
-            logger.debug(`Streak broken for user ${userId} in guild ${guildId}`);
-        } catch (error) {
-            logger.error(`Error breaking streak for user ${userId}:`, error);
-        }
-    }
-
-    /**
-     * Check and award achievements across all categories
-     * Orchestrates checking for streak, total, cumulative, combo, and meta achievements
-     * @param {string} userId - User ID
-     * @param {string} guildId - Guild ID
-     * @param {number} currentStreak - Current streak value
-     * @param {number} totalDays - Total active days
-     */
-    async checkAndAwardAchievements(userId, guildId, currentStreak, totalDays) {
-        try {
-            await this.awardEligibleAchievements(userId, guildId, currentStreak, totalDays);
-        } catch (error) {
-            logger.error(`Error checking achievements for user ${userId}:`, error);
         }
     }
 
@@ -1025,34 +717,21 @@ class ActivityStreakService {
             bytepodsCreated: totals.totalBytepods
         };
 
-        let earnedIds;
-        let earnedCount;
-        try {
-            const earned = await dbLog.select('activityAchievements',
-                () => db.select({ id: activityAchievements.achievementId })
-                    .from(activityAchievements)
-                    .where(and(eq(activityAchievements.userId, userId), eq(activityAchievements.guildId, guildId))),
-                { userId, guildId, operation: 'metaCheck' }
-            );
-            earnedIds = new Set(earned.map(row => row.id));
-            earnedCount = earned.length;
-        } catch (error) {
-            logger.error(`Error checking meta achievements for user ${userId}:`, error);
-        }
+        const earned = await dbLog.select('activityAchievements',
+            () => db.select({ id: activityAchievements.achievementId })
+                .from(activityAchievements)
+                .where(and(eq(activityAchievements.userId, userId), eq(activityAchievements.guildId, guildId))),
+            { userId, guildId, operation: 'metaCheck' }
+        );
+        const earnedIds = new Set(earned.map(row => row.id));
 
         const toAward = [];
         for (const { id, thresholds } of activityRules) {
-            if (!thresholds.every(([stat, threshold]) => activity[stat] >= threshold)) continue;
-            if (earnedIds ? !earnedIds.has(id) : !await this.hasAchievement(userId, guildId, id)) {
-                toAward.push(id);
-            }
+            if (!earnedIds.has(id) && thresholds.every(([stat, threshold]) => activity[stat] >= threshold)) toAward.push(id);
         }
-
-        if (earnedIds) {
-            const count = earnedCount + toAward.length;
-            for (const { id, threshold } of metaRules) {
-                if (count >= threshold && !earnedIds.has(id)) toAward.push(id);
-            }
+        const count = earned.length + toAward.length;
+        for (const { id, threshold } of metaRules) {
+            if (count >= threshold && !earnedIds.has(id)) toAward.push(id);
         }
 
         const awarded = [];
@@ -1124,10 +803,6 @@ class ActivityStreakService {
     /**
      * Get ordered achievement-chain progress from durable achievement awards.
      * This is read-only: chains are definition views, not a second unlock ledger.
-     * @param {string} userId
-     * @param {string} guildId
-     * @param {Array} chainDefinitions - Optional definitions, primarily for callers/tests
-     * @returns {Promise<Array>}
      */
     async getAchievementChainProgress(userId, guildId, chainDefinitions = ACHIEVEMENT_CHAINS) {
         try {
@@ -1141,22 +816,11 @@ class ActivityStreakService {
                 { userId, guildId, operation: 'getAchievementChainProgress' }
             );
             const earnedIds = new Set((earned || []).map(achievement => achievement.achievementId));
-            const chains = Array.isArray(chainDefinitions) ? chainDefinitions : [];
             const progress = [];
 
-            for (const chain of chains) {
-                if (!chain?.id || !chain?.title || !Array.isArray(chain.steps) || chain.steps.length === 0) {
-                    logger.warn('Skipping invalid achievement chain definition');
-                    continue;
-                }
-
+            for (const chain of chainDefinitions) {
                 const steps = [];
                 for (const step of chain.steps) {
-                    if (!step?.achievementId) {
-                        logger.warn(`Skipping invalid step in achievement chain ${chain.id}`);
-                        continue;
-                    }
-
                     const definition = await this.achievementManager.getById(step.achievementId);
                     const available = !!definition;
                     steps.push({
@@ -1166,11 +830,6 @@ class ActivityStreakService {
                         available,
                         complete: available && earnedIds.has(step.achievementId)
                     });
-                }
-
-                if (steps.length === 0) {
-                    logger.warn(`Skipping achievement chain ${chain.id} with no valid steps`);
-                    continue;
                 }
 
                 const completedSteps = steps.filter(step => step.complete).length;
@@ -1194,13 +853,6 @@ class ActivityStreakService {
         }
     }
 
-    /**
-     * Check if user has already earned an achievement
-     * @param {string} userId - User ID
-     * @param {string} guildId - Guild ID
-     * @param {string} achievementId - Achievement ID
-     * @returns {boolean} - True if already earned
-     */
     async hasAchievement(userId, guildId, achievementId) {
         try {
             const existing = await dbLog.select('activityAchievements',
@@ -1258,12 +910,9 @@ class ActivityStreakService {
                 return null;
             }
 
-            if (achievement.seasonal) {
-                const canAward = await this.achievementManager.canAward(achievementId);
-                if (!canAward) {
-                    logger.debug(`Seasonal achievement ${achievementId} not currently active, skipping award`);
-                    return null;
-                }
+            if (achievement.seasonal && !this.achievementManager.isSeasonalActive(achievement)) {
+                logger.debug(`Seasonal achievement ${achievementId} not currently active, skipping award`);
+                return null;
             }
 
             const insertResult = await dbLog.insert('activityAchievements',
@@ -1285,20 +934,7 @@ class ActivityStreakService {
                 return null;
             }
 
-            if (achievement.grantRole) {
-                // Role-grant failures must NOT poison the award flow. The DB row
-                // is already inserted at this point — if we let an exception
-                // escape, the outer catch returns null and the batch DM loses
-                // this entry, leaving the user with a silent achievement.
-                try {
-                    await this.grantAchievementRole(userId, guildId, achievement);
-                } catch (roleErr) {
-                    logger.error(
-                        `Role grant failed for achievement ${achievementId} (user ${userId}, guild ${guildId}):`,
-                        roleErr
-                    );
-                }
-            }
+            if (achievement.grantRole) await this.grantAchievementRole(userId, guildId, achievement);
 
             logger.success(`🏆 Awarded ${achievement.title} to user ${userId}`);
             return achievement;
@@ -1311,11 +947,6 @@ class ActivityStreakService {
 
     /**
      * Award an achievement to a user and send a single-item DM.
-     * Used by /achievement award (manual) and as a back-compat shim for any
-     * caller that still wants one-shot award+notify.
-     * @param {string} userId - User ID
-     * @param {string} guildId - Guild ID
-     * @param {string} achievementId - Achievement ID
      */
     async awardAchievement(userId, guildId, achievementId, awardedBy = null) {
         const achievement = await this._awardAchievementWithoutNotify(userId, guildId, achievementId, awardedBy);
@@ -1325,13 +956,7 @@ class ActivityStreakService {
 
     /**
      * Notify user of new achievement(s).
-     * Accepts either an array of achievement ids OR an array of already-resolved
-     * achievement definition objects. Length 1 renders identical to the legacy
-     * single-DM embed; length >= 2 collapses into one combined embed.
-     *
-     * @param {string} userId
-     * @param {string} guildId
-     * @param {Array<string|Object>} achievements
+     * Takes resolved achievement definitions: one gets its own embed, two or more share one.
      */
     async notifyAchievementsBatch(userId, guildId, achievements) {
         try {
@@ -1345,17 +970,6 @@ class ActivityStreakService {
                 { guildId, operation: 'achievement-notification-preference' }
             );
             if (config?.notifyOnEarn === false) return;
-
-            const resolved = [];
-            for (const entry of achievements) {
-                if (entry && typeof entry === 'object' && entry.id) {
-                    resolved.push(entry);
-                } else if (typeof entry === 'string') {
-                    const def = await this.achievementManager.getById(entry, guildId);
-                    if (def) resolved.push(def);
-                }
-            }
-            if (resolved.length === 0) return;
 
             const user = await this.client.users.fetch(userId).catch(() => null);
             if (!user) return;
@@ -1371,16 +985,16 @@ class ActivityStreakService {
             const safeDesc = (d) => escapeMarkdown(String(d ?? '').replace(/\n+/g, ' ').trim());
 
             let embed;
-            if (resolved.length === 1) {
-                const achievement = resolved[0];
+            if (achievements.length === 1) {
+                const achievement = achievements[0];
                 embed = embeds.success(
                     `${achievement.emoji} Achievement Unlocked!`,
                     `**${safeTitle(achievement.title)}**\n${safeDesc(achievement.description)}\n\nEarned in: **${guildName}**\n\nKeep up the great work!`
                 );
             } else {
-                const lines = resolved.map(a => `${a.emoji} **${safeTitle(a.title)}** — ${safeDesc(a.description)}`);
+                const lines = achievements.map(a => `${a.emoji} **${safeTitle(a.title)}** — ${safeDesc(a.description)}`);
                 embed = embeds.success(
-                    `🏆 Achievements Unlocked! (×${resolved.length})`,
+                    `🏆 Achievements Unlocked! (×${achievements.length})`,
                     `${lines.join('\n')}\n\nEarned in: **${guildName}**\n\nKeep up the great work!`
                 );
             }
@@ -1389,61 +1003,26 @@ class ActivityStreakService {
                 logger.debug(`Could not DM achievement to user ${userId}`);
             });
 
-            if (resolved.length === 1) {
-                logger.success(`🏆 Achievement unlocked: ${resolved[0].title} for user ${userId}`);
+            if (achievements.length === 1) {
+                logger.success(`🏆 Achievement unlocked: ${achievements[0].title} for user ${userId}`);
             } else {
-                logger.success(`🏆 ${resolved.length} achievements unlocked for user ${userId}: ${resolved.map(a => a.title).join(', ')}`);
+                logger.success(`🏆 ${achievements.length} achievements unlocked for user ${userId}: ${achievements.map(a => a.title).join(', ')}`);
             }
         } catch (error) {
-            const ids = Array.isArray(achievements)
-                ? achievements.map(a => (a && typeof a === 'object') ? a.id : a).join(',')
-                : '';
+            const ids = achievements.map(a => a.id).join(',');
             logger.error(`Error notifying achievements for user ${userId} [ids=${ids}]:`, error);
         }
     }
 
-    /**
-     * Back-compat shim. Prefer notifyAchievementsBatch for new callers.
-     */
-    async notifyAchievement(userId, guildId, achievementId) {
-        await this.notifyAchievementsBatch(userId, guildId, [achievementId]);
-    }
-
-    /**
-     * Remove an achievement from a user
-     * @param {string} userId - User ID
-     * @param {string} guildId - Guild ID
-     * @param {string} achievementId - Achievement ID
-     */
     async removeAchievement(userId, guildId, achievementId) {
         try {
-            // Get achievement definition before deletion (for role cleanup)
             const achievement = await this.achievementManager.getById(achievementId, guildId);
             if (!achievement) {
                 logger.warn(`Achievement ${achievementId} not found in definitions`);
                 return;
             }
 
-            // Check if achievement exists before deletion
-            const existing = await dbLog.select('activityAchievements',
-                () => db.select()
-                    .from(activityAchievements)
-                    .where(and(
-                        eq(activityAchievements.userId, userId),
-                        eq(activityAchievements.guildId, guildId),
-                        eq(activityAchievements.achievementId, achievementId)
-                    ))
-                    .get(),
-                { userId, guildId, achievementId }
-            );
-
-            if (!existing) {
-                logger.warn(`No achievement ${achievementId} found for user ${userId}`);
-                return;
-            }
-
-            // Delete from database
-            await dbLog.delete('activityAchievements',
+            const result = await dbLog.delete('activityAchievements',
                 () => db.delete(activityAchievements)
                     .where(and(
                         eq(activityAchievements.userId, userId),
@@ -1452,8 +1031,11 @@ class ActivityStreakService {
                     )),
                 { userId, guildId, achievementId }
             );
+            if (!result.changes) {
+                logger.warn(`No achievement ${achievementId} found for user ${userId}`);
+                return;
+            }
 
-            // Remove role if achievement granted one
             if (achievement.grantRole) {
                 await this.removeAchievementRole(userId, guildId, achievement);
             }
@@ -1466,12 +1048,6 @@ class ActivityStreakService {
         }
     }
 
-    /**
-     * Remove achievement role from user
-     * @param {string} userId - User ID
-     * @param {string} guildId - Guild ID
-     * @param {Object} achievementDef - Achievement definition
-     */
     async removeAchievementRole(userId, guildId, achievementDef) {
         try {
             const guild = await this.client.guilds.fetch(guildId).catch(() => null);
@@ -1480,7 +1056,6 @@ class ActivityStreakService {
             const member = await fetchMember(guild, userId, { logContext: 'achievement-remove-role' });
             if (!member) return;
 
-            // Get role configuration
             const config = await dbLog.select('achievementRoleConfig',
                 () => db.select()
                     .from(achievementRoleConfig)
@@ -1490,7 +1065,6 @@ class ActivityStreakService {
             );
             if (config?.enabled === false) return;
 
-            // Find the achievement role
             const roleRecord = await dbLog.select('achievementRoles',
                 () => db.select()
                     .from(achievementRoles)
@@ -1507,7 +1081,6 @@ class ActivityStreakService {
             const role = await guild.roles.fetch(roleRecord.roleId).catch(() => null);
             if (!role) return;
 
-            // Remove role from member
             const removeResult = await RoleManager.removeRole(member, role, {
                 reason: `Achievement removed: ${achievementDef.title}`,
                 logContext: 'achievement-remove-role'
@@ -1522,9 +1095,6 @@ class ActivityStreakService {
         }
     }
 
-    /**
-     * Reset monthly freezes (1st of each month)
-     */
     async resetMonthlyFreezes() {
         try {
             // Idempotent: anyone not yet reset this UTC month is topped back up to one freeze (extras are kept), so a run on any day
@@ -1545,12 +1115,6 @@ class ActivityStreakService {
         }
     }
 
-    /**
-     * Get streak data for a user
-     * @param {string} userId - User ID
-     * @param {string} guildId - Guild ID
-     * @returns {Object|null} - Streak data or null if not found
-     */
     async getUserStreak(userId, guildId) {
         try {
             const streak = await dbLog.select('activityStreaks',
@@ -1568,7 +1132,6 @@ class ActivityStreakService {
                 return null;
             }
 
-            // Get achievements
             const achievements = await dbLog.select('activityAchievements',
                 () => db.select()
                     .from(activityAchievements)
@@ -1579,7 +1142,6 @@ class ActivityStreakService {
                 { userId, guildId }
             );
 
-            // Load achievement definitions
             const achievementDefs = [];
             for (const ach of achievements) {
                 const def = await this.achievementManager.getById(ach.achievementId, guildId);
@@ -1603,13 +1165,6 @@ class ActivityStreakService {
         }
     }
 
-    /**
-     * Get guild leaderboard
-     * @param {string} guildId - Guild ID
-     * @param {string} type - 'current' or 'longest'
-     * @param {number} limit - Number of results (default: 10)
-     * @returns {Array} - Leaderboard data
-     */
     async getLeaderboard(guildId, type = 'current', limit = 10) {
         try {
             const orderColumn = type === 'longest' ? activityStreaks.longestStreak : activityStreaks.currentStreak;
@@ -1630,31 +1185,11 @@ class ActivityStreakService {
         }
     }
 
-    /**
-     * Get today's date as YYYY-MM-DD string
-     * @returns {string}
-     */
     getTodayDateString() {
         const now = new Date();
         return now.toISOString().split('T')[0];
     }
 
-    /**
-     * Get yesterday's date as YYYY-MM-DD string
-     * @returns {string}
-     */
-    getYesterdayDateString() {
-        const yesterday = new Date();
-        yesterday.setUTCDate(yesterday.getUTCDate() - 1);
-        return yesterday.toISOString().split('T')[0];
-    }
-
-    /**
-     * Get number of days between two date strings
-     * @param {string} date1 - First date (YYYY-MM-DD)
-     * @param {string} date2 - Second date (YYYY-MM-DD)
-     * @returns {number} - Days difference
-     */
     getDaysBetween(date1, date2) {
         const d1 = new Date(date1);
         const d2 = new Date(date2);
@@ -1662,11 +1197,6 @@ class ActivityStreakService {
         return Math.ceil(diffTime / (1000 * 60 * 60 * 24));
     }
 
-    /**
-     * Get rarity color code for role creation
-     * @param {string} rarity - Achievement rarity
-     * @returns {number} - Hex color code
-     */
     getRarityColor(rarity) {
         const colors = {
             common: 0x95A5A6,      // Gray
@@ -1679,16 +1209,8 @@ class ActivityStreakService {
         return colors[rarity] || 0x8A2BE2; // Default to brand purple
     }
 
-    /**
-     * Get or create achievement role in guild
-     * @param {Guild} guild - Discord guild
-     * @param {Object} achievementDef - Achievement definition
-     * @param {Object} config - Guild role config
-     * @returns {Role|null} - Discord role or null on failure
-     */
     async getOrCreateAchievementRole(guild, achievementDef, config) {
         try {
-            // Check if role already exists in database
             const existingRole = await dbLog.select('achievementRoles',
                 () => db.select()
                     .from(achievementRoles)
@@ -1700,13 +1222,11 @@ class ActivityStreakService {
                 { achievementId: achievementDef.id, guildId: guild.id }
             );
 
-            // If exists and role is still in Discord, return it
             if (existingRole) {
                 const role = guild.roles.cache.get(existingRole.roleId);
                 if (role) {
                     return role;
                 } else {
-                    // Role was deleted from Discord, clean up DB
                     await dbLog.delete('achievementRoles',
                         () => db.delete(achievementRoles)
                             .where(eq(achievementRoles.id, existingRole.id)),
@@ -1716,7 +1236,6 @@ class ActivityStreakService {
                 }
             }
 
-            // Create new role
             const roleName = `${config.rolePrefix} ${achievementDef.title}`;
             const roleColor = config.useRarityColors
                 ? this.getRarityColor(achievementDef.rarity)
@@ -1730,7 +1249,6 @@ class ActivityStreakService {
                 hoist: false
             });
 
-            // Store in database
             await dbLog.insert('achievementRoles',
                 () => db.insert(achievementRoles).values({
                     achievementId: achievementDef.id,
@@ -1750,20 +1268,12 @@ class ActivityStreakService {
         }
     }
 
-    /**
-     * Grant achievement role to user
-     * @param {string} userId - User ID
-     * @param {string} guildId - Guild ID
-     * @param {Object} achievementDef - Achievement definition
-     */
     async grantAchievementRole(userId, guildId, achievementDef) {
         try {
-            // Check if achievement grants a role
             if (!achievementDef.grantRole) {
                 return;
             }
 
-            // Get guild role config
             const config = await dbLog.select('achievementRoleConfig',
                 () => db.select()
                     .from(achievementRoleConfig)
@@ -1772,28 +1282,18 @@ class ActivityStreakService {
                 { guildId }
             );
 
-            // Default config if not set
             const roleConfig = config || {
-                guildId,
                 enabled: true,
                 rolePrefix: '🏆',
                 useRarityColors: true,
-                cleanupOrphaned: true,
-                notifyOnEarn: true
             };
 
-            // Check if role rewards are enabled
             if (!roleConfig.enabled) {
                 logger.debug(`Role rewards disabled for guild ${guildId}`);
                 return;
             }
 
-            // Fetch guild and member
             const guild = await this.client.guilds.fetch(guildId);
-            if (!guild) {
-                logger.warn(`Guild ${guildId} not found for role reward`);
-                return;
-            }
 
             const member = await fetchMember(guild, userId, { logContext: 'achievement-grant-role' });
             if (!member) {
@@ -1801,13 +1301,11 @@ class ActivityStreakService {
                 return;
             }
 
-            // Check bot permissions
             if (!guild.members.me.permissions.has(PermissionFlagsBits.ManageRoles)) {
                 logger.warn(`Missing ManageRoles permission in guild ${guild.name}`);
                 return;
             }
 
-            // Get or create role
             const role = await this.getOrCreateAchievementRole(guild, achievementDef, roleConfig);
             if (!role) {
                 logger.warn(`Failed to get role for achievement ${achievementDef.id}`);
@@ -1817,7 +1315,6 @@ class ActivityStreakService {
             // Assign role (RoleManager handles hierarchy validation and duplicate check)
             const addResult = await RoleManager.addRole(member, role, {
                 reason: `Achievement earned: ${achievementDef.title}`,
-                validateHierarchy: true,
                 logContext: 'achievement-grant-role'
             });
 
@@ -1833,15 +1330,10 @@ class ActivityStreakService {
         }
     }
 
-    /**
-     * Clean up orphaned achievement roles
-     * Removes roles that were deleted from Discord or have 0 members
-     */
     async cleanupOrphanedRoles() {
         try {
             logger.info('Starting orphaned achievement role cleanup...');
 
-            // Get all guilds with cleanup enabled
             const guildsWithCleanup = await dbLog.select('achievementRoleConfig',
                 () => db.select()
                     .from(achievementRoleConfig)
@@ -1854,14 +1346,12 @@ class ActivityStreakService {
 
             for (const config of guildsWithCleanup) {
                 try {
-                    // Fetch guild
                     const guild = await this.client.guilds.fetch(config.guildId).catch(() => null);
                     if (!guild) {
                         logger.debug(`Guild ${config.guildId} not found, skipping cleanup`);
                         continue;
                     }
 
-                    // Get all achievement roles for this guild
                     const guildRoles = await dbLog.select('achievementRoles',
                         () => db.select()
                             .from(achievementRoles)
@@ -1875,7 +1365,6 @@ class ActivityStreakService {
                     for (const roleRecord of guildRoles) {
                         const discordRole = guild.roles.cache.get(roleRecord.roleId);
 
-                        // If role deleted from Discord, clean up DB
                         if (!discordRole) {
                             await dbLog.delete('achievementRoles',
                                 () => db.delete(achievementRoles)
@@ -1888,14 +1377,11 @@ class ActivityStreakService {
                             continue;
                         }
 
-                        // If role has 0 members, delete role and DB record
                         if (discordRole.members.size === 0) {
-                            // Delete from Discord
                             await discordRole.delete('Achievement role cleanup: 0 members').catch((err) => {
                                 logger.debug(`Failed to delete role ${discordRole.name}: ${err.message}`);
                             });
 
-                            // Delete from DB
                             await dbLog.delete('achievementRoles',
                                 () => db.delete(achievementRoles)
                                     .where(eq(achievementRoles.id, roleRecord.id)),
@@ -1919,19 +1405,10 @@ class ActivityStreakService {
         }
     }
 
-    /**
-     * Cleanup on shutdown
-     */
     cleanup() {
         logger.info('Cleaning up activity streak service...');
 
-        if (this.checkInterval) {
-            clearInterval(this.checkInterval);
-        }
-
-        if (this.cleanupInterval) {
-            clearInterval(this.cleanupInterval);
-        }
+        this.dailyCheck?.stop();
     }
 }
 

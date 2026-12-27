@@ -4,15 +4,12 @@
     ],
     "brand": {
         "name": "ByteBot",
-        "color": "#8A2BE2",
-        "logo": ""
+        "color": "#8A2BE2"
     },
     "colors": {
-        "primary": "#8A2BE2",
         "success": "#57F287",
         "error": "#ED4245",
-        "warning": "#FEE75C",
-        "white": "#FFFFFF"
+        "warning": "#FEE75C"
     },
     "logging": {
         "console": true,

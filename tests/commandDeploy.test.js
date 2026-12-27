@@ -22,7 +22,7 @@ jest.mock('../src/utils/commandRegistration', () => ({
 
 const logger = require('../src/utils/logger');
 const commandHandler = require('../src/handlers/commandHandler');
-const { readCommandCache, writeCommandCache, registerCommands } = require('../src/utils/commandRegistration');
+const { writeCommandCache, registerCommands } = require('../src/utils/commandRegistration');
 
 describe('command cache / deploy', () => {
     const cwd = process.cwd();
@@ -48,10 +48,16 @@ describe('command cache / deploy', () => {
         fs.rmSync(tmp, { recursive: true, force: true });
     });
 
-    test('cache JSON without hash resolves to undefined, not null', async () => {
-        fs.writeFileSync('.command-cache.json', JSON.stringify({ timestamp: 1 }));
-        expect(await readCommandCache()).toBeUndefined();
-    });
+    // A client in `count` guilds; start() runs the handler and returns its ready callback.
+    const setup = (count, home = []) => {
+        jest.useFakeTimers();
+        process.argv = [...argv, '--deploy-all'];
+        const guilds = Array.from({ length: count }, (_, i) => [`g${i}`, { id: `g${i}`, name: `Guild${i}` }]).concat(home);
+        let ready;
+        const client = { guilds: { cache: new Map(guilds) }, once: (_, cb) => { ready = cb; } };
+        const stats = { outstanding: 0, max: 0, aborted: 0 };
+        return { client, stats, start: async () => { await commandHandler(client); return ready; } };
+    };
 
     test('hashless cache + AUTO_DEPLOY=none skips registration', async () => {
         fs.writeFileSync('.command-cache.json', JSON.stringify({ timestamp: 1 }));
@@ -68,16 +74,11 @@ describe('command cache / deploy', () => {
     });
 
     test('--deploy-all: guild waiting for a slot is not timed out while queued', async () => {
-        jest.useFakeTimers();
-        process.argv = [...argv, '--deploy-all'];
-        const guilds = Array.from({ length: 5 }, (_, i) => [`g${i}`, { id: `g${i}`, name: `Guild${i}` }]);
-        let ready;
-        const client = { guilds: { cache: new Map(guilds) }, once: (_, cb) => { ready = cb; } };
+        const { start } = setup(5);
         // Every request takes 25s: the 5th starts at 25s and ends at 50s (> 30s since queued).
         mockPut.mockImplementation(() => new Promise(resolve => setTimeout(() => resolve([{}]), 25000)));
 
-        await commandHandler(client);
-        const done = ready();
+        const done = (await start())();
         await jest.advanceTimersByTimeAsync(60000);
         await done;
 
@@ -88,14 +89,10 @@ describe('command cache / deploy', () => {
     });
 
     test('--deploy-all: running request still times out after 30s', async () => {
-        jest.useFakeTimers();
-        process.argv = [...argv, '--deploy-all'];
-        let ready;
-        const client = { guilds: { cache: new Map([['g0', { id: 'g0', name: 'Guild0' }]]) }, once: (_, cb) => { ready = cb; } };
+        const { start } = setup(1);
         mockPut.mockImplementation(() => new Promise(() => {}));
 
-        await commandHandler(client);
-        const done = ready();
+        const done = (await start())();
         await jest.advanceTimersByTimeAsync(31000);
         await done;
 
@@ -103,11 +100,7 @@ describe('command cache / deploy', () => {
     });
 
     test('--deploy-all: timed-out PUTs keep their slot, so outstanding requests never exceed 4', async () => {
-        jest.useFakeTimers();
-        process.argv = [...argv, '--deploy-all'];
-        const guilds = Array.from({ length: 8 }, (_, i) => [`g${i}`, { id: `g${i}`, name: `Guild${i}` }]);
-        let ready;
-        const client = { guilds: { cache: new Map(guilds) }, once: (_, cb) => { ready = cb; } };
+        const { start } = setup(8);
         let outstanding = 0;
         let maxOutstanding = 0;
         mockPut.mockImplementation(() => {
@@ -115,8 +108,7 @@ describe('command cache / deploy', () => {
             return new Promise(resolve => setTimeout(() => { outstanding--; resolve([{}]); }, 60000));
         });
 
-        await commandHandler(client);
-        const done = ready();
+        const done = (await start())();
         await jest.advanceTimersByTimeAsync(31000);
         const loggedAt31s = logger.error.mock.calls.map(([m]) => m);
         const putsAt31s = mockPut.mock.calls.length;
@@ -135,17 +127,8 @@ describe('command cache / deploy', () => {
     });
 
     describe('--deploy-all: hung requests', () => {
-        const setup = count => {
-            // No home guild among these, so the cache-skip warn stays out of the warn counts below.
-            delete process.env.GUILD_ID;
-            jest.useFakeTimers();
-            process.argv = [...argv, '--deploy-all'];
-            const guilds = Array.from({ length: count }, (_, i) => [`g${i}`, { id: `g${i}`, name: `Guild${i}` }]);
-            let ready;
-            const client = { guilds: { cache: new Map(guilds) }, once: (_, cb) => { ready = cb; } };
-            const stats = { outstanding: 0, max: 0, aborted: 0 };
-            return { client, stats, start: async () => { await commandHandler(client); return ready; } };
-        };
+        // No home guild here, so the cache-skip warn stays out of the warn counts below.
+        beforeEach(() => { delete process.env.GUILD_ID; });
 
         test('PUTs that honor abort: all guilds TIMEOUT, outstanding <= 4, deploy resolves', async () => {
             const { stats, start } = setup(8);
@@ -203,15 +186,9 @@ describe('command cache / deploy', () => {
 
     describe('--deploy-all: command cache', () => {
         const run = async (count, put) => {
-            jest.useFakeTimers();
-            process.argv = [...argv, '--deploy-all'];
-            const guilds = Array.from({ length: count }, (_, i) => [`g${i}`, { id: `g${i}`, name: `Guild${i}` }]);
-            guilds.push(['g', { id: 'g', name: 'Home' }]);
-            let ready;
-            const client = { guilds: { cache: new Map(guilds) }, once: (_, cb) => { ready = cb; } };
+            const { start } = setup(count, [['g', { id: 'g', name: 'Home' }]]);
             mockPut.mockImplementation(put);
-            await commandHandler(client);
-            const done = ready();
+            const done = (await start())();
             await jest.advanceTimersByTimeAsync(1000000);
             await done;
         };
@@ -223,18 +200,8 @@ describe('command cache / deploy', () => {
         });
 
         test('GUILD_ID skipped by the deploy deadline leaves the cache untouched', async () => {
-            process.env.GUILD_ID = 'g59';
-            jest.useFakeTimers();
-            process.argv = [...argv, '--deploy-all'];
-            const guilds = Array.from({ length: 60 }, (_, i) => [`g${i}`, { id: `g${i}`, name: `Guild${i}` }]);
-            let ready;
-            const client = { guilds: { cache: new Map(guilds) }, once: (_, cb) => { ready = cb; } };
-            mockPut.mockImplementation(() => new Promise(() => {}));
-            await commandHandler(client);
-            const done = ready();
-            await jest.advanceTimersByTimeAsync(1000000);
-            await done;
-            expect(logger.error).toHaveBeenCalledWith('✗ Guild59 (g59): SKIPPED (deploy deadline)');
+            await run(59, () => new Promise(() => {}));
+            expect(logger.error).toHaveBeenCalledWith('✗ Home (g): SKIPPED (deploy deadline)');
             expect(writeCommandCache).not.toHaveBeenCalled();
         });
 

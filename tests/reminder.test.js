@@ -3,13 +3,16 @@ describe('Reminder System', () => {
 
     afterEach(() => {
         // Clean up all service instances to prevent timer leaks
-        serviceInstances.forEach(service => {
-            if (service && service.cleanup) {
-                service.cleanup();
-            }
-        });
+        serviceInstances.forEach(service => service.cleanup());
         serviceInstances = [];
     });
+
+    function makeService() {
+        const ReminderService = require('../src/services/reminderService');
+        const service = new ReminderService({ channels: { fetch: jest.fn() }, users: { fetch: jest.fn() } });
+        serviceInstances.push(service);
+        return service;
+    }
 
     describe('Service Structure', () => {
         describe('with stored reminders', () => {
@@ -27,7 +30,7 @@ describe('Reminder System', () => {
                 await database.runMigrations();
                 const ReminderService = require('../src/services/reminderService');
                 send = jest.fn().mockResolvedValue({});
-                service = new ReminderService({ users: { fetch: jest.fn().mockResolvedValue({ id: 'user', createDM: async () => ({ send }) }) } });
+                service = new ReminderService({ users: { fetch: jest.fn().mockResolvedValue({ id: 'user', send }) } });
                 serviceInstances.push(service);
                 const insert = sqlite.prepare(`INSERT INTO reminders (id, user_id, message, trigger_at, created_at, active)
                     VALUES (?, 'user', ?, ?, 0, 1)`);
@@ -67,13 +70,7 @@ describe('Reminder System', () => {
 
         test('cleanup stops pending reminders from firing', () => {
             jest.useFakeTimers();
-            const ReminderService = require('../src/services/reminderService');
-            const mockClient = {
-                channels: { fetch: jest.fn() },
-                users: { fetch: jest.fn() }
-            };
-            const service = new ReminderService(mockClient);
-            serviceInstances.push(service);
+            const service = makeService();
 
             service.scheduleReminder({ id: 1, triggerAt: Date.now() + 1000 });
             expect(jest.getTimerCount()).toBe(1);
@@ -95,36 +92,8 @@ describe('Reminder System', () => {
             jest.useRealTimers();
         });
 
-        test('should use setTimeout for short delays', () => {
-            const ReminderService = require('../src/services/reminderService');
-            const mockClient = {
-                channels: { fetch: jest.fn() },
-                users: { fetch: jest.fn() }
-            };
-            const service = new ReminderService(mockClient);
-            serviceInstances.push(service);
-            service.fireReminder = jest.fn();
-
-            const shortReminder = {
-                id: 1,
-                userId: 'user1',
-                triggerAt: Date.now() + 60000, // 1 minute
-                message: 'Test'
-            };
-
-            service.scheduleReminder(shortReminder);
-
-            expect(service.activeTimers.has(1)).toBe(true);
-        });
-
         test('should fire long delays at the exact deadline', async () => {
-            const ReminderService = require('../src/services/reminderService');
-            const mockClient = {
-                channels: { fetch: jest.fn() },
-                users: { fetch: jest.fn() }
-            };
-            const service = new ReminderService(mockClient);
-            serviceInstances.push(service);
+            const service = makeService();
             service.fireReminder = jest.fn();
 
             const maxTimeout = 2147483647;
@@ -149,13 +118,7 @@ describe('Reminder System', () => {
 
     describe('Relative Time Formatting', () => {
         test('should format relative time correctly', () => {
-            const ReminderService = require('../src/services/reminderService');
-            const mockClient = {
-                channels: { fetch: jest.fn() },
-                users: { fetch: jest.fn() }
-            };
-            const service = new ReminderService(mockClient);
-            serviceInstances.push(service);
+            const service = makeService();
 
             const now = Date.now();
 
@@ -167,43 +130,13 @@ describe('Reminder System', () => {
     });
 });
 
-describe('Reminder Command', () => {
-    function findGroup(command, name) {
-        return command.data.options.find(opt => opt.name === name);
-    }
+test('/me reminder requires a time, a message and a positive ID', () => {
+    const { options } = require('../src/commands/utility/me').data.toJSON();
+    const find = (list, name) => list.find(option => option.name === name);
+    const reminder = find(options, 'reminder').options;
+    const add = find(reminder, 'add').options;
 
-    function findSubcommand(command, groupName, subcommandName) {
-        const group = findGroup(command, groupName);
-        return group.options.find(opt => opt.name === subcommandName);
-    }
-
-    test('/reminder command should have all required subcommands', () => {
-        const reminderCmd = require('../src/commands/utility/reminder');
-        const groups = reminderCmd.data.options;
-
-        expect(groups.map(opt => opt.name)).toEqual(['create', 'manage']);
-        expect(findGroup(reminderCmd, 'create').options.map(opt => opt.name)).toEqual(['me', 'here']);
-        expect(findGroup(reminderCmd, 'manage').options.map(opt => opt.name)).toEqual(['list', 'cancel', 'snooze']);
-    });
-
-    test('/reminder me should require time and message', () => {
-        const reminderCmd = require('../src/commands/utility/reminder');
-        const meSubcommand = findSubcommand(reminderCmd, 'create', 'me');
-
-        const timeOption = meSubcommand.options.find(opt => opt.name === 'time');
-        const messageOption = meSubcommand.options.find(opt => opt.name === 'message');
-
-        expect(timeOption.required).toBe(true);
-        expect(messageOption.required).toBe(true);
-        expect(messageOption.max_length).toBe(1000);
-    });
-
-    test('/reminder cancel should validate ID as positive integer', () => {
-        const reminderCmd = require('../src/commands/utility/reminder');
-        const cancelSubcommand = findSubcommand(reminderCmd, 'manage', 'cancel');
-        const idOption = cancelSubcommand.options.find(opt => opt.name === 'id');
-
-        expect(idOption.required).toBe(true);
-        expect(idOption.min_value).toBe(1);
-    });
+    expect(find(add, 'time').required).toBe(true);
+    expect(find(add, 'message')).toMatchObject({ required: true, max_length: 1000 });
+    expect(find(find(reminder, 'cancel').options, 'id')).toMatchObject({ required: true, min_value: 1 });
 });

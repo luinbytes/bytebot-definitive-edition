@@ -16,20 +16,8 @@ describe('User Context Menus', () => {
                 contextMenu = require(`../src/commands/context-menus/${filename}`);
             });
 
-            test('should have proper structure', () => {
-                expect(contextMenu.data).toBeDefined();
-                expect(contextMenu.execute).toBeDefined();
-                expect(typeof contextMenu.execute).toBe('function');
-            });
-
             test('should be a user context menu', () => {
                 expect(contextMenu.data.type).toBe(ApplicationCommandType.User);
-            });
-
-            test('should have a valid name', () => {
-                expect(contextMenu.data.name).toBeDefined();
-                expect(contextMenu.data.name.length).toBeGreaterThan(0);
-                expect(contextMenu.data.name.length).toBeLessThanOrEqual(32);
             });
 
             test('should have cooldown configured', () => {
@@ -45,16 +33,6 @@ describe('User Context Menus', () => {
 
         beforeAll(() => {
             modactions = require('../src/commands/context-menus/modactions');
-        });
-
-        test('should have button handler', () => {
-            expect(modactions.handleButton).toBeDefined();
-            expect(typeof modactions.handleButton).toBe('function');
-        });
-
-        test('should have modal handler', () => {
-            expect(modactions.handleModal).toBeDefined();
-            expect(typeof modactions.handleModal).toBe('function');
         });
 
         test('should require ModerateMembers permission', () => {
@@ -88,10 +66,6 @@ describe('User Context Menus', () => {
         test('should allow DM usage', () => {
             expect(copyid.data.dm_permission).not.toBe(false);
         });
-
-        test('should have short cooldown', () => {
-            expect(copyid.cooldown).toBe(1); // Quick action
-        });
     });
 
     describe('userinfo context menu', () => {
@@ -113,12 +87,6 @@ describe('Message Context Menus', () => {
 
         beforeAll(() => {
             bookmark = require('../src/commands/context-menus/bookmark');
-        });
-
-        test('should have proper structure', () => {
-            expect(bookmark.data).toBeDefined();
-            expect(bookmark.execute).toBeDefined();
-            expect(typeof bookmark.execute).toBe('function');
         });
 
         test('should be a message context menu', () => {

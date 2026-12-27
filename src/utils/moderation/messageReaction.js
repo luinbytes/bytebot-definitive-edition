@@ -1,12 +1,10 @@
 const logger = require('../logger');
 
 module.exports = async function handleReaction(reaction, user, added) {
-    // Get the actual client from the reaction object (more reliable than passed parameter)
     const client = reaction.client;
 
     try {
         const captureSnipe = !added && !reaction.partial && !reaction.message.partial;
-        // Handle partials
         if (reaction.partial) {
             try {
                 await reaction.fetch();
@@ -26,7 +24,6 @@ module.exports = async function handleReaction(reaction, user, added) {
             }
         }
 
-        // Ignore bots and DMs
         if (user.bot || !reaction.message.guild) return;
 
         if (added) {
@@ -36,20 +33,15 @@ module.exports = async function handleReaction(reaction, user, added) {
             if (captureSnipe) client.funService?.captureReaction(reaction, user);
         }
 
-        // Check starboard
-        if (client.starboardService) {
-            const method = added ? 'handleReactionAdd' : 'handleReactionRemove';
-            await client.starboardService[method](reaction, user);
-        }
+        if (client.starboardService) await client.starboardService.handleReaction(reaction);
         if (client.roleAutomationService) await client.roleAutomationService.handleReaction(reaction, user, added);
         if (added && client.richContentService && await client.richContentService.handlePaginationReaction(reaction, user)) return;
 
-        // Check suggestion votes
         if (reaction.emoji.name !== '👍' && reaction.emoji.name !== '👎') return;
         const { getSuggestionByMessage, updateSuggestionVotes } = require('./suggestionVotes');
         const suggestion = await getSuggestionByMessage(reaction.message);
         if (suggestion?.status !== 'pending') return;
-        const embed = await updateSuggestionVotes(reaction.message, suggestion, 'updateVotes');
+        const embed = await updateSuggestionVotes(reaction.message, suggestion);
         try {
             await reaction.message.edit({ embeds: [embed] });
         } catch (error) {
@@ -72,7 +64,6 @@ async function recordReactionAddition(client, reaction, user) {
         }
     }
 
-    // Track reaction for achievements
     if (client.activityStreakService) {
         try {
             if (activity?.counted) {

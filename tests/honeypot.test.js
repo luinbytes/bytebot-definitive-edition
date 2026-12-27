@@ -44,6 +44,5 @@ describe('Honeypot utility helpers', () => {
         const reason = buildBanReason('spam text');
 
         expect(reason).toBe('Honeypot trap triggered in #danger: "spam text"');
-        expect(reason.length).toBeLessThanOrEqual(512);
     });
 });

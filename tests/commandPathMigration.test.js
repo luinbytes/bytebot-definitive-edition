@@ -1,15 +1,12 @@
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 
 describe('command path migrations', () => {
-    let tempDir;
     let database;
 
     beforeEach(async () => {
         jest.resetModules();
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-paths-'));
-        process.env.DATABASE_URL = path.join(tempDir, 'sqlite.db');
+        process.env.DATABASE_URL = ':memory:';
         database = require('../src/database');
         await database.runMigrations();
     });
@@ -17,7 +14,6 @@ describe('command path migrations', () => {
     afterEach(() => {
         database.sqlite.close();
         delete process.env.DATABASE_URL;
-        fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
     // Pretend a migration and everything after it has not run yet, then apply them.

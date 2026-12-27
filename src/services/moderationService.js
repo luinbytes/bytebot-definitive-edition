@@ -1,6 +1,6 @@
 const { sqlite } = require('../database');
 const { PermissionFlagsBits } = require('discord.js');
-const { validateHierarchy, validateProtectedTarget, validateManageableRole } = require('../utils/moderationUtil');
+const { DANGEROUS_ROLE_PERMISSIONS, validateHierarchy, validateProtectedTarget, validateManageableRole } = require('../utils/moderationUtil');
 const { RoleManager } = require('../utils/discordApiUtil');
 const RoleAutomationService = require('./roleAutomationService');
 const { deliverTemplates, deliverDirectMessages } = require('./moderationTemplateService');
@@ -15,13 +15,6 @@ const ROLE_ACTIONS = {
     RUNMUTE: ['reaction_mute_role_id', 'remove']
 };
 
-function requiredPermissionForAction(action) {
-    return ACTION_PERMISSIONS[action.toUpperCase()];
-}
-const DANGEROUS_PERMISSIONS = [
-    'Administrator', 'ManageGuild', 'ManageRoles', 'ManageChannels', 'BanMembers',
-    'KickMembers', 'ModerateMembers', 'ManageWebhooks', 'MentionEveryone'
-];
 const ACTION_PERMISSIONS = {
     BAN: PermissionFlagsBits.BanMembers,
     SOFTBAN: PermissionFlagsBits.BanMembers,
@@ -175,7 +168,7 @@ async function executeMemberAction({ guild, executor, target, action, reason, du
         : null;
     const strippable = action === 'STRIP'
         ? [...target.roles.cache.values()].filter(role => role.id !== guild.id &&
-            DANGEROUS_PERMISSIONS.some(permission => role.permissions?.has(PermissionFlagsBits[permission])))
+            DANGEROUS_ROLE_PERMISSIONS.some(permission => role.permissions?.has(permission)))
         : action === 'STAFFSTRIP'
             ? [...target.roles.cache.values()].filter(role => staffRoleIds.has(role.id))
             : [];
@@ -637,5 +630,5 @@ async function undoCase({ guild, executor, caseNumber, reason }) {
 
 module.exports = {
     executeMemberAction, executeUserAction, clearWarnings, getCase, undoCase,
-    recordCompletedCase, executeRecordedAction, requiredPermissionForAction
+    recordCompletedCase, executeRecordedAction, ACTION_PERMISSIONS
 };

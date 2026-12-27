@@ -54,20 +54,6 @@ describe('community hub interaction', () => {
         expect(buttonIds).toEqual(expect.arrayContaining(['community_page_progress', 'community_page_community', 'community_page_starboard', 'community_page_explore']));
     });
 
-    test('renders a destination page through the button interaction seam', async () => {
-        const interaction = createInteraction({ customId: 'community_page_progress' });
-
-        await community.handleInteraction(interaction);
-
-        const payload = interaction.editReplyPayload();
-        const embed = payload.embeds[0].toJSON();
-
-        expect(interaction.deferUpdate).toHaveBeenCalledTimes(1);
-        expect(embed.title).toContain('Your Progress');
-        expect(embed.fields.map(field => field.value).join('\n')).toEqual(expect.stringContaining('/me streak view'));
-        expect(embed.fields.map(field => field.value).join('\n')).toEqual(expect.stringContaining('/me achievement progress'));
-    });
-
     test('keeps every member destination public and avoids admin-only server paths', async () => {
         const pageIds = ['community_page_progress', 'community_page_community', 'community_page_explore'];
         const destinations = [];
@@ -75,10 +61,13 @@ describe('community hub interaction', () => {
         for (const customId of pageIds) {
             const interaction = createInteraction({ customId });
             await community.handleInteraction(interaction);
+            expect(interaction.deferUpdate).toHaveBeenCalledTimes(1);
             destinations.push(...interaction.editReplyPayload().embeds[0].toJSON().fields.map(field => field.value));
         }
 
         const allDestinations = destinations.join('\n');
+        expect(allDestinations).toContain('/me streak view');
+        expect(allDestinations).toContain('/me achievement progress');
         expect(allDestinations).toEqual(expect.stringContaining('/server suggestion submit'));
         expect(allDestinations).toEqual(expect.stringContaining('/server suggestion list'));
         expect(allDestinations).toEqual(expect.stringContaining('/server birthday upcoming'));

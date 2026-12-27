@@ -10,27 +10,19 @@ const addSubcommands = require('../../utils/common/addSubcommands');
 
 const MAX_REMINDERS_PER_USER = 25;
 
-const reminderOptions = messageDescription => sub => sub
-    .addStringOption(option => option.setName('time')
-        .setDescription('Time until reminder (e.g., 10m, 2h, 3d, 2h 30m)').setRequired(true))
-    .addStringOption(option => option.setName('message').setDescription(messageDescription).setRequired(true).setMaxLength(1000));
-const idOption = description => sub => sub
-    .addIntegerOption(option => option.setName('id').setDescription(description).setRequired(true).setMinValue(1));
-
 module.exports = {
     register: false,
     data: new SlashCommandBuilder()
         .setName('reminder')
         .setDescription('Set and manage reminders')
         .addSubcommandGroup(group => addSubcommands(group.setName('create').setDescription('Create new reminders'), [
-            ['me', 'Set a personal DM reminder', reminderOptions('What to remind you about')],
-            ['here', 'Set a reminder in this channel', reminderOptions('What to remind about')]
+            ['me', 'Set a personal DM reminder'],
+            ['here', 'Set a reminder in this channel']
         ]))
         .addSubcommandGroup(group => addSubcommands(group.setName('manage').setDescription('Review and cancel reminders'), [
             ['list', 'View your active reminders'],
-            ['cancel', 'Cancel a reminder', idOption('Reminder ID (from /me reminder list)')],
-            ['snooze', 'Snooze an active reminder', idOption('Reminder ID'), sub =>
-                sub.addStringOption(option => option.setName('time').setDescription('New time until reminder').setRequired(true))]
+            ['cancel', 'Cancel a reminder'],
+            ['snooze', 'Snooze an active reminder']
         ])),
 
     longRunning: true,
@@ -62,14 +54,6 @@ async function handleCreate(interaction, client, inChannel) {
     const message = interaction.options.getString('message');
 
     if (inChannel) {
-        // Check if in guild
-        if (!interaction.guild) {
-            return interaction.editReply({
-                embeds: [embeds.error('Guild Only', 'Channel reminders can only be set in servers. Use `/me reminder add delivery:dm` in a server for DM reminders.')]
-            });
-        }
-
-        // Check bot permissions in channel
         const botMember = await interaction.guild.members.fetch(client.user.id);
         const permissions = interaction.channel.permissionsFor(botMember);
 
@@ -83,7 +67,6 @@ async function handleCreate(interaction, client, inChannel) {
         }
     }
 
-    // Parse time
     const parsedTime = parseTime(timeInput);
     if (!parsedTime.success) {
         return interaction.editReply({
@@ -91,7 +74,6 @@ async function handleCreate(interaction, client, inChannel) {
         });
     }
 
-    // Check user reminder count
     const countResult = await db.select({ count: count() })
         .from(reminders)
         .where(and(
@@ -110,7 +92,6 @@ async function handleCreate(interaction, client, inChannel) {
     }
 
     try {
-        // Insert reminder
         const result = await db.insert(reminders).values({
             userId: interaction.user.id,
             guildId: inChannel ? interaction.guild.id : null,
@@ -121,7 +102,6 @@ async function handleCreate(interaction, client, inChannel) {
             active: true
         }).returning().get();
 
-        // Schedule reminder
         if (client.reminderService) {
             client.reminderService.scheduleReminder(result);
         }
@@ -187,9 +167,6 @@ async function handleList(interaction, client) {
     }
 }
 
-/**
- * Handle /reminder cancel
- */
 async function handleCancel(interaction, client) {
     const reminderId = interaction.options.getInteger('id');
 

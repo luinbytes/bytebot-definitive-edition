@@ -28,15 +28,8 @@ describe('lifecycle event routing', () => {
         mockSendJoinDm.mockResolvedValue({ status: 'sent' });
     });
 
-    test('does not welcome a member punished by AntiRaid', async () => {
-        mockHandleMemberJoin.mockResolvedValue({ status: 'punished' });
-        await joined.execute(member());
-        expect(mockSendLifecycleMessage).not.toHaveBeenCalled();
-        expect(mockSendJoinDm).not.toHaveBeenCalled();
-    });
-
-    test('does not welcome when AntiRaid detects an incident but its action fails', async () => {
-        mockHandleMemberJoin.mockResolvedValue({ status: 'failed' });
+    test.each(['punished', 'failed'])('does not welcome a member whose AntiRaid action %s', async status => {
+        mockHandleMemberJoin.mockResolvedValue({ status });
         await joined.execute(member());
         expect(mockSendLifecycleMessage).not.toHaveBeenCalled();
         expect(mockSendJoinDm).not.toHaveBeenCalled();

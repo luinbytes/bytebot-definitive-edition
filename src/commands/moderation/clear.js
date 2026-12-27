@@ -8,12 +8,6 @@ module.exports = {
     data: new SlashCommandBuilder()
         .setName('clear')
         .setDescription('Deletes a specified amount of messages.')
-        .addIntegerOption(option =>
-            option.setName('amount')
-                .setDescription('Number of messages to delete (1-100)')
-                .setRequired(true)
-                .setMinValue(1)
-                .setMaxValue(100))
         .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages),
 
     permissions: [PermissionFlagsBits.ManageMessages],

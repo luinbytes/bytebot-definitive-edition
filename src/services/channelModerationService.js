@@ -8,14 +8,6 @@ const INVITE_RE = /(?:discord\.gg|discord(?:app)?\.com\/invite)\/[\w-]+/i;
 const LINK_RE = /https?:\/\/\S+/i;
 const EMOJI_RE = /<a?:\w+:\d+>/;
 
-function values(collection) {
-    return collection?.values ? [...collection.values()] : [];
-}
-
-function has(collection, predicate) {
-    return typeof collection?.some === 'function' ? collection.some(predicate) : values(collection).some(predicate);
-}
-
 function matches(message, filter, options) {
     const content = message.content || '';
     switch (filter) {
@@ -30,8 +22,8 @@ function matches(message, filter, options) {
         case 'except': return message.author?.id !== options.memberId;
         case 'files': return (message.attachments?.size || 0) > 0;
         case 'humans': return !message.author?.bot && !message.webhookId;
-        case 'images': return has(message.attachments, attachment => attachment.contentType?.startsWith('image/'))
-            || has(message.embeds, embed => embed.image || embed.thumbnail);
+        case 'images': return message.attachments?.some(attachment => attachment.contentType?.startsWith('image/'))
+            || message.embeds?.some(embed => embed.image || embed.thumbnail);
         case 'invites': return INVITE_RE.test(content);
         case 'links': return LINK_RE.test(content);
         case 'mentions': return (message.mentions?.users?.size || 0) > 0 || (message.mentions?.roles?.size || 0) > 0
@@ -82,7 +74,7 @@ async function collectMessages(channel, options) {
     let scanned = 0;
     while (selected.length < options.amount && scanned < MAX_PURGE) {
         const page = await channel.messages.fetch({ limit: Math.min(100, MAX_PURGE - scanned), before });
-        const messages = values(page);
+        const messages = [...page.values()];
         if (!messages.length) break;
         scanned += messages.length;
         for (const message of messages) {
@@ -185,7 +177,7 @@ async function lockdownAll({ guild, executor, reason, unlock = false }) {
     const candidates = unlock
         ? sqlite.prepare('SELECT channel_id FROM lockdown_states WHERE guild_id = ?').all(guild.id)
             .map(row => guild.channels.cache.get(row.channel_id)).filter(Boolean)
-        : values(guild.channels.cache).filter(channel => channel.isTextBased?.() && !channel.isThread?.());
+        : [...guild.channels.cache.values()].filter(channel => channel.isTextBased?.() && !channel.isThread?.());
     // Skip channels the moderator could not manage by hand.
     const channels = candidates.filter(channel => typeof channel.permissionsFor !== 'function'
         || Boolean(channel.permissionsFor(executor)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ManageChannels])));

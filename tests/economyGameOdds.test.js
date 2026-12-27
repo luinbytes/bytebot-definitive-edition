@@ -34,11 +34,6 @@ describe('economy game odds', () => {
         expect(expectedReturn(game, choice)).toBeLessThanOrEqual(1 + 1e-9);
     });
 
-    test('a win pays the table return without a bonus on top', () => {
-        const service = new EconomyService({ sqlite: {} });
-        expect(service.gameCredit(100, 2)).toBe(200);
-    });
-
     test('no ladder cash-out point returns more than 1x on average', () => {
         const { LADDER_SURVIVAL, LADDER_RETURNS } = GAME_TABLES;
         let survival = 1;

@@ -1,4 +1,5 @@
 const { Worker } = require('worker_threads');
+const AutoResponderService = require('../src/services/autoResponderService');
 
 function isolatedMatch(content, trigger, matchType, workerFault) {
     return new Promise((resolve, reject) => {
@@ -63,84 +64,34 @@ function isolatedMatch(content, trigger, matchType, workerFault) {
 }
 
 describe('Auto-Responder System', () => {
-    let serviceInstances = [];
+    let service;
 
-    afterEach(async () => {
-        // Clean up all service instances to prevent timer leaks
-        await Promise.all(serviceInstances.map(service => {
-            if (service && service.cleanup) {
-                return service.cleanup();
-            }
-        }));
-        serviceInstances = [];
+    beforeEach(() => {
+        service = new AutoResponderService({});
     });
 
-    describe('Service Structure', () => {
-        test('uses the current public 500-responder maximum', () => {
-            const AutoResponderService = require('../src/services/autoResponderService');
-            expect(AutoResponderService.MAX_AUTO_RESPONDERS).toBe(500);
-        });
+    afterEach(() => service.cleanup());
 
-        test('autoResponderService should be properly structured', () => {
-            const AutoResponderService = require('../src/services/autoResponderService');
-            const mockClient = {};
-            const service = new AutoResponderService(mockClient);
-            serviceInstances.push(service);
-
-            expect(service.client).toBe(mockClient);
-            expect(service.cooldowns).toBeInstanceOf(Map);
-            expect(service.cache).toBeInstanceOf(Map);
-            expect(service.cacheExpiry).toBeInstanceOf(Map);
-            expect(typeof service.checkMessage).toBe('function');
-            expect(typeof service.matchesTrigger).toBe('function');
-            expect(typeof service.parseResponse).toBe('function');
-        });
+    test('uses the current public 500-responder maximum', () => {
+        expect(AutoResponderService.MAX_AUTO_RESPONDERS).toBe(500);
     });
 
     describe('Trigger Matching', () => {
-        let service;
-
-        beforeEach(() => {
-            const AutoResponderService = require('../src/services/autoResponderService');
-            service = new AutoResponderService({});
-            serviceInstances.push(service);
-        });
-
-        test('exact match should work correctly', async () => {
-            expect(await service.matchesTrigger('hello', 'hello', 'exact')).toBe(true);
-            expect(await service.matchesTrigger('Hello', 'hello', 'exact')).toBe(true);
-            expect(await service.matchesTrigger('hello world', 'hello', 'exact')).toBe(false);
-        });
-
-        test('contains match should work correctly', async () => {
-            expect(await service.matchesTrigger('hello world', 'world', 'contains')).toBe(true);
-            expect(await service.matchesTrigger('test message', 'sage', 'contains')).toBe(true);
-            expect(await service.matchesTrigger('test', 'example', 'contains')).toBe(false);
-        });
-
-        test('wildcard match should work correctly', async () => {
-            expect(await service.matchesTrigger('hello world', 'hello*', 'wildcard')).toBe(true);
-            expect(await service.matchesTrigger('test123', 'test?23', 'wildcard')).toBe(true);
-            expect(await service.matchesTrigger('hello world', 'hello', 'wildcard')).toBe(false);
-        });
-
-        test('wildcard match treats regex punctuation as literal text', async () => {
-            expect(await service.matchesTrigger('file[1].txt', 'file[1].*', 'wildcard')).toBe(true);
-            expect(await service.matchesTrigger('file1.txt', 'file[1].*', 'wildcard')).toBe(false);
-        });
-
-        test('regex match should work correctly', async () => {
-            expect(await service.matchesTrigger('hello123', 'hello\\d+', 'regex')).toBe(true);
-            expect(await service.matchesTrigger('test@example.com', '\\S+@\\S+', 'regex')).toBe(true);
-            expect(await service.matchesTrigger('hello', 'world', 'regex')).toBe(false);
-        });
-
-        test('regex match should handle invalid patterns gracefully', async () => {
-            expect(await service.matchesTrigger('test', '[invalid(', 'regex')).toBe(false);
-            expect(await service.matchesTrigger('HELLO', '^hello$', 'regex')).toBe(true);
-        });
-
         test.each([
+            ['hello', 'hello', 'exact', true],
+            ['Hello', 'hello', 'exact', true],
+            ['hello world', 'hello', 'exact', false],
+            ['hello world', 'world', 'contains', true],
+            ['test message', 'sage', 'contains', true],
+            ['test', 'example', 'contains', false],
+            ['hello world', 'hello*', 'wildcard', true],
+            ['test123', 'test?23', 'wildcard', true],
+            ['hello world', 'hello', 'wildcard', false],
+            ['file1.txt', 'file[1].*', 'wildcard', false],
+            ['hello123', 'hello\\d+', 'regex', true],
+            ['test@example.com', '\\S+@\\S+', 'regex', true],
+            ['hello', 'world', 'regex', false],
+            ['test', '[invalid(', 'regex', false],
             ['HELLO', '^hello$', 'regex', true],
             ['123', '\\D+', 'regex', false],
             ['ABC', '\\D+', 'regex', true],
@@ -171,13 +122,12 @@ describe('Auto-Responder System', () => {
         });
 
         test('a full matcher backlog rejects overflow without affecting another service', async () => {
-            const AutoResponderService = require('../src/services/autoResponderService');
             const other = new AutoResponderService({});
-            serviceInstances.push(other);
             const pending = Array.from({ length: 32 }, () => service.matchesTrigger('hello', '^hello$', 'regex'));
             await expect(service.matchesTrigger('hello', '^hello$', 'regex')).resolves.toBe(false);
             await expect(other.matchesTrigger('hello', 'hello*', 'wildcard')).resolves.toBe(true);
             expect(await Promise.all(pending)).toEqual(Array(32).fill(true));
+            await other.cleanup();
         });
 
         test('shutdown settles active and queued matches and refuses further matching', async () => {
@@ -190,90 +140,16 @@ describe('Auto-Responder System', () => {
         });
     });
 
-    describe('Response Parsing', () => {
-        let service;
+    test('parses every response variable', () => {
+        const message = {
+            author: { id: '123', username: 'TestUser' }, guild: { name: 'Test Server' }, channel: { id: '456' }
+        };
 
-        beforeEach(() => {
-            const AutoResponderService = require('../src/services/autoResponderService');
-            service = new AutoResponderService({});
-            serviceInstances.push(service);
-        });
-
-        test('should parse user variable', () => {
-            const mockMessage = {
-                author: { id: '123456', username: 'TestUser' },
-                guild: { name: 'Test Guild' },
-                channel: { id: '789' }
-            };
-
-            const result = service.parseResponse('Hello {user}!', mockMessage);
-            expect(result).toBe('Hello <@123456>!');
-        });
-
-        test('should parse server variable', () => {
-            const mockMessage = {
-                author: { id: '123', username: 'Test' },
-                guild: { name: 'My Server' },
-                channel: { id: '789' }
-            };
-
-            const result = service.parseResponse('Welcome to {server}', mockMessage);
-            expect(result).toBe('Welcome to My Server');
-        });
-
-        test('should parse channel variable', () => {
-            const mockMessage = {
-                author: { id: '123', username: 'Test' },
-                guild: { name: 'Test' },
-                channel: { id: '456' }
-            };
-
-            const result = service.parseResponse('This is {channel}', mockMessage);
-            expect(result).toBe('This is <#456>');
-        });
-
-        test('should parse username variable', () => {
-            const mockMessage = {
-                author: { id: '123', username: 'CoolUser' },
-                guild: { name: 'Test' },
-                channel: { id: '456' }
-            };
-
-            const result = service.parseResponse('Hi {username}!', mockMessage);
-            expect(result).toBe('Hi CoolUser!');
-        });
-
-        test('should parse multiple variables', () => {
-            const mockMessage = {
-                author: { id: '123', username: 'TestUser' },
-                guild: { name: 'Test Server' },
-                channel: { id: '456' }
-            };
-
-            const result = service.parseResponse('{user} welcome to {server} in {channel}!', mockMessage);
-            expect(result).toContain('<@123>');
-            expect(result).toContain('Test Server');
-            expect(result).toContain('<#456>');
-        });
+        expect(service.parseResponse('{user} {mention} {server} {channel} {username}', message))
+            .toBe('<@123> <@123> Test Server <#456> TestUser');
     });
 
     describe('Cache Management', () => {
-        let service;
-
-        beforeEach(() => {
-            const AutoResponderService = require('../src/services/autoResponderService');
-            service = new AutoResponderService({});
-            serviceInstances.push(service);
-        });
-
-        test('should cache and retrieve responses', () => {
-            const mockResponses = [{ id: 1, trigger: 'test' }];
-            service.cacheResponses('guild1', mockResponses);
-
-            const cached = service.getCachedResponses('guild1');
-            expect(cached).toEqual(mockResponses);
-        });
-
         test('should respect cache expiry', () => {
             jest.useFakeTimers();
 

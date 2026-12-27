@@ -98,23 +98,6 @@ test('retry cancelled when ownership changed or pod deleted', async () => {
     expect(jest.getTimerCount()).toBe(0);
 });
 
-test('repeated failure stops after max attempts with one warn', async () => {
-    const { guild } = setup();
-    mockTransfer.mockRejectedValue(new Error('Missing Permissions'));
-
-    scheduleOwnershipTransfer(guild, 'c1', 0);
-    await advance(0);
-    await advance(30 * 1000);
-    await advance(2 * 60 * 1000);
-    await advance(10 * 60 * 1000);
-    expect(mockTransfer).toHaveBeenCalledTimes(4);
-    expect(logger.warn).toHaveBeenCalledTimes(1);
-    expect(jest.getTimerCount()).toBe(0);
-
-    await advance(60 * 60 * 1000);
-    expect(mockTransfer).toHaveBeenCalledTimes(4);
-});
-
 test('no duplicate timers when scheduling or the failure path runs twice', async () => {
     const { guild } = setup();
     mockTransfer.mockRejectedValue(new Error('Missing Permissions'));

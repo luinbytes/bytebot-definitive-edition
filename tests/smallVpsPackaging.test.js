@@ -25,23 +25,23 @@ test('highest public command throughput applies without entitlement state', () =
     expect(limiter.consume('guild-user-last', 'busy-guild')).toEqual({ allowed: true, retryAt: null });
 });
 
-test('helper diagnostics are bounded and distinguish unavailable binaries', () => {
-    const { inspectHelpers } = require('../src/utils/helperHealth');
-    const spawnSync = jest.fn((executable) => executable === 'missing'
-        ? { status: null, error: new Error('ENOENT'), stdout: '', stderr: '' }
-        : { status: 0, stdout: `${executable} 1.0\n`, stderr: '' });
-    const health = inspectHelpers({
-        paths: { tesseract: 'tesseract', espeak: 'missing', ffmpeg: 'ffmpeg', ffprobe: 'ffprobe' },
-        spawnSync,
-        resolve: name => `/modules/${name}`,
-        sharpVersion: () => '0.35.3'
+test('helper diagnostics are bounded and distinguish unavailable binaries', async () => {
+    const childProcess = require('node:child_process');
+    const execFile = jest.spyOn(childProcess, 'execFile').mockImplementation((executable, _args, _options, done) => {
+        if (executable === 'espeak-ng') done(Object.assign(new Error('missing'), { code: 'ENOENT' }), '', '');
+        else done(null, `${executable} 1.0\n`, '');
+    });
+    let health;
+    await jest.isolateModulesAsync(async () => {
+        health = await require('../src/utils/helperHealth').inspectHelpersAsync();
     });
 
-    expect(health.sharp).toEqual({ ready: true, detail: '0.35.3' });
+    expect(health.sharp).toEqual({ ready: true, detail: expect.stringMatching(/^\d+\.\d+\.\d+/) });
     expect(health.tesseract.ready).toBe(true);
-    expect(health.espeak.ready).toBe(false);
+    expect(health.espeak).toEqual({ ready: false, detail: 'ENOENT' });
     expect(health.music.ready).toBe(true);
-    expect(spawnSync).toHaveBeenCalledWith('tesseract', ['--version'], expect.objectContaining({ timeout: 5000, shell: false }));
+    expect(execFile).toHaveBeenCalledWith('tesseract', ['--version'], expect.objectContaining({ timeout: 5000, shell: false }), expect.any(Function));
+    execFile.mockRestore();
 });
 
 test('runtime heartbeat reports fresh, stale, and cleaned-up state', () => {

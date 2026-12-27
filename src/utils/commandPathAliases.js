@@ -1,3 +1,23 @@
+const { ApplicationCommandOptionType } = require('discord.js');
+
+function commandPaths(command) {
+    const data = command.data.toJSON();
+    const paths = [data.name];
+
+    for (const option of data.options || []) {
+        if (option.type === ApplicationCommandOptionType.Subcommand) {
+            paths.push(`${data.name} ${option.name}`);
+        }
+        if (option.type === ApplicationCommandOptionType.SubcommandGroup) {
+            for (const subcommand of option.options || []) {
+                paths.push(`${data.name} ${option.name} ${subcommand.name}`);
+            }
+        }
+    }
+
+    return paths;
+}
+
 // /server groups that moved to their own commands to fit Discord's 8000 character limit.
 // drizzle/0002_split_server_command_paths.sql applies the same mapping to live rows; this
 // covers rows saved before the move, such as old server backups.
@@ -51,4 +71,4 @@ function canonicalizeCommandRows(rows, column, savedVersion) {
     return [...new Map(current.map(row => [JSON.stringify(row), row])).values()];
 }
 
-module.exports = { canonicalizeCommandRows };
+module.exports = { canonicalizeCommandRows, commandPaths };

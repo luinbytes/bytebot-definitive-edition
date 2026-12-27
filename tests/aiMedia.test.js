@@ -23,7 +23,6 @@ test('/ai exposes only bounded local OCR and TTS paths', async () => {
         name: 'image', type: ApplicationCommandOptionType.Attachment, required: true
     });
     expect(json.options[1].options[0]).toMatchObject({ name: 'text', required: true, max_length: 2000 });
-    expect(command.sourceCategories).toEqual(['Information', 'Utility']);
     expect(command.longRunning).toBe(true);
 
     const ocrInteraction = interaction('ocr');

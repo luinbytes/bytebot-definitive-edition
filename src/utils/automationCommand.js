@@ -12,7 +12,6 @@ const OPTION_BUILDERS = {
     message_scope_channel: command => command.addChannelOption(option => option.setName('channel').setDescription('Message channel restriction').addChannelTypes(
         ChannelType.GuildText, ChannelType.GuildAnnouncement, ChannelType.PublicThread, ChannelType.PrivateThread
     ).setRequired(true)),
-    trigger: command => command.addStringOption(option => option.setName('trigger').setDescription('Keyword or event trigger').setMinLength(1).setMaxLength(100).setRequired(true)),
     trigger32: command => command.addStringOption(option => option.setName('trigger').setDescription('Keyword or event trigger').setMinLength(1).setMaxLength(32).setRequired(true)),
     reactions: command => command.addStringOption(option => option.setName('reactions').setDescription('Up to 15 emoji, separated by spaces').setMaxLength(512).setRequired(true)),
     role: command => command.addRoleOption(option => option.setName('role').setDescription('Target role').setRequired(true)),
@@ -37,6 +36,13 @@ const OPTION_BUILDERS = {
     length: command => command.addIntegerOption(option => option.setName('length').setDescription('Maximum results').setMinValue(1).setMaxValue(25)),
 };
 
+// Saved as they are, under the option's name or the one given.
+const PLAIN_OPTIONS = [
+    ['getString', 'trigger'], ['getString', 'message'], ['getString', 'vanity'], ['getBoolean', 'strict'],
+    ['getInteger', 'threshold'], ['getString', 'type'], ['getString', 'desired'],
+    ['getInteger', 'availability_days', 'availabilityDays']
+];
+
 function ruleConfig(interaction, existing = {}) {
     const get = (method, name) => { try { return interaction.options[method](name); } catch { return null; } };
     const channel = get('getChannel', 'channel');
@@ -49,16 +55,9 @@ function ruleConfig(interaction, existing = {}) {
         ...(role && { roleId: role.id }),
         ...(interval && { intervalMs: parseInterval(interval) }),
         ...(reactions && { reactions: [...new Set(reactions.split(/\s+/).filter(Boolean))].slice(0, 15) }),
-        ...(['trigger', 'message', 'vanity'].reduce((result, name) => {
-            const value = get('getString', name);
-            if (value !== null) result[name] = value;
-            return result;
-        }, {})),
-        ...(get('getBoolean', 'strict') !== null && { strict: get('getBoolean', 'strict') }),
-        ...(get('getInteger', 'threshold') !== null && { threshold: get('getInteger', 'threshold') }),
-        ...(get('getString', 'type') !== null && { type: get('getString', 'type') }),
-        ...(get('getString', 'desired') !== null && { desired: get('getString', 'desired') }),
-        ...(get('getInteger', 'availability_days') !== null && { availabilityDays: get('getInteger', 'availability_days') })
+        ...Object.fromEntries(PLAIN_OPTIONS
+            .map(([method, name, key = name]) => [key, get(method, name)])
+            .filter(([, value]) => value !== null))
     };
 }
 
@@ -217,10 +216,8 @@ function createAutomationCommand({ name, description, kind = name, actions, grou
                 return interaction.editReply({ content: formatRules(kind, rules), allowedMentions: { parse: [] }, flags: [MessageFlags.Ephemeral] });
             }
             if (action.startsWith('test-') || action === 'test') {
-                const selected = existing || (await service.list(guildId, kind, true))[0];
-                if (!selected) return interaction.editReply({ content: `No enabled ${kind} automation was found.`, flags: [MessageFlags.Ephemeral] });
-                const config = JSON.parse(selected.config || '{}');
-                const channel = interaction.guild.channels.cache.get(config.channelId || selected.key);
+                const config = JSON.parse(existing.config || '{}');
+                const channel = interaction.guild.channels.cache.get(config.channelId || existing.key);
                 if (!channel?.isTextBased?.() && typeof channel?.send !== 'function') return interaction.editReply({ content: 'The configured channel is unavailable.', flags: [MessageFlags.Ephemeral] });
                 const field = action === 'test-thankyou' ? 'thankyou' : action === 'test-reminder' ? 'reminder' : 'message';
                 await channel.send(payloadFor(config[field] || (field === 'thankyou' ? 'Thanks for bumping!' : field === 'reminder' ? 'It is time to bump again!' : 'This channel could use a little life!'), { guild: interaction.guild, channel }));
@@ -250,8 +247,7 @@ function createAutomationCommand({ name, description, kind = name, actions, grou
                 else await service.remove(guildId, kind, key);
                 return interaction.editReply({ content: `${interaction.options.getString('type')} tracking removed from that channel.`, flags: [MessageFlags.Ephemeral] });
             }
-            if (['remove', 'unset', 'channels-remove', 'roles-remove', 'bots-remove', 'notify-remove', 'role-remove', 'removerole'].includes(action)
-                && !(kind === 'vanity' && ['role-remove', 'removerole'].includes(action))) {
+            if (['remove', 'unset', 'channels-remove', 'roles-remove', 'bots-remove', 'notify-remove'].includes(action)) {
                 const removed = await service.remove(guildId, kind, key);
                 return interaction.editReply({ content: removed ? `${kind} automation removed.` : `No matching ${kind} automation was found.`, flags: [MessageFlags.Ephemeral] });
             }

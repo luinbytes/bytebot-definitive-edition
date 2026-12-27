@@ -200,7 +200,6 @@ describe('Intent command hubs', () => {
         ]);
 
         expect(game.name).toBe('game');
-        expect(commandModule('src/commands/games/game.js').sourceCategories).toEqual(['Games']);
         expect(optionNames(game.options)).toEqual(['f1', 'warthunder', 'roblox']);
         expect(optionNames(findOption(game, 'f1').options)).toEqual([
             'schedule',
@@ -216,17 +215,15 @@ describe('Intent command hubs', () => {
         ]);
     });
 
+    const robloxInteraction = action => ({
+        options: { getSubcommandGroup: () => 'roblox', getSubcommand: () => action, getString: () => 'Builderman' },
+        deferReply: jest.fn().mockResolvedValue(),
+        editReply: jest.fn().mockResolvedValue()
+    });
+
     test('game hub renders a public Roblox profile without entering an alias command', async () => {
         const game = commandModule('src/commands/games/game.js');
-        const interaction = {
-            options: {
-                getSubcommandGroup: jest.fn().mockReturnValue('roblox'),
-                getSubcommand: jest.fn().mockReturnValue('profile'),
-                getString: jest.fn().mockReturnValue('Builderman')
-            },
-            deferReply: jest.fn().mockResolvedValue(),
-            editReply: jest.fn().mockResolvedValue()
-        };
+        const interaction = robloxInteraction('profile');
         const client = { informationLookupService: { robloxProfile: jest.fn().mockResolvedValue({
             id: 156, username: 'builderman', displayName: 'builderman', description: 'Roblox founder',
             createdAt: '2006-02-27T21:06:40Z', banned: false, verified: true,
@@ -259,15 +256,7 @@ describe('Intent command hubs', () => {
         }] }, '**Outfit** · Avatar\nID 60 · Editable']
     ])('game hub renders Roblox %s results from the matching provider adapter', async (action, method, result, description) => {
         const game = commandModule('src/commands/games/game.js');
-        const interaction = {
-            options: {
-                getSubcommandGroup: jest.fn().mockReturnValue('roblox'),
-                getSubcommand: jest.fn().mockReturnValue(action),
-                getString: jest.fn().mockReturnValue('Builderman')
-            },
-            deferReply: jest.fn().mockResolvedValue(),
-            editReply: jest.fn().mockResolvedValue()
-        };
+        const interaction = robloxInteraction(action);
         const client = { informationLookupService: { [method]: jest.fn().mockResolvedValue(result) } };
 
         await game.execute(interaction, client);
@@ -278,15 +267,7 @@ describe('Intent command hubs', () => {
 
     test('Roblox profile rendering stays within Discord aggregate embed limits', async () => {
         const game = commandModule('src/commands/games/game.js');
-        const interaction = {
-            options: {
-                getSubcommandGroup: jest.fn().mockReturnValue('roblox'),
-                getSubcommand: jest.fn().mockReturnValue('profile'),
-                getString: jest.fn().mockReturnValue('Builderman')
-            },
-            deferReply: jest.fn().mockResolvedValue(),
-            editReply: jest.fn().mockResolvedValue()
-        };
+        const interaction = robloxInteraction('profile');
         const client = { informationLookupService: { robloxProfile: jest.fn().mockResolvedValue({
             id: 156, username: 'builderman', displayName: 'builderman', description: 'd'.repeat(10_000),
             createdAt: '2006-02-27T21:06:40Z', banned: false, verified: true,
@@ -437,7 +418,6 @@ describe('Intent command hubs', () => {
             'src/commands/utility/ping.js',
             'src/commands/utility/bytepod.js',
             'src/commands/administration/config.js',
-            'src/commands/administration/welcome.js',
             'src/commands/administration/starboard.js',
             'src/commands/administration/suggestion.js',
             'src/commands/administration/perm.js',
@@ -466,7 +446,6 @@ describe('Intent command hubs', () => {
             'ping',
             'bytepod',
             'config',
-            'welcome',
             'starboard',
             'suggestion',
             'perm',

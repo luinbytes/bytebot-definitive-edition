@@ -169,8 +169,6 @@ function resolveImageInput({ attachment, member, message, url, user } = {}) {
 
 function discard(response) {
     response.destroy?.();
-    const cancellation = response.body?.cancel?.();
-    cancellation?.catch?.(() => {});
 }
 
 function untilAbort(signal) {
@@ -182,22 +180,6 @@ function untilAbort(signal) {
 }
 
 async function responseBuffer(response, maxBytes) {
-    if (response.body?.getReader) {
-        const reader = response.body.getReader();
-        const chunks = [];
-        let total = 0;
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            total += value.length;
-            if (total > maxBytes) {
-                await reader.cancel();
-                throw new Error('Media cannot exceed 8 MB.');
-            }
-            chunks.push(Buffer.from(value));
-        }
-        return Buffer.concat(chunks, total);
-    }
     if (response[Symbol.asyncIterator]) {
         const chunks = [];
         let total = 0;
@@ -251,19 +233,18 @@ class MediaService {
             family: destination.family || net.isIP(address),
             signal
         });
-        const status = response.status ?? response.statusCode;
-        if (response.ok === false || (status != null && (status < 200 || status >= 300))) {
+        const status = response.statusCode;
+        if (status < 200 || status >= 300) {
             discard(response);
             throw new Error('Image download failed.');
         }
-        const header = name => response.headers.get?.(name) ?? response.headers[name];
-        const responseFormat = normalizeType(header('content-type'));
+        const responseFormat = normalizeType(response.headers['content-type']);
         if (!responseFormat || !allowedFormats.has(responseFormat)) {
             discard(response);
             throw new Error('Images must use an allowed PNG, JPG, GIF, or WebP format.');
         }
         const maxBytes = boundedLimit(options.maxBytes ?? MAX_IMAGE_BYTES, MAX_IMAGE_BYTES, 'Media byte limit');
-        const length = Number(header('content-length') || 0);
+        const length = Number(response.headers['content-length'] || 0);
         if (!Number.isFinite(length) || length < 0 || length > maxBytes) {
             discard(response);
             throw new Error('Media cannot exceed 8 MB.');
@@ -397,6 +378,7 @@ module.exports = {
     imageMetadata,
     pinnedFetch,
     privateAddress,
+    responseBuffer,
     resolveImageInput,
     validateMediaMetadata
 };

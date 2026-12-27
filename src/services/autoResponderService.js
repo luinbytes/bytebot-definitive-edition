@@ -44,10 +44,6 @@ function createAutoResponder(values) {
     });
 }
 
-/**
- * Auto-Responder Service
- * Handles keyword-based automated responses to messages
- */
 class AutoResponderService {
     constructor(client) {
         this.client = client;
@@ -58,7 +54,6 @@ class AutoResponderService {
         this.pendingResponses = new Set();
         this.closed = false;
 
-        // Cleanup stale cooldowns every minute
         this.cleanupInterval = setInterval(() => {
             const now = Date.now();
             for (const [key, expiry] of this.cooldowns.entries()) {
@@ -69,26 +64,14 @@ class AutoResponderService {
         }, 60000);
     }
 
-    /**
-     * Stop accepting matches and terminate the matcher worker.
-     * Call this when shutting down the service
-     */
     cleanup() {
         this.closed = true;
-        if (this.cleanupInterval) {
-            clearInterval(this.cleanupInterval);
-            this.cleanupInterval = null;
-        }
+        clearInterval(this.cleanupInterval);
         return this.matcher.close();
     }
 
-    /**
-     * Check message for auto-response triggers
-     * @param {Message} message - Discord.js Message object
-     */
     async checkMessage(message) {
         if (this.closed) return;
-        // Get cached responses for guild (cache for 5 minutes)
         let responses = this.getCachedResponses(message.guild.id);
 
         if (!responses) {
@@ -108,17 +91,14 @@ class AutoResponderService {
 
         if (responses.length === 0) return;
 
-        // Check each response
         for (const response of responses) {
             if (this.closed) return;
             const channelIds = JSON.parse(response.channelIds || '[]');
             const roleIds = JSON.parse(response.roleIds || '[]');
-            // Channel restriction
             if ((response.channelId && response.channelId !== message.channel.id) || (channelIds.length && !channelIds.includes(message.channel.id))) {
                 continue;
             }
 
-            // Role restriction
             if (response.requireRoleId) {
                 const member = await message.guild.members.fetch(message.author.id).catch(() => null);
                 if (!member || !member.roles.cache.has(response.requireRoleId)) {
@@ -127,7 +107,6 @@ class AutoResponderService {
             }
             if (roleIds.length && !roleIds.some(roleId => message.member?.roles.cache.has(roleId))) continue;
 
-            // Cooldown check
             const cooldownKey = `${response.id}_${message.channel.id}`;
             const now = Date.now();
             const cooldownEnd = this.cooldowns.get(cooldownKey) || 0;
@@ -136,14 +115,12 @@ class AutoResponderService {
                 continue; // Still on cooldown
             }
 
-            // Match trigger
             if (!await this.matchesTrigger(message.content, response.trigger, response.matchType)) {
                 continue;
             }
             if (this.closed || this.pendingResponses.has(cooldownKey) || Date.now() < (this.cooldowns.get(cooldownKey) || 0)) continue;
             this.pendingResponses.add(cooldownKey);
 
-            // MATCH FOUND - send response
             try {
                 const parsedResponse = this.parseResponse(response.response, message);
                 const mentionType = ['everyone', 'users', 'roles'].includes(response.mentionPolicy) ? response.mentionPolicy : null;
@@ -168,22 +145,15 @@ class AutoResponderService {
                     }
                 }
                 if (response.selfDestructSeconds) {
-                    if (this.client.automationService) {
-                        await this.client.automationService.upsert({
-                            guildId: message.guild.id, kind: 'delete-message', key: sent.id,
-                            config: { channelId: message.channel.id, messageId: sent.id },
-                            nextRunAt: Date.now() + response.selfDestructSeconds * 1000, createdBy: response.creatorId
-                        });
-                    } else {
-                        const timeout = setTimeout(() => sent.delete().catch(() => null), response.selfDestructSeconds * 1000);
-                        timeout.unref?.();
-                    }
+                    await this.client.automationService?.upsert({
+                        guildId: message.guild.id, kind: 'delete-message', key: sent.id,
+                        config: { channelId: message.channel.id, messageId: sent.id },
+                        nextRunAt: Date.now() + response.selfDestructSeconds * 1000, createdBy: response.creatorId
+                    });
                 }
 
-                // Update cooldown
                 this.cooldowns.set(cooldownKey, Date.now() + (response.cooldown * 1000));
 
-                // Update stats
                 await dbLog.update('autoResponses',
                     () => db.update(autoResponses)
                         .set({
@@ -212,13 +182,6 @@ class AutoResponderService {
         }
     }
 
-    /**
-     * Check if message content matches trigger
-     * @param {string} content - Message content
-     * @param {string} trigger - Trigger pattern
-     * @param {string} matchType - Match type (exact, contains, wildcard, regex)
-     * @returns {Promise<boolean>}
-     */
     async matchesTrigger(content, trigger, matchType) {
         if (this.closed) return false;
         const contentLower = content.toLowerCase();
@@ -240,12 +203,6 @@ class AutoResponderService {
         }
     }
 
-    /**
-     * Parse response variables
-     * @param {string} response - Response text
-     * @param {Message} message - Discord.js Message object
-     * @returns {string}
-     */
     parseResponse(response, message) {
         return response
             .replace(/{user}/g, `<@${message.author.id}>`)
@@ -255,11 +212,6 @@ class AutoResponderService {
             .replace(/{username}/g, message.author.username);
     }
 
-    /**
-     * Get cached responses for guild
-     * @param {string} guildId - Guild ID
-     * @returns {Array|null}
-     */
     getCachedResponses(guildId) {
         const expiry = this.cacheExpiry.get(guildId);
         if (expiry && Date.now() < expiry) {
@@ -268,11 +220,6 @@ class AutoResponderService {
         return null;
     }
 
-    /**
-     * Cache responses for guild
-     * @param {string} guildId - Guild ID
-     * @param {Array} responses - Array of response objects
-     */
     cacheResponses(guildId, responses) {
         this.cache.set(guildId, responses);
         this.cacheExpiry.set(guildId, Date.now() + 300000); // 5 minutes

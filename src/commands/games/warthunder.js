@@ -3,31 +3,16 @@ const wtService = require('../../utils/wtService');
 const embeds = require('../../utils/embeds');
 const { handleCommandError } = require('../../utils/errorHandlerUtil');
 const { shouldBeEphemeral } = require('../../utils/ephemeralHelper');
+const addSubcommands = require('../../utils/common/addSubcommands');
 
 module.exports = {
     register: false,
-    data: new SlashCommandBuilder()
+    data: addSubcommands(new SlashCommandBuilder()
         .setName('warthunder')
-        .setDescription('War Thunder statistics and tools')
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('stats')
-                .setDescription('Get statistics for a War Thunder player')
-                .addStringOption(option =>
-                    option.setName('nickname')
-                        .setDescription('The player\'s nickname (defaults to your bound account)'))
-                .addBooleanOption(option =>
-                    option.setName('private')
-                        .setDescription('Make response visible only to you')
-                        .setRequired(false)))
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('bind')
-                .setDescription('Bind your War Thunder account to your Discord ID')
-                .addStringOption(option =>
-                    option.setName('nickname')
-                        .setDescription('Your War Thunder nickname')
-                        .setRequired(true))),
+        .setDescription('War Thunder statistics and tools'), [
+        ['stats', 'Get statistics for a War Thunder player'],
+        ['bind', 'Bind your War Thunder account to your Discord ID']
+    ]),
 
     cooldown: 10,
 
@@ -42,14 +27,9 @@ module.exports = {
             // Bind is always ephemeral (personal account management)
             await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
         } else if (subcommand === 'stats') {
-            // Stats supports privacy control
-            const nickname = interaction.options.getString('nickname');
-            const isViewingSelf = !nickname; // If no nickname provided, viewing own stats
-
             const isEphemeral = await shouldBeEphemeral(interaction, {
                 commandDefault: false, // Default public for social/competitive context
-                userOverride: interaction.options.getBoolean('private'),
-                targetUserId: isViewingSelf ? interaction.user.id : null
+                userOverride: interaction.options.getBoolean('private')
             });
 
             await interaction.deferReply({ flags: isEphemeral ? [MessageFlags.Ephemeral] : [] });
@@ -59,7 +39,6 @@ module.exports = {
             const nickname = interaction.options.getString('nickname');
 
             try {
-                // Verify player exists first
                 const player = await wtService.searchPlayer(nickname);
                 if (!player) {
                     return interaction.editReply({
@@ -94,8 +73,6 @@ module.exports = {
             }
 
             try {
-                // 1. Search for player
-                // ... (rest of stats logic)
                 const player = await wtService.searchPlayer(nickname);
 
                 if (!player) {
@@ -104,7 +81,6 @@ module.exports = {
                     });
                 }
 
-                // 2. Fetch and aggregate stats
                 const stats = await wtService.getPlayerStats(player.userid);
 
                 if (!stats) {
@@ -113,7 +89,6 @@ module.exports = {
                     });
                 }
 
-                // 3. Construct Embed
                 const clanSuffix = stats.clan_tag ? ` [${stats.clan_tag}]` : '';
                 const embed = embeds.brand(`${stats.nick}${clanSuffix}`, 'War Thunder Player Statistics')
                     .addFields(

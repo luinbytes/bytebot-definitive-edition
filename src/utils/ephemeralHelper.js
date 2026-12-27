@@ -31,30 +31,12 @@ async function getUserPreference(userId) {
 /**
  * Determine if command response should be ephemeral
  *
- * Priority order:
- * 1. User's explicit override via command parameter (highest priority)
- * 2. User's saved preference ('always' or 'public')
- * 3. Smart default based on context (viewing self vs others, command type)
- *
  * @param {CommandInteraction} interaction - Discord interaction
  * @param {Object} options - Configuration options
  * @param {boolean} options.commandDefault - Default ephemeral state for this command type
  * @param {boolean|null} options.userOverride - Optional private parameter from command
  * @param {string|null} options.targetUserId - User being viewed (null = viewing self)
  * @returns {Promise<boolean>} - Should use ephemeral flag
- *
- * @example
- * // In a command:
- * const isEphemeral = await shouldBeEphemeral(interaction, {
- *     commandDefault: false,  // Default public
- *     userOverride: interaction.options.getBoolean('private'),
- *     targetUserId: targetUser.id
- * });
- *
- * await interaction.reply({
- *     embeds: [embed],
- *     flags: isEphemeral ? [MessageFlags.Ephemeral] : []
- * });
  */
 async function shouldBeEphemeral(interaction, options = {}) {
     const {
@@ -89,14 +71,12 @@ async function shouldBeEphemeral(interaction, options = {}) {
  * @returns {Promise<boolean>} - Success status
  */
 async function setUserPreference(userId, guildId, preference) {
-    // Validate preference value
     const validPreferences = ['always', 'public', 'default'];
     if (!validPreferences.includes(preference)) {
         throw new Error(`Invalid preference: ${preference}. Must be one of: ${validPreferences.join(', ')}`);
     }
 
     try {
-        // Use onConflictDoUpdate pattern like the rest of the codebase
         await dbLog.insert('users',
             () => db
                 .insert(users)

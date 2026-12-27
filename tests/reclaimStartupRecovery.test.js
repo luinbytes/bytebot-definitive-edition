@@ -1,60 +1,4 @@
-const mockDbLog = {
-    select: jest.fn(),
-    insert: jest.fn(),
-    update: jest.fn(),
-    delete: jest.fn()
-};
-const mockRecordActivity = jest.fn();
-const mockRecoverPendingIncidents = jest.fn().mockResolvedValue({ recovered: 0, remaining: 0, retryAfterMs: null, failures: [] });
-const mockAnalyticsInstances = [];
-
-jest.mock('../src/database', () => ({ db: {} }));
-jest.mock('../src/utils/dbLogger', () => ({ dbLog: mockDbLog }));
-jest.mock('../src/utils/logger', () => ({
-    debug: jest.fn(), info: jest.fn(), success: jest.fn(), warn: jest.fn(),
-    error: jest.fn(), errorContext: jest.fn()
-}));
-jest.mock('../src/services/birthdayService', () => jest.fn().mockImplementation(() => ({
-    startDailyCheck: jest.fn()
-})));
-jest.mock('../src/services/autoResponderService', () => jest.fn());
-jest.mock('../src/services/lastfmOAuthServer', () => ({
-    LastfmOAuthServer: jest.fn().mockImplementation(() => ({ start: jest.fn().mockResolvedValue(false) }))
-}));
-jest.mock('../src/services/starboardService', () => jest.fn());
-jest.mock('../src/services/reminderService', () => jest.fn().mockImplementation(() => ({
-    loadReminders: jest.fn()
-})));
-jest.mock('../src/services/activityStreakService', () => jest.fn().mockImplementation(() => ({
-    startDailyCheck: jest.fn(),
-    cleanupOrphanedRoles: jest.fn().mockResolvedValue(undefined),
-    recordActivity: mockRecordActivity
-})));
-jest.mock('../src/services/antinukeService', () => ({
-    recoverPendingIncidents: mockRecoverPendingIncidents
-}));
-jest.mock('../src/services/antiraidService', () => ({
-    recoverLockdowns: jest.fn().mockResolvedValue({ recovered: 0, failures: [] }),
-    recoverPendingIncidents: jest.fn().mockReturnValue(0)
-}));
-jest.mock('../src/services/automodService', () => ({
-    reconcileNativeRules: jest.fn().mockResolvedValue({ reconciled: 0, failures: [] }),
-    recoverPendingIncidents: jest.fn().mockReturnValue(0)
-}));
-jest.mock('../src/services/levelAnalyticsService', () => {
-    const LevelAnalyticsService = jest.requireActual('../src/services/levelAnalyticsService');
-    return jest.fn().mockImplementation(options => {
-        const service = new LevelAnalyticsService(options);
-        service.reconcileStartup = jest.fn().mockResolvedValue({ failures: [] });
-        service.refreshLiveBoards = jest.fn().mockResolvedValue({ failures: [] });
-        service.processRoleJobs = jest.fn().mockResolvedValue({ failures: [] });
-        service.pruneAnalytics = jest.fn().mockReturnValue({ daily: 0, activity: 0, dedupe: 0, reactions: 0 });
-        service.drainAnalytics = jest.fn().mockResolvedValue({ daily: 0, activity: 0, dedupe: 0, reactions: 0 });
-        mockAnalyticsInstances.push(service);
-        return service;
-    });
-});
-
+const { mockNothingPending, mockRecoverPendingIncidents, mockAnalyticsInstances, stopServices } = require('./helpers/readyMocks');
 
 describe('stale BytePod reclaim reservations on startup', () => {
     let database;
@@ -143,25 +87,16 @@ describe('stale BytePod reclaim reservations on startup', () => {
         jest.useFakeTimers();
         jest.clearAllMocks();
         process.env.DATABASE_URL = ':memory:';
-        database = jest.requireActual('../src/database');
+        database = require('../src/database');
         await database.runMigrations();
-        Object.assign(require('../src/database'), database);
         database.sqlite.exec(`INSERT INTO guilds (id, voice_hub_channel_id) VALUES ('guild', 'hub');
             INSERT INTO bytepods (channel_id, guild_id, owner_id, original_owner_id, reclaim_request_pending)
             VALUES ('pod', 'guild', 'owner', 'creator', 1)`);
-        mockDbLog.select.mockImplementation(async (table, fn) => fn());
-        mockDbLog.update.mockImplementation(async (table, fn) => fn());
-        mockDbLog.insert.mockResolvedValue(undefined);
-        mockDbLog.delete.mockResolvedValue(undefined);
-        mockRecoverPendingIncidents.mockResolvedValue({ recovered: 0, remaining: 0, retryAfterMs: null, failures: [] });
+        mockRecoverPendingIncidents.mockResolvedValue(mockNothingPending);
     });
 
     afterEach(() => {
-        client.stopReadyTasks?.();
-        for (const name of ['giveawayService', 'ticketService', 'levelAnalyticsService',
-            'eventLoggingService', 'communityUtilityService', 'automationService', 'funService']) {
-            client[name]?.cleanup();
-        }
+        stopServices(client);
         mockAnalyticsInstances.splice(0).forEach(service => service.cleanup());
         database.sqlite.close();
         delete process.env.DATABASE_URL;

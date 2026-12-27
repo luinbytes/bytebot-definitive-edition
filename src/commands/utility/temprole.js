@@ -1,6 +1,6 @@
 const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
 const { RoleManager } = require('../../utils/discordApiUtil');
-const { boundedList } = require('../../services/roleAutomationService');
+const boundedList = require('../../utils/boundedList');
 
 function parseDuration(value) {
     const match = /^(\d+)\s*([mhd])$/i.exec(String(value || ''));
@@ -59,5 +59,3 @@ module.exports = {
         return interaction.editReply(`Added ${selectedRole} to ${target} until <t:${Math.floor(expiresAt / 1000)}:F>.`);
     }
 };
-
-module.exports.parseDuration = parseDuration;

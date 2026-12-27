@@ -299,20 +299,9 @@ function setLifecycleChannelTemplate(guildId, type, channelId, template) {
     return template;
 }
 
-function migrateLegacyWelcome() {
-    return sqlite.prepare(`
-        INSERT INTO lifecycle_messages (guild_id, type, channel_id, template, enabled, format, updated_at)
-        SELECT id, 'welcome', welcome_channel, welcome_message, welcome_enabled,
-               CASE WHEN welcome_use_embed = 1 THEN 'embed' ELSE 'text' END, ?
-        FROM guilds
-        WHERE welcome_channel IS NOT NULL OR welcome_message IS NOT NULL OR welcome_enabled = 1
-        ON CONFLICT (guild_id, type) DO NOTHING
-    `).run(Date.now()).changes;
-}
-
-function httpUrl(value) {
+function httpUrl(value, message = 'URLs must use HTTP or HTTPS.') {
     const url = new URL(value);
-    if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Embed URLs must use http or https.');
+    if (!['http:', 'https:'].includes(url.protocol)) throw new Error(message);
     return url.toString();
 }
 
@@ -502,7 +491,7 @@ function isNewBoost(oldMember, newMember) {
 }
 
 module.exports = {
-    TYPES, DEFAULTS, supportedVariables, validateTemplate, renderTemplate, parseEmbedScript, getConfig, setConfig, resetConfig,
-    addLifecycleChannel, listLifecycleChannels, lifecycleChannelUsesCustomTemplate, removeLifecycleChannel, migrateLegacyWelcome,
+    httpUrl, ordinal, TYPES, DEFAULTS, supportedVariables, validateTemplate, renderTemplate, parseEmbedScript, getConfig, setConfig, resetConfig,
+    addLifecycleChannel, listLifecycleChannels, lifecycleChannelUsesCustomTemplate, removeLifecycleChannel,
     setLifecycleChannelTemplate, purgeLifecycleRuntime, sendJoinDm, sendLifecycleMessage, isNewBoost
 };

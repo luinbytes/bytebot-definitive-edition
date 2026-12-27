@@ -56,7 +56,7 @@ function fakeAchievement(id, overrides = {}) {
     };
 }
 
-function buildService({ achievements, isEnabled = true, canAward = true } = {}) {
+function buildService({ achievements, isEnabled = true } = {}) {
     const sendMock = jest.fn().mockResolvedValue(undefined);
     const userFetch = jest.fn().mockResolvedValue({ send: sendMock });
     const guildFetch = jest.fn().mockResolvedValue({ name: 'Test Guild' });
@@ -70,11 +70,11 @@ function buildService({ achievements, isEnabled = true, canAward = true } = {}) 
 
     service.isAchievementsEnabled = jest.fn().mockResolvedValue(isEnabled);
     service.hasAchievement = jest.fn().mockResolvedValue(false);
-    service.grantAchievementRole = jest.fn().mockResolvedValue(undefined);
+    jest.spyOn(service, 'grantAchievementRole');
 
     service.achievementManager = {
         getById: jest.fn(async (id) => achievements?.[id] ?? null),
-        canAward: jest.fn(async () => canAward)
+        isSeasonalActive: jest.fn(() => true)
     };
 
     return { service, mockClient, sendMock, userFetch, guildFetch };
@@ -88,6 +88,15 @@ afterEach(() => {
     // ActivityStreakService can install a daily-check interval; we never start
     // it, but null it just in case future test changes do.
 });
+
+async function awardEach(service, ids) {
+    const awarded = [];
+    for (const id of ids) {
+        const def = await service._awardAchievementWithoutNotify('u1', 'g1', id);
+        if (def) awarded.push(def);
+    }
+    return awarded;
+}
 
 describe('Achievement DM batching', () => {
     test('cascade of multiple awards produces a single combined DM', async () => {
@@ -122,7 +131,7 @@ describe('Achievement DM batching', () => {
     });
 
     test('manual single award via awardAchievement renders the legacy single-DM embed', async () => {
-        const def = fakeAchievement('msg_1000', { emoji: '💬', title: 'Chatterbox' });
+        const def = fakeAchievement('msg_1000', { emoji: '💬', title: 'Chatter_box' });
         const { service, sendMock } = buildService({ achievements: { msg_1000: def } });
 
         await service.awardAchievement('u1', 'g1', 'msg_1000', 'admin-id');
@@ -130,36 +139,11 @@ describe('Achievement DM batching', () => {
         expect(sendMock).toHaveBeenCalledTimes(1);
         const embedJson = sendMock.mock.calls[0][0].embeds[0].toJSON();
         expect(embedJson.title).toBe('✅ 💬 Achievement Unlocked!');
-        expect(embedJson.description).toContain('**Chatterbox**');
+        expect(embedJson.description).toContain('**Chatter\\_box**');
         // Underscores are escaped by discord.js escapeMarkdown to prevent injection.
         expect(embedJson.description).toContain('Desc msg\\_1000');
         expect(embedJson.description).toContain('Earned in: **Test Guild**');
         expect(embedJson.description).not.toMatch(/Achievements Unlocked! \(×/);
-    });
-
-    test('single-id notifyAchievementsBatch matches the legacy single-DM embed', async () => {
-        const def = fakeAchievement('only_one');
-        const { service, sendMock } = buildService({ achievements: { only_one: def } });
-
-        await service.notifyAchievementsBatch('u1', 'g1', ['only_one']);
-
-        expect(sendMock).toHaveBeenCalledTimes(1);
-        const embedJson = sendMock.mock.calls[0][0].embeds[0].toJSON();
-        expect(embedJson.title).toBe('✅ 🎯 Achievement Unlocked!');
-        // Underscores are escaped by discord.js escapeMarkdown to prevent injection.
-        expect(embedJson.description).toContain('**Title only\\_one**');
-        expect(embedJson.description).not.toMatch(/Achievements Unlocked! \(×/);
-    });
-
-    test('back-compat notifyAchievement still produces a single DM', async () => {
-        const def = fakeAchievement('legacy_one');
-        const { service, sendMock } = buildService({ achievements: { legacy_one: def } });
-
-        await service.notifyAchievement('u1', 'g1', 'legacy_one');
-
-        expect(sendMock).toHaveBeenCalledTimes(1);
-        const embedJson = sendMock.mock.calls[0][0].embeds[0].toJSON();
-        expect(embedJson.title).toBe('✅ 🎯 Achievement Unlocked!');
     });
 
     test('already-earned achievements are excluded from the batch', async () => {
@@ -171,11 +155,7 @@ describe('Achievement DM batching', () => {
         const { service, sendMock } = buildService({ achievements: defs });
         service.hasAchievement = jest.fn(async (uid, gid, id) => id === 'b');
 
-        const awarded = [];
-        for (const id of ['a', 'b', 'c']) {
-            const def = await service._awardAchievementWithoutNotify('u1', 'g1', id);
-            if (def) awarded.push(def);
-        }
+        const awarded = await awardEach(service, ['a', 'b', 'c']);
         await service.notifyAchievementsBatch('u1', 'g1', awarded);
 
         expect(awarded.map(a => a.id)).toEqual(['a', 'c']);
@@ -192,13 +172,9 @@ describe('Achievement DM batching', () => {
             seasonal_x: fakeAchievement('seasonal_x', { seasonal: true })
         };
         const { service, sendMock } = buildService({ achievements: defs });
-        service.achievementManager.canAward = jest.fn(async (id) => id !== 'seasonal_x');
+        service.achievementManager.isSeasonalActive = jest.fn(() => false);
 
-        const awarded = [];
-        for (const id of ['a', 'seasonal_x']) {
-            const def = await service._awardAchievementWithoutNotify('u1', 'g1', id);
-            if (def) awarded.push(def);
-        }
+        const awarded = await awardEach(service, ['a', 'seasonal_x']);
         await service.notifyAchievementsBatch('u1', 'g1', awarded);
 
         expect(awarded.map(a => a.id)).toEqual(['a']);
@@ -213,11 +189,7 @@ describe('Achievement DM batching', () => {
         const defs = { a: fakeAchievement('a'), b: fakeAchievement('b') };
         const { service, sendMock } = buildService({ achievements: defs, isEnabled: false });
 
-        const awarded = [];
-        for (const id of ['a', 'b']) {
-            const def = await service._awardAchievementWithoutNotify('u1', 'g1', id);
-            if (def) awarded.push(def);
-        }
+        const awarded = await awardEach(service, ['a', 'b']);
         if (awarded.length) await service.notifyAchievementsBatch('u1', 'g1', awarded);
 
         expect(awarded).toHaveLength(0);
@@ -266,7 +238,7 @@ describe('Achievement DM batching', () => {
         sendMock.mockRejectedValueOnce(new Error('Cannot send messages to this user'));
 
         await expect(
-            service.notifyAchievementsBatch('u1', 'g1', ['a'])
+            service.notifyAchievementsBatch('u1', 'g1', [def])
         ).resolves.toBeUndefined();
     });
 
@@ -275,7 +247,7 @@ describe('Achievement DM batching', () => {
         const { service, sendMock, guildFetch } = buildService({ achievements: { a: def } });
         guildFetch.mockResolvedValueOnce(null);
 
-        await service.notifyAchievementsBatch('u1', 'g1', ['a']);
+        await service.notifyAchievementsBatch('u1', 'g1', [def]);
 
         expect(sendMock).toHaveBeenCalledTimes(1);
         const embedJson = sendMock.mock.calls[0][0].embeds[0].toJSON();
@@ -299,7 +271,7 @@ describe('Achievement DM batching', () => {
         const { service, sendMock, userFetch } = buildService({ achievements: { a: def } });
         userFetch.mockResolvedValueOnce(null);
 
-        await service.notifyAchievementsBatch('u1', 'g1', ['a']);
+        await service.notifyAchievementsBatch('u1', 'g1', [def]);
 
         expect(userFetch).toHaveBeenCalledTimes(1);
         expect(sendMock).not.toHaveBeenCalled();
@@ -308,24 +280,19 @@ describe('Achievement DM batching', () => {
     test('mid-batch role-grant throw is isolated: DB row exists, batch still includes the entry, error logged', async () => {
         // Role-grant failures happen AFTER the DB insert. They must not poison
         // the award flow — the row already exists, so the user must still get
-        // the DM. The role-grant exception is logged and contained.
+        // the DM. A failed role grant is logged and contained.
         const defs = {
             a: fakeAchievement('a'),
             b: fakeAchievement('b', { grantRole: true }),
             c: fakeAchievement('c')
         };
-        const { service, sendMock } = buildService({ achievements: defs });
-        service.grantAchievementRole = jest.fn(async (uid, gid, ach) => {
-            if (ach.id === 'b') throw new Error('role API exploded');
-        });
+        const { service, sendMock, mockClient } = buildService({ achievements: defs });
+        dbLog.select.mockResolvedValue(null);
+        mockClient.guilds.fetch.mockRejectedValue(new Error('role API exploded'));
 
         const { error: logErrorMock } = require('../src/utils/logger');
 
-        const awarded = [];
-        for (const id of ['a', 'b', 'c']) {
-            const def = await service._awardAchievementWithoutNotify('u1', 'g1', id);
-            if (def) awarded.push(def);
-        }
+        const awarded = await awardEach(service, ['a', 'b', 'c']);
         await service.notifyAchievementsBatch('u1', 'g1', awarded);
 
         // All 3 DB inserts happened.
@@ -338,7 +305,7 @@ describe('Achievement DM batching', () => {
 
         // Role-grant failure must be logged with enough context to debug.
         const roleErrCall = logErrorMock.mock.calls.find(([msg]) =>
-            typeof msg === 'string' && msg.includes('Role grant failed') && msg.includes('b')
+            typeof msg === 'string' && msg.includes('Failed to grant achievement role') && msg.includes('b')
         );
         expect(roleErrCall).toBeDefined();
     });
@@ -353,11 +320,7 @@ describe('Achievement DM batching', () => {
             .mockImplementationOnce(async () => { throw constraintErr; })
             .mockImplementationOnce(async () => undefined);
 
-        const awarded = [];
-        for (const id of ['a', 'b']) {
-            const def = await service._awardAchievementWithoutNotify('u1', 'g1', id);
-            if (def) awarded.push(def);
-        }
+        const awarded = await awardEach(service, ['a', 'b']);
         await service.notifyAchievementsBatch('u1', 'g1', awarded);
 
         // 'a' threw on insert -> awarder returns null -> not in batch
@@ -393,21 +356,6 @@ describe('Achievement award idempotency', () => {
         return rows;
     }
 
-    test('concurrent public awards persist one record and send one notification and role reward', async () => {
-        const achievement = fakeAchievement('atomic', { grantRole: true });
-        const { service, sendMock } = buildService({ achievements: { atomic: achievement } });
-        const rows = useAtomicAchievementStore();
-
-        await Promise.all([
-            service.awardAchievement('u1', 'g1', 'atomic', 'admin-id'),
-            service.awardAchievement('u1', 'g1', 'atomic', 'admin-id')
-        ]);
-
-        expect(rows.size).toBe(1);
-        expect(sendMock).toHaveBeenCalledTimes(1);
-        expect(service.grantAchievementRole).toHaveBeenCalledTimes(1);
-    });
-
     test('a failed notification leaves the publicly awarded record durable', async () => {
         const achievement = fakeAchievement('durable');
         const { service, sendMock } = buildService({ achievements: { durable: achievement } });
@@ -422,9 +370,10 @@ describe('Achievement award idempotency', () => {
 
     test('a failed role reward leaves the publicly awarded record durable', async () => {
         const achievement = fakeAchievement('role-durable', { grantRole: true });
-        const { service, sendMock } = buildService({ achievements: { 'role-durable': achievement } });
+        const { service, sendMock, mockClient } = buildService({ achievements: { 'role-durable': achievement } });
         const rows = useAtomicAchievementStore();
-        service.grantAchievementRole.mockRejectedValueOnce(new Error('role grant denied'));
+        dbLog.select.mockResolvedValue(null);
+        mockClient.guilds.fetch.mockRejectedValue(new Error('role grant denied'));
 
         await service.awardAchievement('u1', 'g1', 'role-durable', 'admin-id');
 

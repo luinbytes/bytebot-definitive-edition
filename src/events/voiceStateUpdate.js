@@ -18,7 +18,6 @@ const { sendControlPanel, postPanelForNewOwner } = require('../utils/voice/bytep
 const { MAX_PRESETS, listPresets } = require('../utils/bytepodPresets');
 const { handleVoiceLeave } = require('../services/voiceMasterRetirement');
 
-// --- OWNERSHIP TRANSFER SYSTEM ---
 // In-memory map to track pending ownership transfers: channelId -> timeoutId
 const pendingOwnershipTransfers = new Map();
 const OWNERSHIP_TRANSFER_DELAY_MS = 5 * 60 * 1000; // 5 minutes
@@ -26,8 +25,6 @@ const OWNERSHIP_TRANSFER_DELAY_MS = 5 * 60 * 1000; // 5 minutes
 // In-memory guard to coalesce duplicate join-hub events while one pod is being created.
 const pendingPodCreations = new Set();
 
-// --- SESSION STATS TRACKING ---
-// Track pod statistics in memory for session summaries
 // podId -> { peakUsers: number, currentUsers: number, visitors: Set<string> }
 const podStatsTracker = new Map();
 
@@ -36,6 +33,23 @@ function selectPodSessions(podId, operation) {
         () => db.select().from(bytepodActiveSessions).where(eq(bytepodActiveSessions.podId, podId)),
         { podId, operation }
     );
+}
+
+// Starts a session unless this user already has one in the pod.
+function startPodSession(podId, userId, guildId) {
+    return dbLog.insert('bytepodActiveSessions',
+        () => db.run(sql`INSERT INTO ${bytepodActiveSessions} (pod_id, user_id, guild_id, start_time, last_seen_at)
+            SELECT ${podId}, ${userId}, ${guildId}, ${Date.now()}, ${Date.now()}
+            WHERE NOT EXISTS (SELECT 1 FROM ${bytepodActiveSessions}
+                WHERE ${bytepodActiveSessions.podId} = ${podId}
+                AND ${bytepodActiveSessions.userId} = ${userId})`),
+        { podId, userId, guildId }
+    );
+}
+
+function findHubPod(channelId) {
+    return db.select().from(bytepods)
+        .where(and(eq(bytepods.channelId, channelId), isNull(bytepods.sourceChannelId))).get();
 }
 
 // Announce that the owner is back. Only settleOwnerPresence's caller that cleared ownerLeftAt
@@ -63,11 +77,9 @@ function cancelOwnershipTransfer(channelId) {
 function syncOwnerPresence(guild, channel, leaverId = null) {
     if (!channel) return null;
     // Indexed pod lookup first: channel.members scans every cached voice state in the guild.
-    const pod = db.select().from(bytepods)
-        .where(and(eq(bytepods.channelId, channel.id), isNull(bytepods.sourceChannelId))).get();
+    const pod = findHubPod(channel.id);
     if (!pod) return null;
     const members = channel.members;
-    if (!members) return null;
     const samePod = eq(bytepods.channelId, channel.id);
     if (members.has(pod.ownerId)) {
         if (!pod.ownerLeftAt) return null;
@@ -111,17 +123,6 @@ function armOwnerDeparture(guild, channelId, ownerId, ownerLeftAt) {
 async function settleOwnerPresence(guild, channel) {
     const ownerId = syncOwnerPresence(guild, channel);
     if (ownerId) await announceOwnerReturned(channel, ownerId);
-}
-
-// Startup: settle presence, then make sure a recorded departure has its timer, using the fresh row.
-async function resumeOwnershipTransfer(guild, channel) {
-    await settleOwnerPresence(guild, channel);
-    // No await between this read and the schedule, so a voice event cannot slip in between.
-    const pod = db.select().from(bytepods)
-        .where(and(eq(bytepods.channelId, channel.id), isNull(bytepods.sourceChannelId))).get();
-    if (!pod?.ownerLeftAt || pendingOwnershipTransfers.has(channel.id)) return;
-    scheduleOwnershipTransfer(guild, channel.id, pod.ownerLeftAt + OWNERSHIP_TRANSFER_DELAY_MS - Date.now(), 0,
-        { ownerId: pod.ownerId, ownerLeftAt: pod.ownerLeftAt });
 }
 
 /**
@@ -190,8 +191,7 @@ async function transferOwnership(guild, channel, podData, newOwnerId) {
 // `attempt` counts retries already made. `pin` ({ ownerId, ownerLeftAt }) ties the timer to one
 // departure; a tick acts only while the row still matches it. Without a pin the row at fire time is adopted.
 function scheduleOwnershipTransfer(guild, channelId, delayMs = OWNERSHIP_TRANSFER_DELAY_MS, attempt = 0, pin = null) {
-    const existingTimeout = pendingOwnershipTransfers.get(channelId);
-    if (existingTimeout) clearTimeout(existingTimeout);
+    clearTimeout(pendingOwnershipTransfers.get(channelId));
 
     // The entry stays while the attempt runs, so joins see it as pending instead of re-arming it.
     const timeoutId = setTimeout(async () => {
@@ -248,7 +248,6 @@ function scheduleOwnershipTransfer(guild, channelId, delayMs = OWNERSHIP_TRANSFE
     }, Math.max(0, delayMs));
 
     pendingOwnershipTransfers.set(channelId, timeoutId);
-    return timeoutId;
 }
 
 // Bots (the music bot) never keep a pod alive.
@@ -263,15 +262,12 @@ function hasHumans(channel) {
 async function deleteEmptyPod(guild, podId, channel, leavingUserDuration, client) {
     await withPodLock(podId, async () => {
         const podData = await dbLog.select('bytepods',
-            () => db.select().from(bytepods).where(and(eq(bytepods.channelId, podId), isNull(bytepods.sourceChannelId))).get(),
+            () => findHubPod(podId),
             { podId, guildId: guild.id, operation: 'emptyPodRecheck' }
         );
         if (!podData || hasHumans(channel)) return;
 
-        if (pendingOwnershipTransfers.has(podId)) {
-            clearTimeout(pendingOwnershipTransfers.get(podId));
-            pendingOwnershipTransfers.delete(podId);
-        }
+        cancelOwnershipTransfer(podId);
 
         // Read stats before the sessions are finalized; the restart fallback rebuilds them from those rows.
         const sessions = await selectPodSessions(podId, 'finalCleanup');
@@ -314,8 +310,7 @@ async function deleteEmptyPod(guild, podId, channel, leavingUserDuration, client
  */
 async function forgetDeletedPod(channel) {
     await withPodLock(channel.id, async () => {
-        const podData = db.select().from(bytepods)
-            .where(and(eq(bytepods.channelId, channel.id), isNull(bytepods.sourceChannelId))).get();
+        const podData = findHubPod(channel.id);
         if (!podData) return;
         const sessions = await selectPodSessions(channel.id, 'channelDeleted');
         if (sessions.length) return;
@@ -372,34 +367,19 @@ function withOpenSessions(stats, sessions) {
 
 // Bot restart fallback: past durations are gone, so use the sessions still open plus the final leaver.
 function fallbackPodStats(sessions, leavingUserDuration) {
-    const durations = new Map();
-    for (const session of sessions) {
-        const seconds = Math.floor((Date.now() - session.startTime) / 1000);
-        durations.set(session.userId, (durations.get(session.userId) || 0) + seconds);
-    }
-    if (leavingUserDuration) {
-        durations.set(leavingUserDuration.userId,
-            (durations.get(leavingUserDuration.userId) || 0) + leavingUserDuration.durationSeconds);
-    }
-    return {
-        peakUsers: durations.size || 1,
-        currentUsers: sessions.length,
-        visitors: new Set(durations.keys()),
-        userDurations: durations
-    };
+    const past = new Map(leavingUserDuration ? [[leavingUserDuration.userId, leavingUserDuration.durationSeconds]] : []);
+    const stats = withOpenSessions({ visitors: past.keys(), userDurations: past }, sessions);
+    return { ...stats, peakUsers: stats.userDurations.size || 1 };
 }
 
 async function archivePodSummary(guild, podId, podData, podName, stats, client) {
-    const userDurations = new Map(stats.userDurations || []);
     const summaryData = {
         podName,
-        ownerId: podData.ownerId,
-        guildId: guild.id,
         startedAt: podData.createdAt,
         endedAt: new Date(),
         peakUsers: stats.peakUsers,
         uniqueVisitors: stats.visitors.size,
-        userDurations: Array.from(userDurations.entries())
+        userDurations: Array.from(stats.userDurations.entries())
             .map(([userId, durationSeconds]) => ({ userId, durationSeconds }))
     };
 
@@ -421,7 +401,7 @@ async function archivePodSummary(guild, podId, podData, podName, stats, client) 
         }
     }
 
-    const totalSeconds = [...userDurations.values()].reduce((a, b) => a + b, 0);
+    const totalSeconds = [...stats.userDurations.values()].reduce((a, b) => a + b, 0);
     await dbLog.insert('bytepodSessionHistory',
         () => db.insert(bytepodSessionHistory).values({
             podId,
@@ -446,7 +426,6 @@ module.exports = {
     settleOwnerPresence,
     departureFor,
     armOwnerDeparture,
-    resumeOwnershipTransfer,
     forgetDeletedPod,
     async execute(oldState, newState) {
         const member = newState.member;
@@ -493,7 +472,6 @@ module.exports = {
             logger.error(`Level voice analytics failed for ${member.id}: ${error.message}`);
         }
 
-        // DB Fetch
         const guildData = await dbLog.select('guilds',
             () => db.select().from(guilds).where(eq(guilds.id, guild.id)).get(),
             { guildId: guild.id }
@@ -515,7 +493,6 @@ module.exports = {
         // A 5xx or rate limit is not a deleted hub; keep the config and try again on the next event.
         if (!hubChannel && !hubGone) return;
         if (!hubChannel) {
-            // Hub channel was deleted, clear the stale configuration
             logger.warn(`BytePod hub channel ${hubId} was deleted in guild ${guild.id}, auto-clearing configuration`);
             await dbLog.update('guilds',
                 () => db.update(guilds)
@@ -538,10 +515,8 @@ module.exports = {
             let newChannel = null;
             let userMoved = false;
             try {
-                // Check Permissions
                 const hasPerms = await checkBotPermissions(guild, member);
                 if (!hasPerms) {
-                    // Kick user from hub to prevent camping? Or just let them sit.
                     // Better to disconnect them so they know something failed if DM failed.
                     try { await member.voice.disconnect(); } catch (e) { }
                     return;
@@ -588,7 +563,6 @@ module.exports = {
                     );
                 }
 
-                // Fetch User Settings
                 const userSettings = await dbLog.select('bytepodUserSettings',
                     () => db.select().from(bytepodUserSettings).where(and(
                         eq(bytepodUserSettings.userId, member.id),
@@ -657,38 +631,14 @@ module.exports = {
                     { podId: newChannel.id, guildId: guild.id, userId: member.id }
                 );
 
-                // Move Member
                 await member.voice.setChannel(newChannel);
                 userMoved = true;
 
                 // Track BytePod creation for achievements
-                if (newState.client.activityStreakService) {
-                    try {
-                        await newState.client.activityStreakService.recordBytepodCreation(member.id, guild.id);
-                    } catch (error) {
-                        logger.debug('Failed to track BytePod creation:', error);
-                    }
-                }
+                await newState.client.activityStreakService?.recordBytepodCreation(member.id, guild.id);
 
-                // Start voice session tracking (persisted to DB)
-                await dbLog.insert('bytepodActiveSessions',
-                    () => db.insert(bytepodActiveSessions).values({
-                        podId: newChannel.id,
-                        userId: member.id,
-                        guildId: guild.id,
-                        startTime: Date.now(),
-                        lastSeenAt: Date.now()
-                    }),
-                    { podId: newChannel.id, userId: member.id, guildId: guild.id }
-                );
-
-                // Initialize stats tracker for new pod
-                podStatsTracker.set(newChannel.id, {
-                    peakUsers: 1,
-                    currentUsers: 1,
-                    visitors: new Set([member.id]),
-                    userDurations: new Map()  // accumulated per-user voice time (seconds)
-                });
+                // Also done by the join event; written here in case they leave before that event is handled.
+                await startPodSession(newChannel.id, member.id, guild.id);
 
                 // Apply Auto-Whitelist Presets after the latency-sensitive move and state setup.
                 const presets = await dbLog.select('bytepodAutoWhitelist',
@@ -733,7 +683,6 @@ module.exports = {
                     await forgetUnusedPod(newChannel.id);
                 }
 
-                // Alert User
                 try {
                     await member.send({
                         embeds: [embeds.error('BytePod Creation Failed', `I couldn't create your pod or move you. Please ensure I have the **Administrator** or **Manage Channels** permission and that my role is **above** yours.\n\nError: \`${error.message}\``)]
@@ -753,24 +702,14 @@ module.exports = {
         }
 
         // --- JOIN POD TRIGGER (Existing BytePod) ---
-        // Handle ownership return / reclaim when someone joins an existing pod
         // IMPORTANT: Only trigger if user actually moved channels (not just voice state change like mute/screenshare)
         if (joinedChannelId && joinedChannelId !== hubId && oldState.channelId !== newState.channelId) {
             // Track channel join for achievements
-            if (newState.client.activityStreakService) {
-                try {
-                    await newState.client.activityStreakService.recordChannelJoin(member.id, member.guild.id);
-                    await newState.client.activityStreakService.startVoiceSession(member.id, member.guild.id, joinedChannelId);
-                } catch (error) {
-                    logger.debug('Failed to track channel join:', error);
-                }
-            }
+            await newState.client.activityStreakService?.recordChannelJoin(member.id, member.guild.id);
+            await newState.client.activityStreakService?.startVoiceSession(member.id, member.guild.id, joinedChannelId);
 
             const podData = await dbLog.select('bytepods',
-                () => db.select().from(bytepods).where(and(
-                    eq(bytepods.channelId, joinedChannelId),
-                    isNull(bytepods.sourceChannelId)
-                )).get(),
+                () => findHubPod(joinedChannelId),
                 { podId: joinedChannelId, guildId: guild.id }
             );
 
@@ -830,7 +769,6 @@ module.exports = {
                 }
                 // Case 3: Backfill originalOwnerId for old pods that don't have it set
                 else if (!podData.originalOwnerId && podData.ownerId === member.id) {
-                    // Current owner joining their own pod but originalOwnerId is null - backfill it
                     await dbLog.update('bytepods',
                         () => db.update(bytepods)
                             .set({ originalOwnerId: member.id })
@@ -840,27 +778,15 @@ module.exports = {
                     logger.info(`Backfilled originalOwnerId for pod ${joinedChannelId}`);
                 }
 
-                // Start a session only if one does not already exist for this user and pod.
-                await dbLog.insert('bytepodActiveSessions',
-                    () => db.run(sql`INSERT INTO ${bytepodActiveSessions} (pod_id, user_id, guild_id, start_time, last_seen_at)
-                        SELECT ${joinedChannelId}, ${member.id}, ${guild.id}, ${Date.now()}, ${Date.now()}
-                        WHERE NOT EXISTS (SELECT 1 FROM ${bytepodActiveSessions}
-                            WHERE ${bytepodActiveSessions.podId} = ${joinedChannelId}
-                            AND ${bytepodActiveSessions.userId} = ${member.id})`),
-                    { podId: joinedChannelId, userId: member.id, guildId: guild.id }
-                );
+                await startPodSession(joinedChannelId, member.id, guild.id);
 
-                // Update stats tracker
                 let stats = podStatsTracker.get(joinedChannelId);
                 if (!stats) {
                     // Reconstruct from channel state (bot restart case)
                     stats = {
                         peakUsers: channel.members.size,
                         currentUsers: channel.members.size,
-                        visitors: new Set(Array.from(channel.members.keys()).filter(id => {
-                            const m = channel.members.get(id);
-                            return m && !m.user.bot;
-                        })),
+                        visitors: new Set(Array.from(channel.members.keys()).filter(id => !channel.members.get(id).user.bot)),
                         userDurations: new Map()  // can't recover past durations after restart
                     };
                     podStatsTracker.set(joinedChannelId, stats);
@@ -869,9 +795,7 @@ module.exports = {
                     if (stats.currentUsers > stats.peakUsers) {
                         stats.peakUsers = stats.currentUsers;
                     }
-                    if (!member.user.bot) {
-                        stats.visitors.add(member.id);
-                    }
+                    stats.visitors.add(member.id);
                 }
             }
         }
@@ -881,16 +805,6 @@ module.exports = {
         if (leftChannelId && leftChannelId !== hubId && oldState.channelId !== newState.channelId) {
             logger.debug(`[Voice State] User ${member.id} left channel ${leftChannelId} (joined: ${joinedChannelId || 'none'})`);
 
-            // Track voice session end for achievements
-            if (newState.client.activityStreakService) {
-                try {
-                    await newState.client.activityStreakService.endVoiceSession(member.id, member.guild.id, leftChannelId);
-                } catch (error) {
-                    logger.debug('Failed to track voice session end:', error);
-                }
-            }
-
-            // Finalize voice session for the leaving user
             const session = await dbLog.select('bytepodActiveSessions',
                 () => db.select().from(bytepodActiveSessions)
                     .where(and(
@@ -914,7 +828,6 @@ module.exports = {
                 }
             }
 
-            // Decrement stats tracker and accumulate this user's duration
             const leaveStats = podStatsTracker.get(leftChannelId);
             if (leaveStats) {
                 leaveStats.currentUsers = Math.max(0, leaveStats.currentUsers - 1);
@@ -924,37 +837,24 @@ module.exports = {
                 }
             }
 
-            // Check if it's a BytePod
             const podData = await dbLog.select('bytepods',
-                () => db.select().from(bytepods).where(and(
-                    eq(bytepods.channelId, leftChannelId),
-                    isNull(bytepods.sourceChannelId)
-                )).get(),
+                () => findHubPod(leftChannelId),
                 { podId: leftChannelId, guildId: guild.id }
             );
 
             if (podData) {
                 const channel = oldState.channel || await guild.channels.fetch(leftChannelId).catch(() => null);
 
-                // --- CHANNEL ALREADY DELETED: CLEANUP DB IMMEDIATELY ---
                 if (!channel) {
                     logger.info(`BytePod channel ${leftChannelId} was manually deleted, cleaning up database`);
 
-                    // Cancel any pending ownership transfer
-                    if (pendingOwnershipTransfers.has(leftChannelId)) {
-                        clearTimeout(pendingOwnershipTransfers.get(leftChannelId));
-                        pendingOwnershipTransfers.delete(leftChannelId);
-                    }
-
-                    // Clean up stats tracker
+                    cancelOwnershipTransfer(leftChannelId);
                     podStatsTracker.delete(leftChannelId);
 
-                    // Finalize any remaining sessions and clean up
                     for (const s of await selectPodSessions(leftChannelId, 'orphanCleanup')) {
                         await finalizeVoiceSession(s, newState.client);
                     }
 
-                    // Delete orphaned pod record
                     await dbLog.delete('bytepods',
                         () => db.delete(bytepods).where(eq(bytepods.channelId, leftChannelId)),
                         { podId: leftChannelId, guildId: guild.id, operation: 'orphanedChannelCleanup' }

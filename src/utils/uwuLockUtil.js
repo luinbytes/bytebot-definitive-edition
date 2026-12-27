@@ -5,7 +5,8 @@ const { db } = require('../database');
 const { uwuLockMembers, uwuRouletteConfigs } = require('../database/schema');
 const logger = require('./logger');
 
-const FUNCTIONAL_TOKEN = /```[\s\S]*?```|`[^`\n]*`|https?:\/\/\S+|<[^>\n]+>/g;
+// Code, links and mentions match first and stay as they are.
+const UWUIFY = /```[\s\S]*?```|`[^`\n]*`|https?:\/\/\S+|<[^>\n]+>|[rlRL]/g;
 const WEBHOOK_NAME = 'ByteBot UwU Lock';
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 const MAX_ATTACHMENTS = 10;
@@ -34,17 +35,8 @@ function getReplayWebhook(channel, botId) {
 }
 
 function uwuifyText(text) {
-    const input = String(text ?? '');
-    let cursor = 0;
-    let result = '';
-
-    for (const match of input.matchAll(FUNCTIONAL_TOKEN)) {
-        result += input.slice(cursor, match.index).replace(/[rl]/g, 'w').replace(/[RL]/g, 'W');
-        result += match[0];
-        cursor = match.index + match[0].length;
-    }
-
-    return result + input.slice(cursor).replace(/[rl]/g, 'w').replace(/[RL]/g, 'W');
+    return String(text ?? '').replace(UWUIFY, match =>
+        match.length > 1 ? match : { r: 'w', l: 'w', R: 'W', L: 'W' }[match]);
 }
 
 function getUwuLockState(guildId, userId) {
@@ -108,9 +100,6 @@ function listUwuLockMembers(guildId, state) {
 }
 
 function setUwuRoulette(guildId, percentage) {
-    if (!Number.isInteger(percentage) || percentage < 0 || percentage > 100) {
-        throw new Error('UwU Roulette percentage must be an integer from 0 to 100.');
-    }
     const result = percentage === 0
         ? db.delete(uwuRouletteConfigs).where(eq(uwuRouletteConfigs.guildId, guildId)).run()
         : db.insert(uwuRouletteConfigs).values({ guildId, percentage, updatedAt: Date.now() }).onConflictDoUpdate({

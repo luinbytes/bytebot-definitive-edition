@@ -1,6 +1,6 @@
 const Database = require('better-sqlite3');
 const { drizzle } = require('drizzle-orm/better-sqlite3');
-const { getTableConfig } = require('drizzle-orm/sqlite-core');
+const { migrate } = require('drizzle-orm/better-sqlite3/migrator');
 const { activityAchievements, activityStreaks, activityLogs, customAchievements, achievementRoleConfig, achievementRoles } = require('../src/database/schema');
 
 let mockDb;
@@ -40,75 +40,18 @@ function createService(send) {
             id: 'sqlite-atomic', title: 'SQLite Atomic', description: 'Real database uniqueness',
             emoji: '🏆', points: 10, seasonal: false, grantRole: false
         }),
-        canAward: jest.fn().mockResolvedValue(true)
+        isSeasonalActive: jest.fn(() => true)
     };
     return service;
 }
 
-// The repository exposes production startup migrations, but no lightweight migration fixture
-// that targets an isolated in-memory SQLite database. This test therefore mirrors the DDL
-// needed by the award path and locks that mirror to the exported Drizzle table definition below.
 describe('streak and achievement behavior with SQLite', () => {
-    test('keeps the in-memory DDL aligned with the activityAchievements schema contract', () => {
-        const config = getTableConfig(activityAchievements);
-
-        expect(config.name).toBe('activity_achievements');
-        expect(config.columns.map(column => column.name)).toEqual([
-            'id', 'user_id', 'guild_id', 'achievement_id', 'notified', 'points', 'awarded_by', 'earned_at'
-        ]);
-        expect(config.uniqueConstraints.map(constraint => constraint.columns.map(column => column.name))).toContainEqual([
-            'user_id', 'guild_id', 'achievement_id'
-        ]);
-    });
-
     let sqlite;
 
     beforeEach(() => {
         sqlite = new Database(':memory:');
-        sqlite.exec(`CREATE TABLE activity_achievements (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id TEXT NOT NULL,
-            guild_id TEXT NOT NULL,
-            achievement_id TEXT NOT NULL,
-            notified INTEGER NOT NULL DEFAULT 0,
-            points INTEGER NOT NULL DEFAULT 0,
-            awarded_by TEXT,
-            earned_at INTEGER,
-            UNIQUE (user_id, guild_id, achievement_id)
-        )`);
-        sqlite.exec(`CREATE TABLE activity_streaks (
-            id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, guild_id TEXT NOT NULL,
-            current_streak INTEGER NOT NULL DEFAULT 0, longest_streak INTEGER NOT NULL DEFAULT 0,
-            last_activity_date TEXT, streak_covered_through TEXT, total_active_days INTEGER NOT NULL DEFAULT 0,
-            freezes_available INTEGER NOT NULL DEFAULT 1, last_freeze_reset INTEGER,
-            created_at INTEGER, updated_at INTEGER, UNIQUE (user_id, guild_id)
-        );
-        CREATE TABLE activity_logs (
-            id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, guild_id TEXT NOT NULL, activity_date TEXT NOT NULL,
-            message_count INTEGER NOT NULL DEFAULT 0, voice_minutes INTEGER NOT NULL DEFAULT 0,
-            text_xp_awarded INTEGER NOT NULL DEFAULT 0, voice_seconds INTEGER NOT NULL DEFAULT 0,
-            commands_run INTEGER NOT NULL DEFAULT 0, reactions_given INTEGER NOT NULL DEFAULT 0,
-            channels_joined INTEGER NOT NULL DEFAULT 0, bytepods_created INTEGER NOT NULL DEFAULT 0,
-            unique_commands_used TEXT, active_hours TEXT, first_activity_time INTEGER,
-            last_activity_time INTEGER, updated_at INTEGER, UNIQUE (user_id, guild_id, activity_date)
-        );
-        CREATE TABLE achievement_role_config (
-            guild_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, role_prefix TEXT NOT NULL DEFAULT '🏆',
-            use_rarity_colors INTEGER NOT NULL DEFAULT 1, cleanup_orphaned INTEGER NOT NULL DEFAULT 1,
-            notify_on_earn INTEGER NOT NULL DEFAULT 1, created_at INTEGER, updated_at INTEGER
-        );
-        CREATE TABLE achievement_roles (
-            id INTEGER PRIMARY KEY, achievement_id TEXT NOT NULL, guild_id TEXT NOT NULL,
-            role_id TEXT NOT NULL, created_at INTEGER, UNIQUE (achievement_id, guild_id)
-        );
-        CREATE TABLE custom_achievements (
-            id INTEGER PRIMARY KEY, guild_id TEXT NOT NULL, achievement_id TEXT NOT NULL,
-            title TEXT NOT NULL, description TEXT NOT NULL, emoji TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'custom',
-            rarity TEXT NOT NULL, check_type TEXT NOT NULL, criteria TEXT, grant_role INTEGER NOT NULL DEFAULT 0,
-            points INTEGER NOT NULL, created_by TEXT NOT NULL, created_at INTEGER, enabled INTEGER NOT NULL DEFAULT 1,
-            UNIQUE (guild_id, achievement_id)
-        )`);
         mockDb = drizzle(sqlite);
+        migrate(mockDb, { migrationsFolder: 'drizzle' });
     });
 
     afterEach(() => {
@@ -116,9 +59,11 @@ describe('streak and achievement behavior with SQLite', () => {
         sqlite.close();
     });
 
-    test('concurrent award attempts persist one durable row and send one notification', async () => {
+    test('concurrent award attempts persist one durable row and send one notification and role reward', async () => {
         const send = jest.fn().mockResolvedValue(undefined);
         const service = createService(send);
+        service.achievementManager.getById.mockResolvedValue({ ...await service.achievementManager.getById(), grantRole: true });
+        service.grantAchievementRole = jest.fn();
 
         await Promise.all([
             service.awardAchievement('user-1', 'guild-1', 'sqlite-atomic', 'admin-1'),
@@ -129,6 +74,7 @@ describe('streak and achievement behavior with SQLite', () => {
         expect(rows).toHaveLength(1);
         expect(rows[0]).toMatchObject({ userId: 'user-1', guildId: 'guild-1', achievementId: 'sqlite-atomic' });
         expect(send).toHaveBeenCalledTimes(1);
+        expect(service.grantAchievementRole).toHaveBeenCalledTimes(1);
     });
 
     test('Last Active survives pruning the last retained activity log', async () => {
@@ -136,7 +82,7 @@ describe('streak and achievement behavior with SQLite', () => {
         const service = createService(jest.fn());
         service.isAchievementsEnabled = jest.fn().mockResolvedValue(true);
         service.isUserOptedOut = jest.fn().mockResolvedValue(false);
-        service.checkAndAwardAchievements = jest.fn();
+        service.awardEligibleAchievements = jest.fn();
         await service.recordActivity('user-1', 'guild-1', 'message');
 
         jest.setSystemTime(new Date('2026-10-23T12:00:00Z'));
@@ -443,7 +389,7 @@ describe('streak and achievement behavior with SQLite', () => {
         const service = createService(jest.fn());
         service.isAchievementsEnabled = jest.fn().mockResolvedValue(true);
         service.isUserOptedOut = jest.fn().mockResolvedValue(false);
-        service.checkAndAwardAchievements = jest.fn();
+        service.awardEligibleAchievements = jest.fn();
         await mockDb.insert(activityStreaks).values({
             userId: 'user-1', guildId: 'guild-1', currentStreak: 7, totalActiveDays: 25, lastActivityDate
         });
@@ -481,7 +427,7 @@ describe('streak and achievement behavior with SQLite', () => {
         service.isAchievementsEnabled = jest.fn().mockResolvedValue(true);
         service.isUserOptedOut = jest.fn().mockResolvedValue(false);
         service.processMissedAchievements = jest.fn();
-        service.checkAndAwardAchievements = jest.fn();
+        service.awardEligibleAchievements = jest.fn();
         await mockDb.insert(activityStreaks).values({
             userId: 'user-1', guildId: 'guild-1', currentStreak: 7, longestStreak: 10,
             totalActiveDays: 25, lastActivityDate: '2026-10-21', freezesAvailable: 1
@@ -511,7 +457,7 @@ describe('streak and achievement behavior with SQLite', () => {
         jest.useFakeTimers().setSystemTime(new Date('2026-10-25T12:00:00Z'));
         const service = createService(jest.fn());
         service.processMissedAchievements = jest.fn();
-        service.checkAndAwardAchievements = jest.fn();
+        service.awardEligibleAchievements = jest.fn();
         service.isAchievementsEnabled = jest.fn().mockResolvedValue(true);
         service.isUserOptedOut = jest.fn().mockResolvedValue(false);
         await mockDb.insert(activityStreaks).values([
@@ -541,7 +487,7 @@ describe('streak and achievement behavior with SQLite', () => {
     });
 
     test.each([false, true, undefined].flatMap(notifyOnEarn =>
-        ['checkAndAwardAchievements', 'checkAllAchievements'].map(method => [notifyOnEarn, method])
+        ['awardEligibleAchievements', 'checkAllAchievements'].map(method => [notifyOnEarn, method])
     ))('automatic notifyOnEarn=%s via %s retains the award and role', async (notifyOnEarn, method) => {
         const send = jest.fn().mockResolvedValue(undefined);
         const service = createService(send);
@@ -579,7 +525,7 @@ describe('streak and achievement behavior with SQLite', () => {
 
         const { dbLog } = require('../src/utils/dbLogger');
         dbLog.select.mockClear();
-        await service.checkAndAwardAchievements(user.userId, user.guildId, 5, 5);
+        await service.awardEligibleAchievements(user.userId, user.guildId, 5, 5);
 
         const rows = sqlite.prepare('SELECT achievement_id FROM activity_achievements ORDER BY id').pluck().all();
         expect(rows).toEqual([...earned, 'streak_5', 'message_100', 'meta_achievement_hunter']);
@@ -843,7 +789,7 @@ describe('streak and achievement behavior with SQLite', () => {
         const service = createService(jest.fn());
         service.isAchievementsEnabled = jest.fn().mockResolvedValue(true);
         service.isUserOptedOut = jest.fn().mockResolvedValue(false);
-        service.checkAndAwardAchievements = jest.fn();
+        service.awardEligibleAchievements = jest.fn();
         await mockDb.insert(activityStreaks).values({
             userId: 'user-1', guildId: 'guild-1', currentStreak: 7, totalActiveDays: 25,
             lastActivityDate: '2026-10-21', freezesAvailable: 1
@@ -885,7 +831,7 @@ describe('streak and achievement behavior with SQLite', () => {
         const service = createService(jest.fn());
         service.isAchievementsEnabled = jest.fn().mockResolvedValue(true);
         service.isUserOptedOut = jest.fn().mockResolvedValue(false);
-        service.checkAndAwardAchievements = jest.fn();
+        service.awardEligibleAchievements = jest.fn();
         await mockDb.insert(activityStreaks).values({
             userId: 'user-1', guildId: 'guild-1', currentStreak: 7, longestStreak: 10, totalActiveDays: 25,
             lastActivityDate: '2026-10-21', freezesAvailable

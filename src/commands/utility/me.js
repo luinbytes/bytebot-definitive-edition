@@ -6,27 +6,19 @@ const { executePersonalUtility } = require('../../utils/personalUtilityCommand')
 const PERSONAL_GROUPS = new Set(['afk', 'timezone', 'diary']);
 
 const TARGETS = {
-    avatar: { commandName: 'avatar', requirePath: 'src/commands/utility/avatar.js' },
-    info: { commandName: 'userinfo', requirePath: 'src/commands/utility/userinfo.js' },
-    settings: { commandName: 'settings', requirePath: 'src/commands/utility/settings.js', map: { 'pod-summaries': 'summaries' } },
-    reminder: { commandName: 'reminder', requirePath: 'src/commands/utility/reminder.js' },
-    bookmark: { commandName: 'bookmark', requirePath: 'src/commands/utility/bookmark.js', map: { remove: 'delete' } },
-    birthday: { commandName: 'birthday', requirePath: 'src/commands/utility/birthday.js' },
-    streak: { commandName: 'streak', requirePath: 'src/commands/utility/streak.js' },
-    achievement: { commandName: 'streak', requirePath: 'src/commands/utility/streak.js', map: { browse: 'achievements' } }
+    avatar: { commandName: 'avatar' },
+    info: { commandName: 'userinfo' },
+    settings: { commandName: 'settings', map: { 'pod-summaries': 'summaries' } },
+    reminder: { commandName: 'reminder' },
+    bookmark: { commandName: 'bookmark', map: { remove: 'delete' } },
+    birthday: { commandName: 'birthday' },
+    streak: { commandName: 'streak' },
+    achievement: { commandName: 'streak', map: { browse: 'achievements' } }
 };
 
-function group(interaction) {
-    return interaction.options.getSubcommandGroup(false);
-}
-
-function subcommand(interaction) {
-    return interaction.options.getSubcommand(false);
-}
-
 function aliasFor(interaction) {
-    const currentGroup = group(interaction);
-    const currentSubcommand = subcommand(interaction);
+    const currentGroup = interaction.options.getSubcommandGroup(false);
+    const currentSubcommand = interaction.options.getSubcommand(false);
 
     if (!currentGroup) {
         if (currentSubcommand === 'info') {
@@ -43,7 +35,6 @@ function aliasFor(interaction) {
 
     const target = TARGETS[currentGroup];
     let legacySubcommand = target.map?.[currentSubcommand] || currentSubcommand;
-    const optionValues = {};
 
     if (currentGroup === 'reminder' && currentSubcommand === 'add') {
         legacySubcommand = interaction.options.getString('delivery') === 'channel' ? 'here' : 'me';
@@ -51,9 +42,7 @@ function aliasFor(interaction) {
 
     return {
         ...target,
-        subcommand: legacySubcommand,
-        subcommandGroup: null,
-        optionValues
+        subcommand: legacySubcommand
     };
 }
 
@@ -215,9 +204,18 @@ module.exports = {
             .addSubcommand(sub => sub
                 .setName('browse')
                 .setDescription('Browse achievements')
-                .addStringOption(opt => opt.setName('category').setDescription('Achievement category'))
-                .addStringOption(opt => opt.setName('rarity').setDescription('Achievement rarity'))
-                .addStringOption(opt => opt.setName('filter').setDescription('Completion filter')))
+                .addStringOption(opt => opt.setName('category').setDescription('Achievement category').addChoices(
+                    { name: 'All', value: 'all' }, { name: 'Streak', value: 'streak' }, { name: 'Total Days', value: 'total' },
+                    { name: 'Messages', value: 'message' }, { name: 'Voice', value: 'voice' }, { name: 'Commands', value: 'command' },
+                    { name: 'Special', value: 'special' }, { name: 'Social', value: 'social' }, { name: 'Combo', value: 'combo' },
+                    { name: 'Meta', value: 'meta' }))
+                .addStringOption(opt => opt.setName('rarity').setDescription('Achievement rarity').addChoices(
+                    { name: 'All', value: 'all' }, { name: 'Common', value: 'common' }, { name: 'Uncommon', value: 'uncommon' },
+                    { name: 'Rare', value: 'rare' }, { name: 'Epic', value: 'epic' }, { name: 'Legendary', value: 'legendary' },
+                    { name: 'Mythic', value: 'mythic' }))
+                .addStringOption(opt => opt.setName('filter').setDescription('Completion filter').addChoices(
+                    { name: 'All', value: 'all' }, { name: 'Earned', value: 'earned' }, { name: 'Not Earned', value: 'not_earned' },
+                    { name: 'With Roles', value: 'with_roles' })))
             .addSubcommand(sub => sub
                 .setName('progress')
                 .setDescription('View achievement progress')
@@ -225,7 +223,7 @@ module.exports = {
                 .addBooleanOption(opt => opt.setName('private').setDescription('Show only to you')))),
 
     async execute(interaction, client) {
-        const currentGroup = group(interaction);
+        const currentGroup = interaction.options.getSubcommandGroup(false);
         const action = interaction.options.getSubcommand(false);
         if (currentGroup === 'name' || ['banner', 'server-avatar', 'server-banner'].includes(action)) {
             return executeMemberLookup(interaction, client);

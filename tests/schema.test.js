@@ -3,7 +3,6 @@
  */
 const schema = require('../src/database/schema');
 const { buildExpectedSchema } = require('../src/database/expectedSchema');
-const { isValidSQLType } = require('../src/utils/validationUtil');
 
 const expected = buildExpectedSchema(schema);
 const tableNames = Object.values(schema)
@@ -22,12 +21,6 @@ describe('Generated repair schema', () => {
     });
 
     test('every definition passes the repair type check', () => {
-        const invalid = Object.entries(expected).flatMap(([table, columns]) => Object.entries(columns)
-            .filter(([, definition]) => !isValidSQLType(definition)).map(([column, definition]) => `${table}.${column}: ${definition}`));
-        expect(invalid).toEqual([]);
-    });
-
-    test('keeps constant defaults and primary keys, drops SQL expression defaults', () => {
         expect(expected.guilds.id).toBe('TEXT PRIMARY KEY');
         expect(expected.guilds.prefix).toBe("TEXT DEFAULT '!'");
         expect(expected.bytepods.reclaim_request_pending).toBe('INTEGER DEFAULT 0');

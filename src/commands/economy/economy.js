@@ -120,8 +120,5 @@ module.exports = {
     },
     autocomplete(interaction, client) {
         return client.economyService?.autocomplete(interaction) || interaction.respond([]);
-    },
-    handleInteraction(interaction, client) {
-        return client.economyService?.handleInteraction(interaction);
     }
 };

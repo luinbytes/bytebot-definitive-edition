@@ -17,13 +17,7 @@ module.exports = {
         .addStringOption(option => option
             .setName('metric')
             .setDescription('Activity metric')
-            .addChoices(
-                { name: 'All activity', value: 'all' },
-                { name: 'Messages', value: 'messages' },
-                { name: 'Reactions', value: 'reactions' },
-                { name: 'Voice', value: 'voice' },
-                { name: 'Membership', value: 'membership' }
-            )),
+            .addChoices(...stats.METRIC_CHOICES)),
     permissions: [],
     cooldown: 2,
     execute: stats.execute

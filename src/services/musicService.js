@@ -199,9 +199,6 @@ class MusicLibrary {
         if (!stat.isFile() || stat.size > MAX_TRACK_BYTES) {
             throw new Error(`Track ${track.id} changed or exceeds 64 MiB.`);
         }
-        if (!Number.isFinite(track.durationSeconds) || track.durationSeconds <= 0 || track.durationSeconds > 600) {
-            throw new Error(`Track ${track.id} changed or exceeds 600 seconds.`);
-        }
         return file;
     }
 }

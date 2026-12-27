@@ -148,4 +148,4 @@ async function executeDiscovery(interaction) {
     }
 }
 
-module.exports = { addPresentationGroups, executeCustomize, executeDiscovery };
+module.exports = { addPresentationGroups, executeCustomize, executeDiscovery, respond };

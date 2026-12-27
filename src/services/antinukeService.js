@@ -214,13 +214,11 @@ async function recoverPendingIncidents(client) {
         }
         await new Promise(resolve => setImmediate(resolve));
     }
-    const { count: remaining } = sqlite.prepare(`
-        SELECT COUNT(*) AS count FROM antinuke_incidents WHERE status IN ('pending', 'applying')
-    `).get();
-    const nextLease = remaining ? sqlite.prepare(`
-        SELECT MIN(CASE WHEN status = 'applying' THEN COALESCE(applying_at, 0) + ? ELSE 0 END) AS value
+    const { remaining, nextLease } = sqlite.prepare(`
+        SELECT COUNT(*) AS remaining,
+            MIN(CASE WHEN status = 'applying' THEN COALESCE(applying_at, 0) + ? ELSE 0 END) AS nextLease
         FROM antinuke_incidents WHERE status IN ('pending', 'applying')
-    `).get(APPLY_LEASE_MS).value : null;
+    `).get(APPLY_LEASE_MS);
     return {
         recovered,
         remaining,

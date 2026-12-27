@@ -11,12 +11,10 @@ module.exports = {
             .addAttachmentOption(option => option.setName('image').setDescription('Image to read').setRequired(true)))
         .addSubcommand(sub => sub.setName('tts').setDescription('Turn text into synthetic speech')
             .addStringOption(option => option.setName('text').setDescription('Text to speak').setRequired(true).setMaxLength(2000))),
-    sourceCategories: ['Information', 'Utility'],
     longRunning: true,
     cooldown: 5,
 
     async execute(interaction, client) {
-        if (!client.aiMediaService) throw new UserFacingError('Local AI media tools are unavailable.');
         const action = interaction.options.getSubcommand();
         const required = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.AttachFiles];
         if (action === 'ocr') required.push(PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.EmbedLinks);

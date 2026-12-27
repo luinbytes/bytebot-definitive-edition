@@ -10,12 +10,12 @@ const MODULES = [
     'messages', 'members', 'moderation', 'server', 'voice', 'channels',
     'roles', 'invites', 'emojis', 'stickers', 'integrations', 'soundboard'
 ];
-const ALIASES = Object.fromEntries(MODULES.flatMap(name => [[name, name], [name.replace(/s$/, ''), name]]));
 const MAX_GUILD_OUTBOX_ROWS = 5000;
 const MAX_OUTBOX_ROWS = 20000;
 const BACKLOG_STATS_TTL_MS = 5000;
 const MAX_GUILD_OUTBOX_BYTES = 16 * 1024 * 1024;
 const MAX_OUTBOX_BYTES = 64 * 1024 * 1024;
+const PURGE_TABLES = ['event_log_outbox', 'event_log_ignores', 'event_log_channels'];
 const UNDELIVERED = "status IN ('pending', 'claimed', 'sending', 'uncertain')";
 
 class EventLoggingService {
@@ -38,18 +38,16 @@ class EventLoggingService {
     }
 
     pruneOutbox(limit = 1000) {
-        const terminalCutoff = this.now() - 30 * 86400000;
-        const uncertainCutoff = this.now() - 30 * 86400000;
+        const cutoff = this.now() - 30 * 86400000;
         const statement = this.sqlite.prepare(`DELETE FROM event_log_outbox WHERE id IN (
             SELECT id FROM event_log_outbox
-            WHERE (status IN ('sent', 'failed') AND created_at < ?)
-               OR (status = 'uncertain' AND created_at < ?)
+            WHERE status IN ('sent', 'failed', 'uncertain') AND created_at < ?
             ORDER BY id LIMIT ?
         )`);
         let total = 0;
         let removed;
         do {
-            removed = statement.run(terminalCutoff, uncertainCutoff, limit).changes;
+            removed = statement.run(cutoff, limit).changes;
             total += removed;
         } while (removed === limit);
         const trim = guildId => {
@@ -87,9 +85,7 @@ class EventLoggingService {
 
     purgeGuild(guildId) {
         this.sqlite.transaction(() => {
-            this.sqlite.prepare('DELETE FROM event_log_outbox WHERE guild_id = ?').run(guildId);
-            this.sqlite.prepare('DELETE FROM event_log_ignores WHERE guild_id = ?').run(guildId);
-            this.sqlite.prepare('DELETE FROM event_log_channels WHERE guild_id = ?').run(guildId);
+            for (const table of PURGE_TABLES) this.sqlite.prepare(`DELETE FROM ${table} WHERE guild_id = ?`).run(guildId);
         })();
         for (const [key, value] of this.pending) {
             if (key.startsWith(`${guildId}:`) || value.guildId === guildId) this.pending.delete(key);
@@ -100,9 +96,8 @@ class EventLoggingService {
     }
 
     module(value) {
-        const normalized = ALIASES[String(value || '').toLowerCase()];
-        if (!normalized) throw new Error('Choose a valid logging module.');
-        return normalized;
+        if (!MODULES.includes(value)) throw new Error('Choose a valid logging module.');
+        return value;
     }
 
     response(title, description, extra = {}) {
@@ -121,21 +116,17 @@ class EventLoggingService {
         if (module === 'moderation' && !guild.members.me.permissions.has(PermissionFlagsBits.ViewAuditLog)) {
             throw new Error('I need View Audit Log for moderation event logs.');
         }
-        const exists = this.sqlite.prepare(`
-            SELECT 1 FROM event_log_channels WHERE guild_id = ? AND module = ? AND channel_id = ?
-        `).get(guild.id, module, channel.id);
         const count = this.sqlite.prepare(`
             SELECT COUNT(DISTINCT channel_id) AS count FROM event_log_channels WHERE guild_id = ?
         `).get(guild.id).count;
         const channelKnown = this.sqlite.prepare(`
             SELECT 1 FROM event_log_channels WHERE guild_id = ? AND channel_id = ? LIMIT 1
         `).get(guild.id, channel.id);
-        if (!exists && !channelKnown && count >= 15) throw new Error('A server can configure at most 15 logging channels.');
+        if (!channelKnown && count >= 15) throw new Error('A server can configure at most 15 logging channels.');
         this.sqlite.prepare(`
             INSERT OR IGNORE INTO event_log_channels (guild_id, module, channel_id, created_at)
             VALUES (?, ?, ?, ?)
         `).run(guild.id, module, channel.id, this.now());
-        return !exists;
     }
 
     selector(actorId) {
@@ -354,7 +345,6 @@ class EventLoggingService {
     }
 
     async log(guild, module, eventKey, { title, description, actorId = null, channelId = null } = {}) {
-        if (!guild?.id || !eventKey) return 0;
         module = this.module(module);
         const ignored = this.sqlite.prepare(`
             SELECT 1 FROM event_log_ignores WHERE guild_id = ? AND (
@@ -459,3 +449,4 @@ class EventLoggingService {
 
 module.exports = EventLoggingService;
 module.exports.MODULES = MODULES;
+module.exports.PURGE_TABLES = PURGE_TABLES;

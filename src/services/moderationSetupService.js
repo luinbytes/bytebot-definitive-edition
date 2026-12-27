@@ -89,7 +89,6 @@ async function setupModeration(guild) {
                 managed_resources = excluded.managed_resources,
                 setup_status = 'ready'
         `).run(guild.id, logs.id, imute.id, rmute.id, jailed.id, jail.id, owned);
-        return config;
     } catch (error) {
         const rollback = await Promise.allSettled([...resources.channels, ...resources.roles].reverse().map(resource =>
             resource.delete('ByteBot moderation setup rollback')));

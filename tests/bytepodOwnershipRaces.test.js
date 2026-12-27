@@ -128,6 +128,12 @@ function acceptInteraction(pod, ownerId = 'old', requesterId = 'creator') {
     return { interaction, run: () => bytepod.handleInteraction(interaction) };
 }
 
+const bot = id => ({ id, user: { bot: true } });
+// Abort one kind of bytepods write while installed, as a failing disk would.
+const failWrites = when => database.sqlite.exec(`CREATE TRIGGER fail_write BEFORE UPDATE OF owner_left_at ON bytepods
+    WHEN ${when} BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`);
+const restoreWrites = () => database.sqlite.exec('DROP TRIGGER fail_write');
+
 describe('B1: the DB owner is granted after the commit, failures reconcile', () => {
     test('failed new-owner grant after the commit is reconciled without undoing the transfer', async () => {
         let failures = 1;
@@ -528,12 +534,6 @@ describe('S1: uncached members', () => {
 });
 
 describe('round 5: presence record stays consistent', () => {
-    const bot = id => ({ id, user: { bot: true } });
-    // Abort one kind of bytepods write while installed, as a failing disk would.
-    const failWrites = when => database.sqlite.exec(`CREATE TRIGGER fail_write BEFORE UPDATE OF owner_left_at ON bytepods
-        WHEN ${when} BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`);
-    const restoreWrites = () => database.sqlite.exec('DROP TRIGGER fail_write');
-
     test('F1: accept commits the owner and departure in one write; a failed grant reconciles to the DB owner', async () => {
         database.sqlite.exec('UPDATE bytepods SET owner_left_at = NULL');
         let grantFailures = 1;
@@ -669,11 +669,6 @@ describe('round 5: presence record stays consistent', () => {
 });
 
 describe('round 6: departures and attempts are tracked exactly', () => {
-    const bot = id => ({ id, user: { bot: true } });
-    const failWrites = when => database.sqlite.exec(`CREATE TRIGGER fail_write BEFORE UPDATE OF owner_left_at ON bytepods
-        WHEN ${when} BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`);
-    const restoreWrites = () => database.sqlite.exec('DROP TRIGGER fail_write');
-
     test('G1: an owner leaving as the last member starts a fresh grace even over a stale expired departure', async () => {
         database.sqlite.exec('UPDATE bytepods SET owner_left_at = NULL');
         const pod = makePod(['old']);

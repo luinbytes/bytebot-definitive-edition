@@ -1,8 +1,7 @@
-const { SlashCommandBuilder } = require('discord.js');
-const { REST, Routes } = require('discord.js');
+const { REST, Routes, SlashCommandBuilder } = require('discord.js');
 const embeds = require('../../utils/embeds');
 const logger = require('../../utils/logger');
-const { handleCommandError } = require('../../utils/errorHandlerUtil');
+const { confirmThen } = require('../../utils/confirmPrompt');
 
 module.exports = {
     register: false,
@@ -27,7 +26,6 @@ module.exports = {
         const scope = interaction.options.getString('scope');
         const rest = new REST().setToken(process.env.DISCORD_TOKEN);
 
-        // Confirm action
         const confirmEmbed = embeds.warn(
             'Clear Command Registrations',
             `⚠️ **Warning:** You are about to clear **${scope}** command registrations.\n\n` +
@@ -43,107 +41,43 @@ module.exports = {
             'Are you sure you want to proceed?'
         );
 
-        await interaction.editReply({
-            embeds: [confirmEmbed],
-            components: [{
-                type: 1, // Action Row
-                components: [{
-                    type: 2, // Button
-                    style: 4, // Danger
-                    label: 'Clear Commands',
-                    custom_id: 'clear_confirm'
-                }, {
-                    type: 2, // Button
-                    style: 2, // Secondary
-                    label: 'Cancel',
-                    custom_id: 'clear_cancel'
-                }]
-            }]
-        });
+        const targets = [
+            ['global', 'global commands', Routes.applicationCommands(process.env.CLIENT_ID), ''],
+            ['guild', 'guild commands', Routes.applicationGuildCommands(process.env.CLIENT_ID, interaction.guild.id), interaction.guild.name]
+        ].filter(([name]) => scope === name || scope === 'both');
 
-        // Wait for button interaction
-        const filter = i => i.user.id === interaction.user.id && i.customId.startsWith('clear_');
-        const collector = interaction.channel.createMessageComponentCollector({ filter, time: 30000, max: 1 });
-
-        collector.on('collect', async i => {
-            if (i.customId === 'clear_cancel') {
-                await i.update({
-                    embeds: [embeds.info('Operation Cancelled', 'Command clearing was cancelled.')],
+        await confirmThen(interaction, {
+            prefix: 'clear',
+            embed: confirmEmbed,
+            confirmLabel: 'Clear Commands',
+            cancelled: embeds.info('Operation Cancelled', 'Command clearing was cancelled.'),
+            timedOut: embeds.warn('Operation Timed Out', 'Command clearing confirmation timed out after 30 seconds.'),
+            onConfirm: async button => {
+                await button.update({
+                    embeds: [embeds.info('Clearing...', 'Clearing command registrations. This may take a moment...')],
                     components: []
                 });
-                return;
-            }
 
-            // Proceed with clearing
-            await i.update({
-                embeds: [embeds.info('Clearing...', 'Clearing command registrations. This may take a moment...')],
-                components: []
-            });
-
-            const results = [];
-            let hasErrors = false;
-
-            try {
-                // Clear global commands
-                if (scope === 'global' || scope === 'both') {
+                const results = [];
+                let hasErrors = false;
+                for (const [, label, route, guildName] of targets) {
                     try {
-                        const globalBefore = await rest.get(
-                            Routes.applicationCommands(process.env.CLIENT_ID)
-                        );
-
-                        await rest.put(
-                            Routes.applicationCommands(process.env.CLIENT_ID),
-                            { body: [] }
-                        );
-
-                        results.push(`✅ Cleared **${globalBefore.length}** global commands`);
-                        logger.success(`Cleared ${globalBefore.length} global commands`);
-                    } catch (err) {
-                        results.push(`❌ Failed to clear global commands: ${err.message}`);
-                        logger.error(`Failed to clear global commands: ${err.message}`);
+                        const before = await rest.get(route);
+                        await rest.put(route, { body: [] });
+                        results.push(`✅ Cleared **${before.length}** ${label}${guildName && ` from **${guildName}**`}`);
+                        logger.success(`Cleared ${before.length} ${label}${guildName && ` from ${guildName}`}`);
+                    } catch (error) {
+                        results.push(`❌ Failed to clear ${label}: ${error.message}`);
+                        logger.error(`Failed to clear ${label}: ${error.message}`);
                         hasErrors = true;
                     }
                 }
 
-                // Clear guild commands
-                if (scope === 'guild' || scope === 'both') {
-                    try {
-                        const guildBefore = await rest.get(
-                            Routes.applicationGuildCommands(process.env.CLIENT_ID, interaction.guild.id)
-                        );
-
-                        await rest.put(
-                            Routes.applicationGuildCommands(process.env.CLIENT_ID, interaction.guild.id),
-                            { body: [] }
-                        );
-
-                        results.push(`✅ Cleared **${guildBefore.length}** guild commands from **${interaction.guild.name}**`);
-                        logger.success(`Cleared ${guildBefore.length} guild commands from ${interaction.guild.name}`);
-                    } catch (err) {
-                        results.push(`❌ Failed to clear guild commands: ${err.message}`);
-                        logger.error(`Failed to clear guild commands: ${err.message}`);
-                        hasErrors = true;
-                    }
-                }
-
-                // Build result embed
-                const resultEmbed = hasErrors
-                    ? embeds.warn('Partially Completed', results.join('\n\n'))
-                    : embeds.success('Commands Cleared', results.join('\n\n') + '\n\n**Next Step:** Re-deploy using `/deploy scope:<Global|Guild>`');
-
-                await i.editReply({ embeds: [resultEmbed] });
-
-            } catch (error) {
-                await handleCommandError(error, i, 'clearing command registrations');
-            }
-        });
-
-        collector.on('end', collected => {
-            if (collected.size === 0) {
-                interaction.editReply({
-                    embeds: [embeds.warn('Operation Timed Out', 'Command clearing confirmation timed out after 30 seconds.')],
-                    components: []
-                }).catch(() => {});
+                await button.editReply({
+                    embeds: [hasErrors
+                        ? embeds.warn('Partially Completed', results.join('\n\n'))
+                        : embeds.success('Commands Cleared', results.join('\n\n') + '\n\n**Next Step:** Re-deploy using `/deploy scope:<Global|Guild>`')]
+                });
             }
         });
     }

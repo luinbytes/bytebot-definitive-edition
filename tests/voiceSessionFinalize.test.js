@@ -1,48 +1,6 @@
 // Normal voice-session finalization through both callers (ready recovery and the voiceStateUpdate
 // leave path) against real SQLite. Expected rows were captured from the pre-extraction code.
-const mockRecordActivity = jest.fn();
-
-jest.mock('../src/utils/logger', () => ({
-    debug: jest.fn(), info: jest.fn(), success: jest.fn(), warn: jest.fn(),
-    error: jest.fn(), errorContext: jest.fn()
-}));
-jest.mock('../src/services/birthdayService', () => jest.fn().mockImplementation(() => ({ startDailyCheck: jest.fn() })));
-jest.mock('../src/services/autoResponderService', () => jest.fn());
-jest.mock('../src/services/lastfmOAuthServer', () => ({
-    LastfmOAuthServer: jest.fn().mockImplementation(() => ({ start: jest.fn().mockResolvedValue(false) }))
-}));
-jest.mock('../src/services/starboardService', () => jest.fn());
-jest.mock('../src/services/reminderService', () => jest.fn().mockImplementation(() => ({ loadReminders: jest.fn() })));
-jest.mock('../src/services/activityStreakService', () => jest.fn().mockImplementation(() => ({
-    startDailyCheck: jest.fn(),
-    cleanupOrphanedRoles: jest.fn().mockResolvedValue(undefined),
-    recordActivity: mockRecordActivity
-})));
-jest.mock('../src/services/antinukeService', () => ({
-    recoverPendingIncidents: jest.fn().mockResolvedValue({ recovered: 0, remaining: 0, retryAfterMs: null, failures: [] })
-}));
-jest.mock('../src/services/antiraidService', () => ({
-    recoverLockdowns: jest.fn().mockResolvedValue({ recovered: 0, failures: [] }),
-    recoverPendingIncidents: jest.fn().mockReturnValue(0)
-}));
-jest.mock('../src/services/automodService', () => ({
-    reconcileNativeRules: jest.fn().mockResolvedValue({ reconciled: 0, failures: [] }),
-    recoverPendingIncidents: jest.fn().mockReturnValue(0)
-}));
-const mockAnalytics = [];
-jest.mock('../src/services/levelAnalyticsService', () => {
-    const Real = jest.requireActual('../src/services/levelAnalyticsService');
-    return jest.fn().mockImplementation(options => {
-        const service = new Real(options);
-        service.reconcileStartup = jest.fn().mockResolvedValue({ failures: [] });
-        service.refreshLiveBoards = jest.fn().mockResolvedValue({ failures: [] });
-        service.processRoleJobs = jest.fn().mockResolvedValue({ failures: [] });
-        service.pruneAnalytics = jest.fn().mockReturnValue({ daily: 0, activity: 0, dedupe: 0, reactions: 0 });
-        service.drainAnalytics = jest.fn().mockResolvedValue({ daily: 0, activity: 0, dedupe: 0, reactions: 0 });
-        mockAnalytics.push(service);
-        return service;
-    });
-});
+const { mockRecordActivity, mockAnalyticsInstances, stopServices } = require('./helpers/readyMocks');
 
 const NOW = 1_800_000_000_000;
 let database;
@@ -58,7 +16,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-    mockAnalytics.splice(0).forEach(service => service.cleanup());
+    mockAnalyticsInstances.splice(0).forEach(service => service.cleanup());
     jest.clearAllTimers();
     jest.useRealTimers();
     database.sqlite.close();
@@ -78,7 +36,7 @@ const seedSessions = () => database.sqlite.exec(`INSERT INTO bytepod_active_sess
 
 const callers = {
     async 'voiceStateUpdate leave'() {
-        const streak = { recordActivity: jest.fn(), endVoiceSession: jest.fn() };
+        const streak = { recordActivity: jest.fn() };
         const { execute } = require('../src/events/voiceStateUpdate');
         const guild = { id: 'guild', channels: { cache: new Map([['hub', {}]]) } };
         for (const id of ['new-user', 'old-user']) {
@@ -98,11 +56,7 @@ const callers = {
             guilds: { cache: new Map(), fetch: jest.fn().mockResolvedValue(guild) }
         };
         await ready.execute(client);
-        client.stopReadyTasks();
-        for (const name of ['giveawayService', 'ticketService', 'levelAnalyticsService',
-            'eventLoggingService', 'communityUtilityService', 'automationService', 'funService']) {
-            client[name]?.cleanup();
-        }
+        stopServices(client);
         return mockRecordActivity;
     }
 };

@@ -39,10 +39,6 @@ function upsertModule(guildId, module, changes) {
     return sqlite.prepare('SELECT * FROM antiraid_modules WHERE guild_id = ? AND module = ?').get(guildId, module);
 }
 
-function roleIds(member) {
-    return [...(member.roles?.cache?.keys?.() || [])];
-}
-
 function isExempt(member) {
     if (!member?.guild || member.id === member.guild.members.me?.id || member.id === member.guild.ownerId) return true;
     if (member.permissions?.has(PermissionFlagsBits.Administrator)) return true;
@@ -50,7 +46,7 @@ function isExempt(member) {
         SELECT 1 FROM antiraid_exemptions WHERE guild_id = ? AND target_type = 'user' AND target_id = ?
     `).get(member.guild.id, member.id);
     if (direct) return true;
-    const roles = roleIds(member);
+    const roles = [...(member.roles?.cache?.keys?.() || [])];
     if (!roles.length) return false;
     return Boolean(sqlite.prepare(`
         SELECT 1 FROM antiraid_exemptions

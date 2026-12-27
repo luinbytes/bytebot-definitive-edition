@@ -9,10 +9,4 @@ const greetBuilder = new SlashCommandBuilder()
 
 addLifecycleGroups(greetBuilder);
 
-module.exports = {
-    data: greetBuilder,
-
-    async execute(interaction) {
-        return executeLifecycle(interaction);
-    }
-};
+module.exports = { data: greetBuilder, execute: executeLifecycle };

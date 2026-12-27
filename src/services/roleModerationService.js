@@ -1,11 +1,14 @@
+const { setTimeout: sleep } = require('timers/promises');
 const { sqlite } = require('../database');
+const { createKeyedLock } = require('../utils/guildLifecycle');
 const { RoleManager } = require('../utils/discordApiUtil');
 const { validateHierarchy, validateManageableRole } = require('../utils/moderationUtil');
 const { executeRecordedAction } = require('./moderationService');
 
 const MAX_BULK_MEMBERS = 5000;
 const MAX_ROLE_ICON_BYTES = 262144;
-const nicknameLocks = new Map();
+// ponytail: process-local serialization; use DB operation tokens if nickname enforcement becomes multi-process.
+const withNicknameLock = createKeyedLock();
 
 async function fetchDiscordRoleIcon(url) {
     const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(5000) });
@@ -22,8 +25,6 @@ async function fetchDiscordRoleIcon(url) {
     return Buffer.concat(chunks);
 }
 
-const validateRole = validateManageableRole;
-
 function snapshotRoles(member) {
     const roleIds = [...member.roles.cache.values()]
         .filter(role => role.id !== member.guild.id && !role.managed)
@@ -37,7 +38,7 @@ function snapshotRoles(member) {
 async function changeMemberRole({ guild, executor, member, role, add, reason }) {
     const hierarchy = validateHierarchy(executor, member, { allowBots: true });
     if (!hierarchy.valid) throw new Error(hierarchy.error);
-    validateRole(executor, guild, role, { adding: add });
+    validateManageableRole(executor, guild, role, { adding: add });
     await executeRecordedAction({
         guildId: guild.id, targetId: member.id, executorId: executor.id,
         action: add ? 'ROLE_ADD' : 'ROLE_REMOVE', reason: `${reason} (${role.id})`,
@@ -65,7 +66,7 @@ async function restoreMemberRoles({ guild, executor, member, reason }) {
         perform: async () => {
             let restored = 0;
             for (const role of roles) {
-                validateRole(executor, guild, role, { adding: true });
+                validateManageableRole(executor, guild, role, { adding: true });
                 if (!member.roles.cache.has(role.id)) {
                     const result = await RoleManager.addRole(member, role, { reason, logContext: 'moderation:role:restore' });
                     if (!result.success) throw new Error(`Restored ${restored} roles; ${result.error}. Retry is safe.`);
@@ -79,7 +80,7 @@ async function restoreMemberRoles({ guild, executor, member, reason }) {
 }
 
 async function bulkRole({ guild, executor, role, add, scope, targetRole, reason }) {
-    validateRole(executor, guild, role, { adding: add });
+    validateManageableRole(executor, guild, role, { adding: add });
     const fetched = await guild.members.fetch();
     let members = [...fetched.values()].filter(member => {
         if (scope === 'bots') return member.user.bot;
@@ -94,7 +95,6 @@ async function bulkRole({ guild, executor, role, add, scope, targetRole, reason 
         action: add ? 'ROLE_BULK_ADD' : 'ROLE_BULK_REMOVE', reason: `${reason}; scope=${scope}`,
         perform: async () => {
             let changed = 0;
-            let skipped = 0;
             for (let index = 0; index < members.length; index += 5) {
                 const results = await Promise.all(members.slice(index, index + 5).map(async member => {
                     const hierarchy = validateHierarchy(executor, member, { allowBots: true });
@@ -106,9 +106,8 @@ async function bulkRole({ guild, executor, role, add, scope, targetRole, reason 
                     return result.success;
                 }));
                 changed += results.filter(Boolean).length;
-                skipped += results.filter(result => !result).length;
             }
-            return { changed, skipped };
+            return { changed, skipped: members.length - changed };
         }
     });
 }
@@ -151,23 +150,12 @@ async function setNicknameUnlocked({ guild, executor, member, nickname, force = 
     });
 }
 
-function withNicknameLock(guildId, userId, action) {
-    const key = `${guildId}:${userId}`;
-    const previous = nicknameLocks.get(key) || Promise.resolve();
-    // ponytail: process-local serialization; use DB operation tokens if nickname enforcement becomes multi-process.
-    const queued = previous.catch(() => {}).then(action);
-    nicknameLocks.set(key, queued);
-    return queued.finally(() => {
-        if (nicknameLocks.get(key) === queued) nicknameLocks.delete(key);
-    });
-}
-
 function setNickname(options) {
-    return withNicknameLock(options.guild.id, options.member.id, () => setNicknameUnlocked(options));
+    return withNicknameLock(`${options.guild.id}:${options.member.id}`, () => setNicknameUnlocked(options));
 }
 
 function enforceForcedNickname(member) {
-    return withNicknameLock(member.guild.id, member.id, async () => {
+    return withNicknameLock(`${member.guild.id}:${member.id}`, async () => {
         const forced = sqlite.prepare('SELECT nickname FROM forced_nicknames WHERE guild_id = ? AND user_id = ?')
             .get(member.guild.id, member.id);
         if (forced && member.nickname !== forced.nickname) {
@@ -194,15 +182,8 @@ async function reconcileForcedNicknames(client) {
     return { reconciled, failures };
 }
 
-function retryDelay(milliseconds) {
-    return new Promise(resolve => {
-        const timer = setTimeout(resolve, milliseconds);
-        timer.unref?.();
-    });
-}
-
 async function reconcileForcedNicknamesWithRetry(client, {
-    delays = [30000, 120000, 600000], wait = retryDelay
+    delays = [30000, 120000, 600000], wait = ms => sleep(ms, undefined, { ref: false })
 } = {}) {
     let result;
     for (let attempt = 0; attempt <= delays.length; attempt++) {
@@ -214,7 +195,7 @@ async function reconcileForcedNicknamesWithRetry(client, {
 }
 
 module.exports = {
-    MAX_BULK_MEMBERS, validateRole, changeMemberRole, restoreMemberRoles, bulkRole, setNickname,
+    MAX_BULK_MEMBERS, changeMemberRole, restoreMemberRoles, bulkRole, setNickname,
     enforceForcedNickname, reconcileForcedNicknames, reconcileForcedNicknamesWithRetry,
     fetchDiscordRoleIcon
 };

@@ -15,7 +15,7 @@ function recoveredSessionEnd(session, now = Date.now()) {
     return session.lastSeenAt == null ? now : Math.min(now, session.lastSeenAt + SESSION_SEEN_INTERVAL_MS);
 }
 
-// Finalize a voice session and update stats. Callers may omit client (ready recovery).
+// Finalize a voice session and update stats.
 async function finalizeVoiceSession(session, client, endedAt = Date.now()) {
     const durationSeconds = Math.max(0, Math.floor((endedAt - session.startTime) / 1000));
 
@@ -40,7 +40,6 @@ async function finalizeVoiceSession(session, client, endedAt = Date.now()) {
     }, { behavior: 'immediate' });
     if (!credited) return 0;
 
-    // Track activity streak (convert seconds to minutes)
     const durationMinutes = Math.floor(durationSeconds / 60);
     if (durationMinutes > 0 && client?.activityStreakService && !client.levelAnalyticsService) {
         try {
@@ -52,7 +51,6 @@ async function finalizeVoiceSession(session, client, endedAt = Date.now()) {
             );
         } catch (error) {
             logger.error('Activity streak tracking error:', error);
-            // Don't crash on tracking errors, just log
         }
     }
 

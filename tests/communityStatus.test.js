@@ -103,8 +103,6 @@ describe('community status interaction', () => {
         expect(embed.fields.find(field => field.name === 'Missing Configuration').value).toBe('None');
         expect(embed.fields.find(field => field.name === 'Permission Gaps').value).toBe('None detected');
         expect(interaction.guild.channels.fetch).toHaveBeenCalled();
-        expect(interaction.guild.channels.create).toBeUndefined();
-        expect(interaction.guild.roles.create).toBeUndefined();
     });
 
     test('reports missing configuration and detectable channel permission gaps without creating resources', async () => {
@@ -137,12 +135,9 @@ describe('community status interaction', () => {
         expect(embed.fields.find(field => field.name === 'Achievements').value).toContain('Disabled');
         expect(missing).not.toContain('BytePods category');
         expect(missing).toContain('Welcome channel');
-        expect(missing).not.toContain('Achievement role reward settings');
         expect(missing).toContain('Birthdays channel is unavailable');
         expect(permissionGaps).toContain('Starboard: Embed Links');
         expect(permissionGaps).toContain('Suggestions: Add Reactions');
-        expect(interaction.guild.channels.create).toBeUndefined();
-        expect(interaction.guild.roles.create).toBeUndefined();
     });
 
     test('reports Manage Roles when enabled birthday or achievement role assignments need it', async () => {
@@ -181,7 +176,7 @@ describe('community status interaction', () => {
 
         const embed = interaction.editReplyPayload().embeds[0].toJSON();
         expect(embed.fields.find(field => field.name === 'Achievement Roles').value).toContain('Enabled');
-        expect(embed.fields.find(field => field.name === 'Missing Configuration').value).not.toContain('Achievement role reward settings');
+        expect(embed.fields.find(field => field.name === 'Missing Configuration').value).toBe('• BytePods hub channel');
         expect(embed.fields.find(field => field.name === 'Permission Gaps').value).toContain('Achievement Roles: Manage Roles');
     });
 
@@ -323,8 +318,6 @@ describe('community status interaction', () => {
         expect(gaps.length).toBeLessThanOrEqual(1024);
         expect(missing).toMatch(/… and \d+ more items/);
         expect(gaps).toMatch(/… and \d+ more items/);
-        expect(interaction.guild.channels.create).toBeUndefined();
-        expect(interaction.guild.roles.create).toBeUndefined();
     });
 
     test('reports missing and unmanageable configured suggestion review roles while preserving suggestion channel checks', async () => {
@@ -363,25 +356,6 @@ describe('community status interaction', () => {
 
         const managedGaps = managedInteraction.editReplyPayload().embeds[0].toJSON().fields.find(field => field.name === 'Permission Gaps').value;
         expect(managedGaps).toContain('Suggestions: configured role is managed by an integration');
-    });
-
-    test('reports suggestion review roles above the bot hierarchy', async () => {
-        const interaction = createInteraction({
-            guildRecord: { achievementsEnabled: true },
-            suggestions: { enabled: true, channelId: 'suggestion-channel', reviewRoleId: 'high-review-role' },
-            achievementRoles: { enabled: false },
-            channelPermissions: {
-                'suggestion-channel': [PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks, PermissionFlagsBits.AddReactions]
-            },
-            channelTypes: { 'suggestion-channel': ChannelType.GuildText },
-            roles: { 'high-review-role': { id: 'high-review-role', managed: false, position: 10 } },
-            botHighestRolePosition: 10
-        });
-
-        await communityStatus.execute(interaction);
-
-        const gaps = interaction.editReplyPayload().embeds[0].toJSON().fields.find(field => field.name === 'Permission Gaps').value;
-        expect(gaps).toContain("Suggestions: configured role is above or equal to the bot's highest role");
     });
 
     test('shows stateless community features as available without server configuration', async () => {

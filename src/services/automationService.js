@@ -63,14 +63,13 @@ function sendPayload(channel, payload, threadName = 'Automation notification') {
 class AutomationService {
     constructor(client, options = {}) {
         this.client = client;
-        this.pollMs = options.pollMs || 15000;
         this.batchSize = options.batchSize || 25;
         this.interval = null;
         this.running = false;
     }
 
     async start() {
-        this.interval = setInterval(() => this.runDue().catch(error => logger.error('Automation scheduler failed:', error)), this.pollMs);
+        this.interval = setInterval(() => this.runDue().catch(error => logger.error('Automation scheduler failed:', error)), 15000);
         this.interval.unref?.();
         await this.runDue().catch(error => logger.warn(`Initial automation poll failed; background retry remains active: ${error.message}`));
     }
@@ -263,41 +262,35 @@ class AutomationService {
     async handleUserUpdate(oldUser, newUser) {
         if (!oldUser?.username || oldUser.username === newUser.username) return;
         for (const guild of this.client.guilds.cache.values()) {
-            const rules = await this.list(guild.id, 'tracking', true);
-            const usernameDays = rules.map(configOf).find(config => config.mode === 'channel' && (config.types || []).includes('username'))?.usernameDays || 14;
-            const availableAt = Date.now() + usernameDays * 86400000;
-            for (const rule of rules) {
-                const config = configOf(rule);
-                if (config.mode === 'channel' && (config.types || []).includes('username')) {
-                    const dropped = [...(config.dropped || []), { type: 'username', value: oldUser.username, availableAt }].slice(-100);
-                    await this.upsert({ guildId: guild.id, kind: 'tracking', key: rule.key, config: { ...config, dropped }, enabled: true, createdBy: rule.createdBy });
-                    const channel = guild.channels.cache.get(config.channelId);
-                    if (channel) await sendPayload(channel, { content: `Username **${oldUser.username}** changed and is being tracked.`, allowedMentions: SAFE_MENTIONS }, `Dropped username ${oldUser.username}`).catch(() => null);
-                }
-                if (config.mode === 'notify' && config.type === 'username' && String(config.desired || '').toLowerCase() === oldUser.username.toLowerCase()) {
-                    await db.update(automationRules).set({ nextRunAt: availableAt, updatedAt: Date.now() }).where(eq(automationRules.id, rule.id));
-                }
-            }
+            await this.recordDropped(guild, 'username', oldUser.username, 14, () => (
+                { content: `Username **${oldUser.username}** changed and is being tracked.`, allowedMentions: SAFE_MENTIONS }
+            ));
         }
     }
 
     async handleGuildUpdate(oldGuild, newGuild) {
         if (!oldGuild?.vanityURLCode || oldGuild.vanityURLCode === newGuild.vanityURLCode) return;
-        const rules = await this.list(newGuild.id, 'tracking', true);
-        const vanityDays = rules.map(configOf).find(config => config.mode === 'channel' && (config.types || []).includes('vanity'))?.vanityDays || 16;
-        const availableAt = Date.now() + vanityDays * 86400000;
+        const vanity = oldGuild.vanityURLCode;
+        await this.recordDropped(newGuild, 'vanity', vanity, 16, (config, channel) => (config.message
+            ? payloadFor(config.message, { guild: newGuild, channel, vanity })
+            : { content: `Vanity **${vanity}** changed and is being tracked.`, allowedMentions: SAFE_MENTIONS }));
+    }
+
+    /** Lists a username or vanity that was given up, and times the reminder for anyone who wants it. */
+    async recordDropped(guild, type, value, defaultDays, notice) {
+        const rules = await this.list(guild.id, 'tracking', true);
+        const tracks = config => config.mode === 'channel' && (config.types || []).includes(type);
+        const days = rules.map(configOf).find(tracks)?.[`${type}Days`] || defaultDays;
+        const availableAt = Date.now() + days * 86400000;
         for (const rule of rules) {
             const config = configOf(rule);
-            if (config.mode === 'channel' && (config.types || []).includes('vanity')) {
-                const dropped = [...(config.dropped || []), { type: 'vanity', value: oldGuild.vanityURLCode, availableAt }].slice(-100);
-                await this.upsert({ guildId: newGuild.id, kind: 'tracking', key: rule.key, config: { ...config, dropped }, enabled: true, createdBy: rule.createdBy });
-                const channel = newGuild.channels.cache.get(config.channelId);
-                if (channel) await sendPayload(channel,
-                    config.message ? payloadFor(config.message, { guild: newGuild, channel, vanity: oldGuild.vanityURLCode })
-                        : { content: `Vanity **${oldGuild.vanityURLCode}** changed and is being tracked.`, allowedMentions: SAFE_MENTIONS },
-                    `Dropped vanity ${oldGuild.vanityURLCode}`).catch(() => null);
+            if (tracks(config)) {
+                const dropped = [...(config.dropped || []), { type, value, availableAt }].slice(-100);
+                await this.upsert({ guildId: guild.id, kind: 'tracking', key: rule.key, config: { ...config, dropped }, enabled: true, createdBy: rule.createdBy });
+                const channel = guild.channels.cache.get(config.channelId);
+                if (channel) await sendPayload(channel, notice(config, channel), `Dropped ${type} ${value}`).catch(() => null);
             }
-            if (config.mode === 'notify' && config.type === 'vanity' && String(config.desired || '').toLowerCase() === oldGuild.vanityURLCode.toLowerCase()) {
+            if (config.mode === 'notify' && config.type === type && String(config.desired || '').toLowerCase() === value.toLowerCase()) {
                 await db.update(automationRules).set({ nextRunAt: availableAt, updatedAt: Date.now() }).where(eq(automationRules.id, rule.id));
             }
         }
@@ -455,6 +448,7 @@ class AutomationService {
 
 module.exports = AutomationService;
 module.exports.parseInterval = parseInterval;
+module.exports.configOf = configOf;
 module.exports.render = render;
 module.exports.SAFE_MENTIONS = SAFE_MENTIONS;
 module.exports.MAX_PENDING_DELETES = MAX_PENDING_DELETES;

@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const dns = require('dns').promises;
 const net = require('net');
+const { responseBuffer } = require('./mediaService');
 const { privateAddress } = require('./serverPresentationService');
 const { UserFacingError } = require('../utils/errorHandlerUtil');
 
@@ -10,21 +11,22 @@ function providerError(message, kind) {
     return error;
 }
 
-function httpsUrl(value, hosts) {
+/** Hosts starting with a dot match any subdomain. */
+function httpsUrl(value, hosts, message = 'Lookup provider returned an invalid payload.') {
     try {
         const url = new URL(value);
-        if (url.protocol === 'https:' && hosts.includes(url.hostname) && !url.username && !url.password) return url.toString();
+        const allowed = hosts.some(host => host.startsWith('.') ? url.hostname.endsWith(host) : url.hostname === host);
+        if (url.protocol === 'https:' && allowed && !url.username && !url.password) return url.toString();
     } catch { /* Invalid provider URL. */ }
-    throw new UserFacingError('Lookup provider returned an invalid payload.');
+    throw new UserFacingError(message);
 }
 
-function robloxImageUrl(value) {
-    try {
-        const url = new URL(value);
-        if (url.protocol === 'https:' && (url.hostname === 'rbxcdn.com' || url.hostname.endsWith('.rbxcdn.com'))
-            && !url.username && !url.password) return url.toString();
-    } catch { /* Invalid provider URL. */ }
-    throw new UserFacingError('Roblox returned an invalid profile.');
+/** Up to five names from a Roblox list. */
+function namesOf(rows) {
+    return rows.slice(0, 5).map(row => {
+        if (typeof row?.name !== 'string') throw new UserFacingError('Roblox returned an invalid profile.');
+        return row.name;
+    });
 }
 
 function evaluateExpression(input) {
@@ -194,26 +196,11 @@ class InformationLookupService {
         if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > limit)) {
             throw new UserFacingError(message);
         }
-        const reader = response.body?.getReader?.();
-        if (!reader) throw new UserFacingError(message);
-        const chunks = [];
-        let size = 0;
         try {
-            while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                size += value.byteLength;
-                if (size > limit) {
-                    await reader.cancel();
-                    throw new UserFacingError(message);
-                }
-                chunks.push(Buffer.from(value));
-            }
-        } catch (error) {
-            if (error instanceof UserFacingError) throw error;
+            return await responseBuffer(response.body, limit);
+        } catch {
             throw new UserFacingError(message);
         }
-        return Buffer.concat(chunks, size);
     }
 
     async publicUrl(input, httpsOnly = false) {
@@ -310,19 +297,24 @@ class InformationLookupService {
         };
     }
 
-    async githubRepositories(input) {
-        const query = String(input || '').trim();
-        if (!query || query.length > 100) throw new UserFacingError('Provide a repository search up to 100 characters.');
-        const url = new URL('/search/repositories', 'https://api.github.com');
-        url.searchParams.set('q', `${query} in:name`);
+    async githubSearch(noun, query) {
+        const url = new URL(`/search/${noun === 'commit' ? 'commits' : 'repositories'}`, 'https://api.github.com');
+        url.searchParams.set('q', query);
         url.searchParams.set('per_page', '5');
         const rows = (await this.githubJson(url, {
-            notFound: 'GitHub repository search was not found.',
-            inaccessible: 'GitHub repository search is not publicly accessible.',
+            notFound: `GitHub ${noun} search was not found.`,
+            inaccessible: `GitHub ${noun} search is not publicly accessible.`,
             rateLimited: 'GitHub search rate limit reached.',
             failed: 'Failed to fetch GitHub data. Please try again later.'
         }))?.items;
-        if (!Array.isArray(rows)) throw new UserFacingError('GitHub returned an invalid repository search.');
+        if (!Array.isArray(rows)) throw new UserFacingError(`GitHub returned an invalid ${noun} search.`);
+        return rows;
+    }
+
+    async githubRepositories(input) {
+        const query = String(input || '').trim();
+        if (!query || query.length > 100) throw new UserFacingError('Provide a repository search up to 100 characters.');
+        const rows = await this.githubSearch('repository', `${query} in:name`);
         const repositories = rows.slice(0, 5).filter(row => row?.private === false).map(row => {
             if (!Number.isSafeInteger(row.id) || typeof row.full_name !== 'string'
                 || !Number.isSafeInteger(row.stargazers_count) || !Number.isSafeInteger(row.forks_count)
@@ -351,16 +343,7 @@ class InformationLookupService {
         if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
             throw new UserFacingError('Use a valid email address.');
         }
-        const url = new URL('/search/commits', 'https://api.github.com');
-        url.searchParams.set('q', `author-email:${email}`);
-        url.searchParams.set('per_page', '5');
-        const rows = (await this.githubJson(url, {
-            notFound: 'GitHub commit search was not found.',
-            inaccessible: 'GitHub commit search is not publicly accessible.',
-            rateLimited: 'GitHub search rate limit reached.',
-            failed: 'Failed to fetch GitHub data. Please try again later.'
-        }))?.items;
-        if (!Array.isArray(rows)) throw new UserFacingError('GitHub returned an invalid commit search.');
+        const rows = await this.githubSearch('commit', `author-email:${email}`);
         const commits = rows.slice(0, 5).map(row => {
             const authoredAt = row?.commit?.author?.date;
             if (typeof row?.sha !== 'string' || typeof row?.repository?.full_name !== 'string'
@@ -420,7 +403,7 @@ class InformationLookupService {
         const id = user.id;
         const historyUnavailable = Symbol('history unavailable');
         const count = kind => this.robloxJson(new URL(`https://friends.roblox.com/v1/users/${id}/${kind}/count`));
-        const [profile, followers, following, friends, presenceData, badgesData, historyData, thumbnailData] = await Promise.all([
+        const [profile, followers, following, friends, presenceData, badges, historyData, thumbnailData] = await Promise.all([
             this.robloxJson(new URL(`https://users.roblox.com/v1/users/${id}`)),
             count('followers'),
             count('followings'),
@@ -438,7 +421,6 @@ class InformationLookupService {
         ]);
         const counts = [followers?.count, following?.count, friends?.count];
         const presence = presenceData?.userPresences?.[0];
-        const badges = badgesData;
         const history = historyData?.data;
         const thumbnail = thumbnailData?.data?.[0];
         if (profile?.id !== id || typeof profile.description !== 'string' || typeof profile.created !== 'string'
@@ -451,14 +433,8 @@ class InformationLookupService {
             || thumbnail?.targetId !== id || thumbnail.state !== 'Completed') {
             throw new UserFacingError('Roblox returned an invalid profile.');
         }
-        const badgeNames = badges.slice(0, 5).map(row => {
-            if (typeof row?.name !== 'string') throw new UserFacingError('Roblox returned an invalid profile.');
-            return row.name;
-        });
-        const names = historyData === historyUnavailable ? null : history.slice(0, 5).map(row => {
-            if (typeof row?.name !== 'string') throw new UserFacingError('Roblox returned an invalid profile.');
-            return row.name;
-        });
+        const badgeNames = namesOf(badges);
+        const names = historyData === historyUnavailable ? null : namesOf(history);
         return {
             ...user,
             description: profile.description,
@@ -477,7 +453,7 @@ class InformationLookupService {
             badgeCount: badges.length,
             badges: badgeNames,
             nameHistory: names,
-            avatar: robloxImageUrl(thumbnail.imageUrl)
+            avatar: httpsUrl(thumbnail.imageUrl, ['rbxcdn.com', '.rbxcdn.com'], 'Roblox returned an invalid profile.')
         };
     }
 

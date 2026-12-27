@@ -2,10 +2,8 @@ const chalk = require('chalk');
 const fs = require('fs');
 const path = require('path');
 
-// Load config with local overrides
 const config = require('./config');
 
-// Ensure logs directory exists
 const logDir = path.join(process.cwd(), config.logging?.logDirectory || 'logs');
 const MAX_LOG_BYTES = 10 * 1024 * 1024;
 if (config.logging?.file && !fs.existsSync(logDir)) {
@@ -56,10 +54,6 @@ function writeToFile(level, message, module = null) {
     }
 }
 
-/**
- * Format an error for detailed logging
- * Extracts message, stack trace, and any extra properties (like Discord API error details)
- */
 function formatError(err) {
     if (!(err instanceof Error)) {
         return String(err);
@@ -67,7 +61,6 @@ function formatError(err) {
 
     const lines = [];
 
-    // Main error message
     lines.push(`${err.name}: ${err.message}`);
 
     // Discord API error details
@@ -91,7 +84,7 @@ function formatError(err) {
         } catch { }
     }
 
-    // AggregateError (Promise.all rejections)
+    // AggregateError (Promise.any rejections)
     if (err.errors && Array.isArray(err.errors)) {
         lines.push(`  Aggregated Errors (${err.errors.length}):`);
         err.errors.forEach((e, i) => {
@@ -101,7 +94,6 @@ function formatError(err) {
         });
     }
 
-    // Stack trace
     if (err.stack) {
         const stackLines = err.stack.split('\n').slice(1); // Skip first line (already have message)
         lines.push('  Stack Trace:');
@@ -151,36 +143,9 @@ const logger = {
      * @param {string} module - Optional module tag
      */
     errorContext: (context, error, details = {}, module = null) => {
-        const moduleTag = module ? chalk.cyan(`[${module}]`) + ' ' : '';
-
-        if (config.logging?.console) {
-            console.log(`${chalk.gray(`[${timestamp()}]`)} ${chalk.red('[ERROR]')} ${moduleTag}${chalk.bold(context)}`);
-
-            // Log any additional details
-            if (Object.keys(details).length > 0) {
-                console.log(`${chalk.gray(`[${timestamp()}]`)} ${chalk.red('[ERROR]')} ${moduleTag}  Context Details:`);
-                for (const [key, value] of Object.entries(details)) {
-                    const formatted = typeof value === 'object' ? JSON.stringify(value) : value;
-                    console.log(`${chalk.gray(`[${timestamp()}]`)} ${chalk.red('[ERROR]')} ${moduleTag}    ${key}: ${formatted}`);
-                }
-            }
-
-            // Log the full error
-            if (error) {
-                const formatted = error instanceof Error ? formatError(error) : error;
-                console.log(`${chalk.gray(`[${timestamp()}]`)} ${chalk.red('[ERROR]')} ${moduleTag}${formatted}`);
-            }
-        }
-
-        // Write to file
-        writeToFile('ERROR', context, module);
-        if (Object.keys(details).length > 0) {
-            writeToFile('ERROR', `  Context Details: ${JSON.stringify(details, null, 2)}`, module);
-        }
-        if (error) {
-            const formatted = error instanceof Error ? formatError(error) : error;
-            writeToFile('ERROR', formatted, module);
-        }
+        logger.error(context, module);
+        if (Object.keys(details).length > 0) logger.error(`  Context Details: ${JSON.stringify(details, null, 2)}`, module);
+        if (error) logger.error(error, module);
     }
 };
 

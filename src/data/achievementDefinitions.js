@@ -1,11 +1,4 @@
-/**
- * Achievement Definitions Data
- *
- * Automatically seeded on bot startup if database is empty.
- * 86 core achievements and 16 seasonal achievements.
- */
-
-const formatCount = count => String(count).replace(/\B(?=(\d{3})+$)/g, ',');
+const formatCount = count => count.toLocaleString('en-US');
 
 function achievement(id, title, description, emoji, rarity, points, criteria, grantRole, category, checkType) {
     return { id, title, description, emoji, category, rarity, checkType, criteria: JSON.stringify(criteria), grantRole, points };
@@ -25,16 +18,10 @@ function named(category, checkType, rows) {
 }
 
 function season(seasonalEvent, startDate, endDate, rows) {
-    return named('seasonal', 'time-based', rows).map(({ criteria, grantRole, points, ...definition }) => ({
-        ...definition, points, criteria, grantRole, seasonal: true, seasonalEvent, startDate, endDate
-    }));
+    return named('seasonal', 'time-based', rows).map(definition => ({ ...definition, seasonal: true, seasonalEvent, startDate, endDate }));
 }
 
-/**
- * Core Achievement Definitions
- */
 const CORE_ACHIEVEMENTS = [
-    // ==================== STREAK ACHIEVEMENTS (18) ====================
     ...tiers('streak', 'streak', n => `Maintain a ${n}-day activity streak`, [
         [3, 'Getting Started', '🔥', 'common', 3],
         [5, 'Five Alive', '🔥', 'common', 5],
@@ -56,7 +43,6 @@ const CORE_ACHIEVEMENTS = [
         [1000, 'Millennium Veteran', '🌌', 'mythic', 1500, true],
     ], { checkType: 'exact' }),
 
-    // ==================== TOTAL DAYS ACHIEVEMENTS (10) ====================
     ...tiers('total', 'totalDays', n => `Reach ${n} total active days`, [
         [30, 'First Month', '📅', 'common', 30],
         [50, 'Fifty Days Strong', '📅', 'common', 50],
@@ -70,7 +56,6 @@ const CORE_ACHIEVEMENTS = [
         [1500, 'Eternal Presence', '💎', 'mythic', 1500, true],
     ]),
 
-    // ==================== MESSAGE ACHIEVEMENTS (10) ====================
     ...tiers('message', 'messageCount', n => `Send ${formatCount(n)} messages`, [
         [100, 'First Words', '💬', 'common', 10],
         [500, 'Conversationalist', '💬', 'common', 25],
@@ -94,7 +79,6 @@ const CORE_ACHIEVEMENTS = [
         ],
     ]),
 
-    // ==================== VOICE ACHIEVEMENTS (10) ====================
     ...tiers('voice', 'voiceHours', n => `Spend ${formatCount(n)} hours in voice channels`, [
         [10, 'Voice Beginner', '🎤', 'common', 20],
         [50, 'Voice Regular', '🎤', 'common', 50],
@@ -116,7 +100,6 @@ const CORE_ACHIEVEMENTS = [
         ],
     ]),
 
-    // ==================== COMMAND ACHIEVEMENTS (8) ====================
     ...tiers('command', 'commandCount', n => `Run ${formatCount(n)} bot commands`, [
         [50, 'Command Novice', '⚙️', 'common', 15],
         [250, 'Command User', '⚙️', 'uncommon', 50],
@@ -133,7 +116,6 @@ const CORE_ACHIEVEMENTS = [
         ],
     ]),
 
-    // ==================== SPECIAL/RARE ACHIEVEMENTS (12) ====================
     ...named('special', 'special', [
         [
             'first_message', 'Pioneer',
@@ -182,7 +164,6 @@ const CORE_ACHIEVEMENTS = [
         ],
     ]),
 
-    // ==================== SOCIAL ACHIEVEMENTS (8) ====================
     ...named('social', 'threshold', [
         ['bytepod_creator', 'BytePod Creator', 'Create your first BytePod', '🎙️', 'common', 10, { bytepodsCreated: 1 }],
         ['bytepod_host', 'BytePod Host', 'Create 50 BytePods', '🎙️', 'uncommon', 100, { bytepodsCreated: 50 }],
@@ -207,7 +188,6 @@ const CORE_ACHIEVEMENTS = [
         ],
     ]),
 
-    // ==================== COMBO ACHIEVEMENTS (6) ====================
     ...named('combo', 'combo', [
         [
             'balanced_user', 'Balanced User',
@@ -235,7 +215,6 @@ const CORE_ACHIEVEMENTS = [
         ],
     ]),
 
-    // ==================== META ACHIEVEMENTS (5) ====================
     ...named('meta', 'meta', [
         [
             'achievement_hunter', 'Achievement Hunter',
@@ -304,11 +283,7 @@ const ACHIEVEMENT_CHAINS = [
     }
 ];
 
-/**
- * 16 Seasonal Achievement Definitions
- */
 const SEASONAL_ACHIEVEMENTS = [
-    // Halloween Event (October)
     ...season('Halloween', '2024-10-01', '2024-10-31', [
         [
             'halloween_2024', 'Spooky Season',
@@ -320,7 +295,6 @@ const SEASONAL_ACHIEVEMENTS = [
         ],
     ]),
 
-    // Winter Holidays (December)
     ...season('Winter Holidays', '2024-12-01', '2024-12-31', [
         [
             'winter_wonderland', 'Winter Wonderland',
@@ -348,7 +322,6 @@ const SEASONAL_ACHIEVEMENTS = [
         ],
     ]),
 
-    // Valentine's Day (February 1-14)
     ...season('Valentine\'s Day', '2024-02-01', '2024-02-14', [
         [
             'valentine', 'Spreading Love',
@@ -360,7 +333,6 @@ const SEASONAL_ACHIEVEMENTS = [
         ],
     ]),
 
-    // Spring Event (March 20 - April 20)
     ...season('Spring', '2024-03-20', '2024-04-20', [
         [
             'spring_bloom', 'Spring Has Sprung',
@@ -372,7 +344,6 @@ const SEASONAL_ACHIEVEMENTS = [
         ],
     ]),
 
-    // Summer Event (June 1 - August 31)
     ...season('Summer', '2024-06-01', '2024-08-31', [
         [
             'summer_vibes', 'Summer Vibes',
@@ -388,7 +359,6 @@ const SEASONAL_ACHIEVEMENTS = [
         ],
     ]),
 
-    // Fall Event (September 1 - November 30)
     ...season('Fall', '2024-09-01', '2024-11-30', [
         [
             'autumn_leaves', 'Autumn Leaves',

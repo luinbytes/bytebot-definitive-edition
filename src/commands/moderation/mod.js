@@ -3,12 +3,12 @@ const embeds = require('../../utils/embeds');
 const { handleCommandError } = require('../../utils/errorHandlerUtil');
 const { validateHierarchy, validateManageableRole, validateProtectedTarget } = require('../../utils/moderationUtil');
 const { sqlite } = require('../../database/index');
-const { createCommandAliasInteraction, executeAliasCommand } = require('../../utils/commandAlias');
+const { executeAliasCommand } = require('../../utils/commandAlias');
 const { checkUserPermissions } = require('../../utils/permissions');
 const { parseTime } = require('../../utils/timeParser');
 const {
     executeMemberAction, executeUserAction, clearWarnings, getCase, undoCase,
-    executeRecordedAction, requiredPermissionForAction
+    executeRecordedAction, ACTION_PERMISSIONS
 } = require('../../services/moderationService');
 const { VARIABLES, validateTemplate, renderTemplate } = require('../../services/moderationTemplateService');
 const { setupModeration, resetModeration } = require('../../services/moderationSetupService');
@@ -16,7 +16,7 @@ const {
     purgeMessages, lockdownChannel, unlockdownChannel, lockdownAll
 } = require('../../services/channelModerationService');
 const {
-    validateRole, changeMemberRole, restoreMemberRoles, bulkRole, setNickname, fetchDiscordRoleIcon
+    changeMemberRole, restoreMemberRoles, bulkRole, setNickname, fetchDiscordRoleIcon
 } = require('../../services/roleModerationService');
 
 const MODERATION_ACTIONS = [
@@ -24,14 +24,6 @@ const MODERATION_ACTIONS = [
     'untimeout', 'iunmute', 'runmute', 'jail', 'unjail', 'warn', 'strip', 'staffstrip'
 ];
 
-const STATUS_PERMISSIONS = {
-    hardbans: PermissionFlagsBits.BanMembers,
-    jailed: PermissionFlagsBits.ManageRoles,
-    'image-muted': PermissionFlagsBits.ManageRoles,
-    'reaction-muted': PermissionFlagsBits.ManageRoles,
-    'unban-all': PermissionFlagsBits.BanMembers,
-    'unjail-all': PermissionFlagsBits.ManageRoles
-};
 const CHANNEL_PERMISSIONS = {
     selfpurge: PermissionFlagsBits.ManageMessages,
     clear: PermissionFlagsBits.ManageMessages,
@@ -62,7 +54,12 @@ const USER_PERMISSIONS = {
     history: PermissionFlagsBits.ModerateMembers
 };
 const LIST_PERMISSIONS = {
-    ...STATUS_PERMISSIONS,
+    hardbans: PermissionFlagsBits.BanMembers,
+    jailed: PermissionFlagsBits.ManageRoles,
+    'image-muted': PermissionFlagsBits.ManageRoles,
+    'reaction-muted': PermissionFlagsBits.ManageRoles,
+    'unban-all': PermissionFlagsBits.BanMembers,
+    'unjail-all': PermissionFlagsBits.ManageRoles,
     timeouts: PermissionFlagsBits.ModerateMembers,
     warnings: PermissionFlagsBits.ModerateMembers,
     'untimeout-all': PermissionFlagsBits.ModerateMembers
@@ -83,7 +80,7 @@ function requiredPermissionFor(group, subcommand) {
         case 'bulk': return LIST_PERMISSIONS[subcommand];
         case 'user':
             if (NICKNAME_ACTIONS.has(subcommand)) return PermissionFlagsBits.ManageNicknames;
-            return USER_PERMISSIONS[subcommand] ?? requiredPermissionForAction(subcommand);
+            return USER_PERMISSIONS[subcommand] ?? ACTION_PERMISSIONS[subcommand.toUpperCase()];
         default: return undefined;
     }
 }
@@ -281,7 +278,6 @@ module.exports = {
             if (subcommand === 'clear') {
                 return executeAliasCommand(interaction, client, {
                     commandName: 'clear',
-                    requirePath: 'src/commands/moderation/clear.js',
                     subcommand: null,
                     subcommandGroup: null
                 });
@@ -289,7 +285,6 @@ module.exports = {
 
             return executeAliasCommand(interaction, client, {
                 commandName: 'lockchannel',
-                requirePath: 'src/commands/moderation/lockchannel.js',
                 subcommand,
                 subcommandGroup: null
             });
@@ -335,26 +330,20 @@ module.exports = {
             return handleRoleModeration(interaction, subcommand);
         }
 
-        const legacyInteraction = createCommandAliasInteraction(interaction, {
-            commandName: 'mod',
-            subcommand: subcommand === 'by-moderator' ? 'actions' : subcommand,
-            subcommandGroup: null
-        });
-
-        switch (legacyInteraction.options.getSubcommand()) {
+        switch (subcommand) {
             case 'ban':
             case 'kick':
-                await handleRemoval(legacyInteraction, subcommand);
+                await handleRemoval(interaction, subcommand);
                 break;
             case 'timeout':
-                await handleTimeout(legacyInteraction);
+                await handleTimeout(interaction);
                 break;
             case 'untimeout':
-                await handleUntimeout(legacyInteraction);
+                await handleUntimeout(interaction);
                 break;
             case 'softban':
             case 'hardban':
-                await handleBanVariant(legacyInteraction, legacyInteraction.options.getSubcommand().toUpperCase());
+                await handleBanVariant(interaction, subcommand.toUpperCase());
                 break;
             case 'hardbans':
             case 'jailed':
@@ -362,15 +351,15 @@ module.exports = {
             case 'reaction-muted':
             case 'timeouts':
             case 'warnings':
-                await handleMemberStateList(legacyInteraction, legacyInteraction.options.getSubcommand());
+                await handleMemberStateList(interaction, subcommand);
                 break;
             case 'unban-all':
             case 'untimeout-all':
             case 'unjail-all':
-                await handleBulkReversal(legacyInteraction, legacyInteraction.options.getSubcommand());
+                await handleBulkReversal(interaction, subcommand);
                 break;
             case 'unban':
-                await handleUnban(legacyInteraction);
+                await handleUnban(interaction);
                 break;
             case 'imute':
             case 'iunmute':
@@ -380,34 +369,34 @@ module.exports = {
             case 'unjail':
             case 'strip':
             case 'staffstrip':
-                await handleRoleAction(legacyInteraction, legacyInteraction.options.getSubcommand().toUpperCase());
+                await handleRoleAction(interaction, subcommand.toUpperCase());
                 break;
             case 'nickname':
             case 'nickname-remove':
             case 'nickname-force':
             case 'nickname-unforce':
-                await handleNickname(legacyInteraction, legacyInteraction.options.getSubcommand());
+                await handleNickname(interaction, subcommand);
                 break;
             case 'warn':
-                await handleWarn(legacyInteraction);
+                await handleWarn(interaction);
                 break;
             case 'unwarn':
-                await handleUnwarn(legacyInteraction);
+                await handleUnwarn(interaction);
                 break;
             case 'warn-clear':
-                await handleWarnClear(legacyInteraction);
+                await handleWarnClear(interaction);
                 break;
             case 'history':
-                await handleHistory(legacyInteraction);
+                await handleHistory(interaction);
                 break;
             case 'recent':
-                await handleRecent(legacyInteraction);
+                await handleRecent(interaction);
                 break;
-            case 'actions':
-                await handleActions(legacyInteraction);
+            case 'by-moderator':
+                await handleActions(interaction);
                 break;
             case 'audit':
-                await handleAudit(legacyInteraction);
+                await handleAudit(interaction);
                 break;
         }
     }
@@ -475,7 +464,7 @@ async function handleChannelModeration(interaction, subcommand) {
             const role = interaction.options.getRole('role');
             const protection = validateProtectedTarget(interaction.guild.id, '', [role.id]);
             if (!protection.valid) throw new Error(protection.error);
-            if (role.id !== interaction.guild.id) validateRole(interaction.member, interaction.guild, role);
+            if (role.id !== interaction.guild.id) validateManageableRole(interaction.member, interaction.guild, role);
             await executeRecordedAction({
                 guildId: interaction.guild.id, targetId: role.id, executorId: interaction.member.id,
                 action: 'LOCKDOWN_ROLE', reason,
@@ -507,30 +496,23 @@ async function handleChannelModeration(interaction, subcommand) {
                 : 'No channels are ignored.')] });
         }
         if (!channel?.isTextBased?.() || channel.isThread?.()) throw new Error('This action requires a guild text channel.');
+        let perform;
         if (subcommand === 'slowmode' || subcommand === 'slowmode-disable') {
             const duration = interaction.options.getString('duration')?.trim();
             const parsed = subcommand === 'slowmode-disable' || /^0(?:s|sec|secs|second|seconds)?$/i.test(duration)
                 ? { success: true, duration: 0 }
                 : parseTime(duration);
             if (!parsed.success || parsed.duration < 0 || parsed.duration > 6 * 3600000) throw new Error('Slowmode must be between 0 seconds and 6 hours.');
-            await executeRecordedAction({
-                guildId: interaction.guild.id, targetId: channel.id, executorId: interaction.member.id,
-                action: subcommand.toUpperCase().replaceAll('-', '_'), reason,
-                perform: async () => channel.setRateLimitPerUser(Math.floor(parsed.duration / 1000), reason)
-            });
+            perform = async () => channel.setRateLimitPerUser(Math.floor(parsed.duration / 1000), reason);
         } else if (subcommand === 'topic' || subcommand === 'topic-remove') {
-            await executeRecordedAction({
-                guildId: interaction.guild.id, targetId: channel.id, executorId: interaction.member.id,
-                action: subcommand.toUpperCase().replaceAll('-', '_'), reason,
-                perform: async () => channel.setTopic(subcommand === 'topic-remove' ? null : interaction.options.getString('text'), reason)
-            });
-        } else if (subcommand === 'nsfw') {
-            await executeRecordedAction({
-                guildId: interaction.guild.id, targetId: channel.id, executorId: interaction.member.id,
-                action: 'NSFW', reason,
-                perform: async () => channel.setNSFW(interaction.options.getBoolean('enabled'), reason)
-            });
+            perform = async () => channel.setTopic(subcommand === 'topic-remove' ? null : interaction.options.getString('text'), reason);
+        } else {
+            perform = async () => channel.setNSFW(interaction.options.getBoolean('enabled'), reason);
         }
+        await executeRecordedAction({
+            guildId: interaction.guild.id, targetId: channel.id, executorId: interaction.member.id,
+            action: subcommand.toUpperCase().replaceAll('-', '_'), reason, perform
+        });
         return interaction.editReply({ embeds: [embeds.success('Channel Updated', `${channel} was updated.`)] });
     } catch (error) {
         return interaction.editReply({ embeds: [embeds.error('Channel Moderation Failed', error.message)] });
@@ -574,7 +556,7 @@ async function handleRoleModeration(interaction, subcommand) {
             return interaction.editReply({ embeds: [embeds.success('Role Created', `${role} was created.`)] });
         }
         const role = interaction.options.getRole('role');
-        validateRole(interaction.member, guild, role);
+        validateManageableRole(interaction.member, guild, role);
         if (subcommand === 'delete' && !interaction.options.getBoolean('confirm')) throw new Error('Set confirm to true to delete this role.');
         let perform;
         if (subcommand === 'delete') {
@@ -1078,9 +1060,6 @@ async function handleCase(interaction, subcommand) {
     return interaction.editReply({ embeds: [embeds.success('Cases Reset', 'Moderation cases were reset.')] });
 }
 
-/**
- * Handle /mod ban and kick
- */
 async function handleRemoval(interaction, action) {
     const target = interaction.options.getMember('target');
     const reason = interaction.options.getString('reason') ?? 'No reason provided';
@@ -1122,9 +1101,6 @@ async function handleRemoval(interaction, action) {
     }
 }
 
-/**
- * Handle /mod warn
- */
 async function handleWarn(interaction) {
     const target = interaction.options.getUser('target');
     const reason = interaction.options.getString('reason');
@@ -1164,9 +1140,6 @@ async function handleWarn(interaction) {
     }
 }
 
-/**
- * Handle /mod unwarn
- */
 async function handleUnwarn(interaction) {
     const target = interaction.options.getUser('target');
     const id = interaction.options.getInteger('id');
@@ -1202,127 +1175,54 @@ async function handleUnwarn(interaction) {
     }
 }
 
-/**
- * Handle /mod history
- */
+async function replyCaseList(interaction, { title, where = '', params = [], detail, context }) {
+    try {
+        const logs = sqlite.prepare(`
+            SELECT * FROM moderation_cases WHERE guild_id = ? ${where}
+            ORDER BY case_number DESC LIMIT ?
+        `).all(interaction.guild.id, ...params, interaction.options.getInteger('limit') ?? 10);
+
+        if (logs.length === 0) {
+            return interaction.editReply({ embeds: [embeds.brand(title, 'No moderation logs found.')] });
+        }
+
+        const description = logs.map(log => `**#${log.case_number}** [**${log.action}** · ${log.status}] `
+            + `<t:${Math.floor(log.created_at / 1000)}:d>\n→ ${detail(log)}\n→ Reason: ${log.reason || 'No reason provided'}`).join('\n\n');
+        await interaction.editReply({
+            embeds: [embeds.brand(title, description.slice(0, 4000)).setFooter({ text: `Showing ${logs.length} results` })]
+        });
+    } catch (error) {
+        await handleCommandError(error, interaction, context, { ephemeral: false });
+    }
+}
+
 async function handleHistory(interaction) {
     const target = interaction.options.getUser('target');
-    const actionFilter = interaction.options.getString('action');
-    const limit = interaction.options.getInteger('limit') ?? 10;
-
-    if (!interaction.deferred && !interaction.replied) {
-        await interaction.deferReply(); // Public for transparency
-    }
-
-    try {
-        const logs = sqlite.prepare(`
-            SELECT * FROM moderation_cases WHERE guild_id = ? AND target_id = ?
-            ${actionFilter ? 'AND action = ?' : ''}
-            ORDER BY case_number DESC LIMIT ?
-        `).all(...(actionFilter
-            ? [interaction.guild.id, target.id, actionFilter, limit]
-            : [interaction.guild.id, target.id, limit]));
-
-        const title = actionFilter
-            ? `History: ${target.username} (${actionFilter} only)`
-            : `History: ${target.username}`;
-
-        if (logs.length === 0) {
-            return interaction.editReply({
-                embeds: [embeds.brand(title, 'No moderation logs found.')]
-            });
-        }
-
-        const description = logs.map(log => {
-            const timestamp = Math.floor(log.created_at / 1000);
-            const reason = log.reason || 'No reason provided';
-            return `**#${log.case_number}** [**${log.action}** · ${log.status}] <t:${timestamp}:d>\n→ By: <@${log.executor_id}>\n→ Reason: ${reason}`;
-        }).join('\n\n');
-
-        const embed = embeds.brand(title, description.slice(0, 4000))
-            .setFooter({ text: `Showing ${logs.length} results` });
-
-        await interaction.editReply({ embeds: [embed] });
-
-    } catch (error) {
-        await handleCommandError(error, interaction, 'fetching history', { ephemeral: false });
-    }
+    const action = interaction.options.getString('action');
+    await replyCaseList(interaction, {
+        title: `History: ${target.username}${action ? ` (${action} only)` : ''}`,
+        where: `AND target_id = ?${action ? ' AND action = ?' : ''}`,
+        params: action ? [target.id, action] : [target.id],
+        detail: log => `By: <@${log.executor_id}>`,
+        context: 'fetching history'
+    });
 }
 
-/**
- * Handle /mod recent
- */
 async function handleRecent(interaction) {
-    const limit = interaction.options.getInteger('limit') ?? 10;
-
-    if (!interaction.deferred && !interaction.replied) {
-        await interaction.deferReply(); // Public for transparency
-    }
-
-    try {
-        const logs = sqlite.prepare(`
-            SELECT * FROM moderation_cases WHERE guild_id = ? ORDER BY case_number DESC LIMIT ?
-        `).all(interaction.guild.id, limit);
-
-        if (logs.length === 0) {
-            return interaction.editReply({
-                embeds: [embeds.brand('Recent Moderation Actions', 'No moderation logs found.')]
-            });
-        }
-
-        const description = logs.map(log => {
-            const timestamp = Math.floor(log.created_at / 1000);
-            const reason = log.reason || 'No reason provided';
-            return `**#${log.case_number}** [**${log.action}** · ${log.status}] <t:${timestamp}:d>\n→ Target: <@${log.target_id}> | By: <@${log.executor_id}>\n→ Reason: ${reason}`;
-        }).join('\n\n');
-
-        const embed = embeds.brand('Recent Moderation Actions', description.slice(0, 4000))
-            .setFooter({ text: `Showing ${logs.length} results` });
-
-        await interaction.editReply({ embeds: [embed] });
-
-    } catch (error) {
-        await handleCommandError(error, interaction, 'fetching recent actions', { ephemeral: false });
-    }
+    await replyCaseList(interaction, {
+        title: 'Recent Moderation Actions',
+        detail: log => `Target: <@${log.target_id}> | By: <@${log.executor_id}>`,
+        context: 'fetching recent actions'
+    });
 }
 
-/**
- * Handle /mod actions (by moderator)
- */
 async function handleActions(interaction) {
     const moderator = interaction.options.getUser('moderator');
-    const limit = interaction.options.getInteger('limit') ?? 10;
-
-    if (!interaction.deferred && !interaction.replied) {
-        await interaction.deferReply(); // Public for transparency
-    }
-
-    try {
-        const logs = sqlite.prepare(`
-            SELECT * FROM moderation_cases WHERE guild_id = ? AND executor_id = ?
-            ORDER BY case_number DESC LIMIT ?
-        `).all(interaction.guild.id, moderator.id, limit);
-
-        const title = `Actions by ${moderator.username}`;
-
-        if (logs.length === 0) {
-            return interaction.editReply({
-                embeds: [embeds.brand(title, 'No moderation logs found.')]
-            });
-        }
-
-        const description = logs.map(log => {
-            const timestamp = Math.floor(log.created_at / 1000);
-            const reason = log.reason || 'No reason provided';
-            return `**#${log.case_number}** [**${log.action}** · ${log.status}] <t:${timestamp}:d>\n→ Target: <@${log.target_id}>\n→ Reason: ${reason}`;
-        }).join('\n\n');
-
-        const embed = embeds.brand(title, description.slice(0, 4000))
-            .setFooter({ text: `Showing ${logs.length} results` });
-
-        await interaction.editReply({ embeds: [embed] });
-
-    } catch (error) {
-        await handleCommandError(error, interaction, 'fetching moderator actions', { ephemeral: false });
-    }
+    await replyCaseList(interaction, {
+        title: `Actions by ${moderator.username}`,
+        where: 'AND executor_id = ?',
+        params: [moderator.id],
+        detail: log => `Target: <@${log.target_id}>`,
+        context: 'fetching moderator actions'
+    });
 }

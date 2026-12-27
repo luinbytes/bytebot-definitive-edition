@@ -70,7 +70,6 @@ class FunService {
         setInterval: repeat = setInterval,
         clearInterval: stopRepeating = clearInterval
     } = {}) {
-        if (!sqlite) throw new Error('FunService requires sqlite');
         this.sqlite = sqlite;
         this.now = now;
         this.http = http;
@@ -128,16 +127,10 @@ class FunService {
         return Boolean(userId && this.statements.protection.get(userId));
     }
 
-    getSnipeProtection(userId) {
-        return this.isSnipeProtected(userId);
-    }
-
     setSnipeProtection(userId, enabled) {
-        if (!userId) throw new Error('A user is required');
         if (enabled) this.statements.protect.run(userId, this.now());
         else this.statements.unprotect.run(userId);
-        if (enabled) this._removeMemberSnipes(userId);
-        return enabled;
+        if (enabled) for (const channelId of this.snipes.keys()) this._pruneChannel(channelId);
     }
 
     captureDeleted(message) {
@@ -189,8 +182,6 @@ class FunService {
     }
 
     getSnipe(channelId, kind, index = 1) {
-        if (!['deleted', 'edited', 'reaction'].includes(kind)
-            || !Number.isInteger(index) || index < 1) return null;
         this._pruneChannel(channelId);
         return this.snipes.get(channelId)?.[kind]?.[index - 1] || null;
     }
@@ -365,35 +356,18 @@ class FunService {
             channelId: interaction.channelId,
             players: [interaction.user.id, opponent.id],
             turn: 0,
-            board: Array(9).fill(null),
-            expiresAt: this.now() + 5 * 60 * 1000
+            board: Array(9).fill(null)
         };
-        this.sessions.set(session.channelId, session);
-        let message;
-        try {
-            message = await interaction.reply({
-                embeds: [this._ticTacToeEmbed(session)],
-                components: this._ticTacToeComponents(session),
-                allowedMentions: { users: session.players, roles: [], repliedUser: false },
-                fetchReply: true
-            });
-        } catch (error) {
-            this._endSession(session);
-            throw error;
-        }
-        session.message = message;
-        this._setSessionTimer(session, 5 * 60 * 1000, async () => {
-            await session.message?.edit?.({
-                embeds: [embeds.warn('Tic Tac Toe Ended', 'The game expired after five minutes of inactivity.')],
-                components: []
-            }).catch(() => null);
-            this._endSession(session);
+        await this._openSession(session, interaction, {
+            embeds: [this._ticTacToeEmbed(session)],
+            components: this._ticTacToeComponents(session),
+            allowedMentions: { users: session.players, roles: [], repliedUser: false }
         });
+        this._armTicTacToeExpiry(session);
         return session;
     }
 
     async startLobby(interaction, kind) {
-        if (!['blacktea', 'flags'].includes(kind)) throw new Error('Unknown game');
         this._assertChannelFree(interaction.channelId);
         const session = {
             id: this.randomUUID(),
@@ -404,23 +378,16 @@ class FunService {
             phase: 'lobby',
             players: new Set([interaction.user.id])
         };
-        this.sessions.set(session.channelId, session);
         const join = new ActionRowBuilder().addComponents(
             new ButtonBuilder().setCustomId(`fun:join:${session.id}`).setLabel('Join').setEmoji('✅').setStyle(ButtonStyle.Success)
         );
         const description = kind === 'blacktea'
             ? 'Join within **30 seconds**. You start with **2 lives** and have **10 seconds** to enter a unique word containing the shown three letters.'
             : 'Join within **30 seconds**. You start with **3 lives** and have **10–7 seconds** to identify each flag.';
-        try {
-            session.message = await interaction.reply({
-                embeds: [embeds.brand(kind === 'blacktea' ? 'BlackTea' : 'Guess the Flags', description)],
-                components: [join],
-                fetchReply: true
-            });
-        } catch (error) {
-            this._endSession(session);
-            throw error;
-        }
+        await this._openSession(session, interaction, {
+            embeds: [embeds.brand(kind === 'blacktea' ? 'BlackTea' : 'Guess the Flags', description)],
+            components: [join]
+        });
         this._setSessionTimer(session, 30000, () => this._beginLobby(session));
         return session;
     }
@@ -432,19 +399,11 @@ class FunService {
         const flag = candidates[this._draw(candidates.length)];
         const session = {
             id: this.randomUUID(), kind: 'flag', guildId: interaction.guildId,
-            channelId: interaction.channelId, players: [interaction.user.id], answer: flag.country,
-            difficulty
+            channelId: interaction.channelId, players: [interaction.user.id], answer: flag.country
         };
-        this.sessions.set(session.channelId, session);
-        try {
-            session.message = await interaction.reply({
-                embeds: [embeds.brand('Guess the Flag!', `**Difficulty:** ${difficulty}\n\n# ${flag.emoji}\n\nYou have **30 seconds**. Type the country in chat.`)],
-                fetchReply: true
-            });
-        } catch (error) {
-            this._endSession(session);
-            throw error;
-        }
+        await this._openSession(session, interaction, {
+            embeds: [embeds.brand('Guess the Flag!', `**Difficulty:** ${difficulty}\n\n# ${flag.emoji}\n\nYou have **30 seconds**. Type the country in chat.`)]
+        });
         this._setSessionTimer(session, 30000, async () => {
             await session.message?.edit?.({ embeds: [embeds.warn('Time’s Up', `The answer was **${flag.country}**.`)] }).catch(() => null);
             this._endSession(session);
@@ -454,7 +413,6 @@ class FunService {
 
     async handleInteraction(interaction) {
         const parts = String(interaction.customId || '').split(':');
-        if (parts[0] !== 'fun') return false;
         const session = Array.from(this.sessions.values()).find(candidate => candidate.id === parts[2]);
         if (!session) return this._componentError(interaction, 'That game has expired.');
         if ((interaction.guildId && interaction.guildId !== session.guildId)
@@ -547,6 +505,27 @@ class FunService {
         if (this.sessions.has(channelId)) throw new Error('A game is already running in this channel');
     }
 
+    /** Claims the channel, then posts the game. A failed reply releases the channel. */
+    async _openSession(session, interaction, payload) {
+        this.sessions.set(session.channelId, session);
+        try {
+            session.message = await interaction.reply({ ...payload, fetchReply: true });
+        } catch (error) {
+            this._endSession(session);
+            throw error;
+        }
+    }
+
+    _armTicTacToeExpiry(session) {
+        this._setSessionTimer(session, 5 * 60 * 1000, async () => {
+            await session.message?.edit?.({
+                embeds: [embeds.warn('Tic Tac Toe Ended', 'The game expired after five minutes of inactivity.')],
+                components: []
+            }).catch(() => null);
+            this._endSession(session);
+        });
+    }
+
     _setSessionTimer(session, delay, callback) {
         this.clearTimeout(session.timer);
         session.timer = this.setTimeout(() => Promise.resolve(callback()).catch(() => this._endSession(session)), delay);
@@ -599,10 +578,7 @@ class FunService {
             return true;
         }
         session.turn = 1 - session.turn;
-        this._setSessionTimer(session, 5 * 60 * 1000, async () => {
-            await session.message?.edit?.({ embeds: [embeds.warn('Tic Tac Toe Ended', 'The game expired after five minutes of inactivity.')], components: [] }).catch(() => null);
-            this._endSession(session);
-        });
+        this._armTicTacToeExpiry(session);
         await interaction.update({
             embeds: [this._ticTacToeEmbed(session)],
             components: this._ticTacToeComponents(session),
@@ -724,21 +700,11 @@ class FunService {
         if (!Object.values(bucket).some(entries => entries.length)) this.snipes.delete(channelId);
     }
 
-    _removeMemberSnipes(userId) {
-        for (const [channelId, bucket] of this.snipes) {
-            for (const kind of Object.keys(bucket)) {
-                bucket[kind] = bucket[kind].filter(entry => entry.authorId !== userId && entry.actorId !== userId);
-            }
-            if (!Object.values(bucket).some(entries => entries.length)) this.snipes.delete(channelId);
-        }
-    }
 }
 
 module.exports = {
     FunService,
     ROLEPLAY_ACTIONS,
     POLICY_EXCLUDED_ROLEPLAY,
-    VAPE_FLAVORS,
-    SNIPE_LIMIT,
-    SNIPE_TTL_MS
+    VAPE_FLAVORS
 };
