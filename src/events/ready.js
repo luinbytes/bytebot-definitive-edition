@@ -97,7 +97,8 @@ module.exports = {
 
         const sweepVoiceMaster = () => sweep(client)
             .catch(error => logger.error(`VoiceMaster retirement sweep failed: ${error.message}`));
-        sweepVoiceMaster();
+        // Awaited so giveaway draws below never count a join role that is due to be taken back.
+        await sweepVoiceMaster();
         scheduleReadyTask(client, sweepVoiceMaster, 10 * 60 * 1000, true);
 
         await recoverAntinuke(client);

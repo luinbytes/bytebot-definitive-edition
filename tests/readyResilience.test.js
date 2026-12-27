@@ -288,6 +288,42 @@ describe('independent service startup recovery', () => {
         expect(giveaway.message.edit).toHaveBeenCalledTimes(1);
     });
 
+    test('giveaway draws wait for leftover VoiceMaster join roles to be taken back', async () => {
+        const { GiveawayService } = require('../src/services/giveawayService');
+        const { giveaway, message } = expiredGiveaway();
+        const guild = client.guilds.cache.get('giveaway-guild');
+        const role = { id: 'join-role' };
+        let release;
+        let entered;
+        const requested = new Promise(resolve => { entered = resolve; });
+        const member = { id: 'entrant', user: { id: 'entrant', bot: false }, guild, roles: {
+            cache: new Map([[role.id, role]]),
+            remove: jest.fn(() => {
+                entered();
+                return new Promise(resolve => { release = () => { member.roles.cache.delete(role.id); resolve(); }; });
+            })
+        } };
+        guild.members.cache.set(member.id, member);
+        guild.members.fetch = jest.fn().mockResolvedValue(member);
+        new GiveawayService(null, { sqlite: database.sqlite, now: () => 1000 }).enter(giveaway.id, member);
+        database.sqlite.prepare('UPDATE giveaways SET required_role_id = ? WHERE id = ?').run(role.id, giveaway.id);
+        database.sqlite.prepare(`INSERT INTO voice_master_join_roles
+            (guild_id, channel_id, member_id, role_id, added_by_bot, updated_at)
+            VALUES (?, 'room', ?, ?, 1, 1)`).run(guild.id, member.id, role.id);
+
+        const startup = require('../src/events/ready').execute(client);
+        await requested;
+        await jest.advanceTimersByTimeAsync(30000);
+        const drawnEarly = message.edit.mock.calls.length;
+        release();
+        await startup;
+        await jest.advanceTimersByTimeAsync(60000);
+
+        expect(drawnEarly).toBe(0);
+        expect(message.edit).toHaveBeenCalledTimes(1);
+        expect(message.edit).not.toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('<@entrant>') }));
+    });
+
     test('shutdown during recovery prevents late schedulers and later ready initialization', async () => {
         const { message } = expiredGiveaway();
         const { channel: ticketChannel } = inactiveTicket();
