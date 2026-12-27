@@ -87,7 +87,7 @@ test('local AI media tools invoke fixed binaries with bounded local output', asy
 test('local AI media shutdown cancels active helpers and drains cleanup', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-ai-stop-'));
     const sleeper = path.join(directory, 'sleeper');
-    fs.writeFileSync(sleeper, '#!/bin/sh\nsleep 2');
+    fs.writeFileSync(sleeper, '#!/bin/sh\nexec sleep 30');
     fs.chmodSync(sleeper, 0o755);
     const { LocalAiMediaService } = require('../src/services/localAiMediaService');
     const service = new LocalAiMediaService({ ttsPath: sleeper });

@@ -527,14 +527,21 @@ describe('community utilities', () => {
     });
 
     test('retries pending recovery after a database read failure', async () => {
-        service.client = { user: { id: 'bytebot' } };
+        database.sqlite.prepare(`INSERT INTO confessions (guild_id, number, channel_id, author_id, content, created_at)
+            VALUES ('guild1',1,'channel1','author1','private',1)`).run();
+        const message = { id: 'message1', author: { id: 'bytebot' }, embeds: [{ title: 'Anonymous Confession #1' }],
+            components: [{ components: [{ customId: 'community:cf:r:1' }, { customId: 'community:cf:g:1' }] }] };
+        const channel = { messages: { fetch: async () => new Map([[message.id, message]]) } };
+        service.client = { user: { id: 'bytebot' }, guilds: { fetch: async () => ({ channels: { fetch: async () => channel } }) } };
         const prepare = database.sqlite.prepare.bind(database.sqlite);
         jest.spyOn(database.sqlite, 'prepare').mockImplementationOnce(() => { throw new Error('database busy'); }).mockImplementation(prepare);
 
         await expect(service.reconcilePendingPublications()).rejects.toThrow('database busy');
         expect(service.reconciling).toBe(false);
         service.now = () => 160000;
-        await expect(service.reconcilePendingPublications()).resolves.toBeUndefined();
+        await service.reconcilePendingPublications();
+        expect(database.sqlite.prepare('SELECT message_id, status FROM confessions').get())
+            .toEqual({ message_id: 'message1', status: 'published' });
     });
 
     test('does not accept votes or render controls after a poll starts ending', async () => {
@@ -741,6 +748,7 @@ describe('community utilities', () => {
     });
 
     test('renders bounded quote PNGs and suppresses remote non-Discord avatars', async () => {
+        const get = jest.spyOn(require('axios'), 'get').mockRejectedValue(new Error('offline'));
         const attachment = await service.quoteImage({
             id: 'message1', content: '<hello> @everyone', createdTimestamp: 1000,
             author: { username: 'Alice', displayAvatarURL: () => 'https://example.com/avatar.png' },
@@ -749,6 +757,14 @@ describe('community utilities', () => {
         expect(Buffer.isBuffer(attachment.attachment)).toBe(true);
         expect(attachment.attachment.subarray(1, 4).toString()).toBe('PNG');
         expect(attachment.attachment.length).toBeLessThan(8_000_000);
+        expect(get).not.toHaveBeenCalled();
+
+        await service.quoteImage({
+            id: 'message2', content: 'hello', createdTimestamp: 1000,
+            author: { username: 'Alice', displayAvatarURL: () => 'https://cdn.discordapp.com/avatar.png' }
+        });
+        expect(get).toHaveBeenCalledWith('https://cdn.discordapp.com/avatar.png', expect.any(Object));
+        get.mockRestore();
     });
 
     test('does not enable confession setup when panel publication fails', async () => {

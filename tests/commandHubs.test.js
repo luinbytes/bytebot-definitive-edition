@@ -249,14 +249,14 @@ describe('Intent command hubs', () => {
     test.each([
         ['games', 'robloxGames', { user: { displayName: 'Builderman' }, games: [{
             name: 'Game', url: 'https://www.roblox.com/games/20', visits: 30, description: 'Public'
-        }] }],
+        }] }, '**[Game](https://www.roblox.com/games/20)** · 30 visits\nPublic'],
         ['groups', 'robloxGroups', { user: { displayName: 'Builderman' }, groups: [{
             name: 'Group', url: 'https://www.roblox.com/communities/40', role: 'Member', members: 50, locked: false
-        }] }],
+        }] }, '**[Group](https://www.roblox.com/communities/40)** · Member\n50 members'],
         ['outfits', 'robloxOutfits', { user: { displayName: 'Builderman' }, outfits: [{
             id: 60, name: 'Outfit', type: 'Avatar', editable: true
-        }] }]
-    ])('game hub renders Roblox %s results from the matching provider adapter', async (action, method, result) => {
+        }] }, '**Outfit** · Avatar\nID 60 · Editable']
+    ])('game hub renders Roblox %s results from the matching provider adapter', async (action, method, result, description) => {
         const game = commandModule('src/commands/games/game.js');
         const interaction = {
             options: {
@@ -271,7 +271,7 @@ describe('Intent command hubs', () => {
         await game.execute(interaction, client);
 
         expect(client.informationLookupService[method]).toHaveBeenCalledWith('Builderman');
-        expect(interaction.editReply.mock.calls[0][0].embeds[0].data.description).toBeTruthy();
+        expect(interaction.editReply.mock.calls[0][0].embeds[0].data.description).toBe(description);
     });
 
     test('Roblox profile rendering stays within Discord aggregate embed limits', async () => {
@@ -497,14 +497,9 @@ describe('Intent command hubs', () => {
             'game',
             'bot'
         ]));
-        expect(publicCommandNames).not.toEqual(expect.arrayContaining([
-            'bytepod',
-            'avatar',
-            'suggestion',
-            'clear',
-            'f1',
-            'deploy'
-        ]));
+        for (const alias of ['bytepod', 'avatar', 'suggestion', 'clear', 'f1', 'deploy']) {
+            expect(publicCommandNames).not.toContain(alias);
+        }
     });
 });
 

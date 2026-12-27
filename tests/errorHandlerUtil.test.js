@@ -63,19 +63,22 @@ describe('Error Handler Utility', () => {
             expect(logCall[0]).toContain('testing command');
         });
 
-        test('should handle Discord API errors with specific messages', async () => {
+        test.each([
+            [10003, 'Unknown Channel'],
+            [10008, 'Unknown Message'],
+            [10013, 'Unknown User'],
+            [50013, 'Missing Permissions'],
+            [50035, 'Invalid Form Body']
+        ])('should handle Discord API error %i with a specific message', async (code, message) => {
             const mockInteraction = {
                 reply: jest.fn().mockResolvedValue({}),
                 replied: false,
                 deferred: false
             };
 
-            const error = new Error('Unknown Channel');
-            error.code = 10003;
+            await handleCommandError(Object.assign(new Error('raw'), { code }), mockInteraction, 'deleting channel');
 
-            await handleCommandError(error, mockInteraction, 'deleting channel');
-
-            expect(mockInteraction.reply).toHaveBeenCalled();
+            expect(mockInteraction.reply.mock.calls[0][0].embeds[0].data.description).toContain(message);
         });
 
         test('should use ephemeral by default', async () => {

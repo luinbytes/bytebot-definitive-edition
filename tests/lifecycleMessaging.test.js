@@ -254,15 +254,16 @@ describe('lifecycle messaging', () => {
             .toThrow('at most 25 fields');
     });
 
-    test('legacy welcome settings migrate without deleting the original values', () => {
+    test('startup migrates legacy welcome settings without deleting the original values', async () => {
         database.sqlite.prepare(`
             INSERT INTO guilds (id, welcome_channel, welcome_message, welcome_enabled, welcome_use_embed)
             VALUES ('guild1', 'legacy-channel', 'Legacy {user}', 1, 0)
         `).run();
 
-        expect(lifecycle.migrateLegacyWelcome()).toBe(1);
-        expect(lifecycle.getConfig('guild1', 'welcome')).toEqual(expect.objectContaining({
-            channel_id: 'legacy-channel', template: 'Legacy {user}', enabled: 1, format: 'text'
+        await database.runMigrations();
+        // Read the table: getConfig falls back to the legacy columns by itself.
+        expect(database.sqlite.prepare("SELECT * FROM lifecycle_messages WHERE guild_id = 'guild1'").get()).toEqual(expect.objectContaining({
+            type: 'welcome', channel_id: 'legacy-channel', template: 'Legacy {user}', enabled: 1, format: 'text'
         }));
         expect(database.sqlite.prepare('SELECT welcome_channel FROM guilds WHERE id = ?').get('guild1').welcome_channel).toBe('legacy-channel');
     });
@@ -289,7 +290,13 @@ describe('lifecycle messaging', () => {
             reply: jest.fn().mockResolvedValue({}), deferReply: jest.fn().mockResolvedValue({}), editReply: jest.fn().mockResolvedValue({})
         };
         await command.executeLifecycle(interaction);
-        expect(server.setSystemChannelFlags).toHaveBeenCalled();
+        expect(server.setSystemChannelFlags).toHaveBeenCalledTimes(1);
+        expect(server.setSystemChannelFlags.mock.calls[0][0].toArray()).toEqual(['SuppressJoinNotifications']);
+
+        interaction.member.permissions.has.mockImplementation(permission => permission !== PermissionFlagsBits.ManageGuild);
+        await command.executeLifecycle(interaction);
+        expect(server.setSystemChannelFlags).toHaveBeenCalledTimes(1);
+        expect(interaction.reply.mock.calls[0][0].embeds[0].data.title).toContain('Access Denied');
     });
 
     test('slash paths preserve pinned channel/settings/remove names and hosted aliases', () => {

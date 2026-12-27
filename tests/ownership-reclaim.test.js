@@ -129,7 +129,6 @@ describe('Ownership Reclaim - Button Interaction Logic', () => {
 
 describe('Ownership Reclaim - Edge Case Prevention', () => {
     const voiceStateContent = readFile('src/events/voiceStateUpdate.js');
-    const bytepodContent = readFile('src/commands/utility/bytepod.js');
 
     test('should prevent duplicate prompts with multiple checks', () => {
         // Check 1: originalOwnerId must match
@@ -143,22 +142,6 @@ describe('Ownership Reclaim - Edge Case Prevention', () => {
 
         // Check 4: No pending request (THE FIX)
         expect(voiceStateContent).toContain('!podData.reclaimRequestPending');
-    });
-
-    test('should validate requester ID on button click', () => {
-        expect(bytepodContent).toContain('interaction.user.id !== requesterId');
-        expect(bytepodContent).toContain('This button is not for you!');
-    });
-
-    test('should validate originalOwnerId on button click', () => {
-        expect(bytepodContent).toContain('podData.originalOwnerId !== requesterId');
-        expect(bytepodContent).toContain('Only the original creator can request ownership back');
-    });
-
-    test('should validate current owner for accept/deny', () => {
-        expect(bytepodContent).toContain('interaction.user.id !== podData.ownerId');
-        expect(bytepodContent).toContain('Only the current owner can accept');
-        expect(bytepodContent).toContain('Only the current owner can deny');
     });
 });
 

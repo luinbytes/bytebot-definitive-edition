@@ -241,8 +241,9 @@ describe('channel and role moderation parity', () => {
 
     test('slowmode, topic, and NSFW channel mutations use Discord bounds and audit reasons', async () => {
         const moderator = actor([PermissionFlagsBits.ManageChannels]);
+        let caseDuringMutation;
         channel.setTopic.mockImplementation(() => {
-            expect(database.sqlite.prepare("SELECT status FROM moderation_cases WHERE action = 'TOPIC'").get().status).toBe('pending');
+            caseDuringMutation = database.sqlite.prepare("SELECT status FROM moderation_cases WHERE action = 'TOPIC'").get();
         });
         await mod.execute(interaction({ guild, member: moderator, group: 'channel', subcommand: 'slowmode', values: { duration: '6h', reason: 'traffic' } }), {});
         await mod.execute(interaction({ guild, member: moderator, group: 'channel', subcommand: 'slowmode', values: { duration: '0s', reason: 'open' } }), {});
@@ -251,6 +252,7 @@ describe('channel and role moderation parity', () => {
         expect(channel.setRateLimitPerUser).toHaveBeenCalledWith(21600, 'traffic');
         expect(channel.setRateLimitPerUser).toHaveBeenCalledWith(0, 'open');
         expect(channel.setTopic).toHaveBeenCalledWith('Rules', 'refresh');
+        expect(caseDuringMutation).toEqual({ status: 'pending' });
         expect(channel.setNSFW).toHaveBeenCalledWith(true, 'classification');
     });
 

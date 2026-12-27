@@ -1,5 +1,7 @@
 const sharp = require('sharp');
 let PNG;
+const WIDTH = 96;
+const HEIGHT = 64;
 
 jest.mock('../src/database', () => ({
     db: {
@@ -12,8 +14,21 @@ jest.mock('../src/utils/dbLogger', () => ({
 }));
 
 beforeAll(async () => {
-    PNG = await sharp({ create: { width: 2, height: 2, channels: 3, background: '#ff0000' } }).png().toBuffer();
+    // Muted colours that vary across both axes, wide enough for pixelate (48 px) to lose detail.
+    const pixels = Buffer.alloc(WIDTH * HEIGHT * 3);
+    for (let y = 0; y < HEIGHT; y++) {
+        for (let x = 0; x < WIDTH; x++) pixels.set([60 + x, 80 + y, x % 2 ? 90 : 170], (y * WIDTH + x) * 3);
+    }
+    PNG = await sharp(pixels, { raw: { width: WIDTH, height: HEIGHT, channels: 3 } }).png().toBuffer();
 });
+
+const pixels = buffer => sharp(buffer).ensureAlpha().raw().toBuffer();
+
+async function meanDifference(actual, expected) {
+    const [left, right] = await Promise.all([pixels(actual), pixels(expected)]);
+    expect(left.length).toBe(right.length);
+    return left.reduce((sum, value, index) => sum + Math.abs(value - right[index]), 0) / left.length;
+}
 
 async function expectEncoded(output) {
     const metadata = await sharp(output.buffer).metadata();
@@ -32,7 +47,7 @@ async function expectEncoded(output) {
 function media() {
     return {
         processImage: jest.fn((input, processor) => processor({
-            buffer: PNG, format: 'png', contentType: 'image/png', width: 2, height: 2
+            buffer: PNG, format: 'png', contentType: 'image/png', width: WIDTH, height: HEIGHT
         }, '/tmp', new AbortController().signal))
     };
 }
@@ -43,22 +58,47 @@ describe('image manipulation service', () => {
         const shared = media();
         const service = new ImageManipulationService({ media: shared });
 
-        const resized = await service.transform('source', 'resize', { width: 64, height: 64 }, 1024 * 1024);
+        const resized = await service.transform('source', 'resize', { width: 48, height: 48 }, 1024 * 1024);
         const outputs = [];
         for (const effect of EFFECTS) outputs.push(await service.effect('source', effect, 1024 * 1024));
         for (const format of ['png', 'jpeg', 'webp', 'gif']) {
             outputs.push(await service.transform('source', 'convert', { format }, 1024 * 1024));
         }
-        outputs.push(await service.transform('source', 'rotate', { angle: 45 }, 1024 * 1024));
+        const rotated = await service.transform('source', 'rotate', { angle: 90 }, 1024 * 1024);
+        outputs.push(rotated);
         outputs.push(await service.transform('source', 'compress', { quality: 60 }, 1024 * 1024));
 
         expect(shared.processImage).toHaveBeenCalledTimes(23);
-        expect(resized).toMatchObject({ format: 'png', contentType: 'image/png', width: 2, height: 2 });
+        expect(resized).toMatchObject({ format: 'png', contentType: 'image/png', width: 48, height: 32 });
+        expect(rotated).toMatchObject({ width: HEIGHT, height: WIDTH });
         expect(resized.buffer.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
         expect(outputs.every(output => output.buffer.length <= 1024 * 1024)).toBe(true);
         expect(outputs.map(output => output.format)).toEqual(expect.arrayContaining(['png', 'jpeg', 'webp', 'gif']));
         for (const output of outputs) await expectEncoded(output);
         expect(resized.buffer.length).toBeLessThanOrEqual(1024 * 1024);
+    });
+
+    test('every effect changes the picture, and the geometric ones change it the right way', async () => {
+        const { EFFECTS, ImageManipulationService } = require('../src/services/imageManipulationService');
+        const service = new ImageManipulationService({ media: media() });
+        const untouched = (await service.transform('source', 'convert', { format: 'png' }, 1024 * 1024)).buffer;
+        const results = {};
+        for (const effect of EFFECTS) results[effect] = await service.effect('source', effect, 1024 * 1024);
+
+        const { stretch, shear, ...sameSize } = results;
+        expect(stretch).toMatchObject({ width: WIDTH * 1.5, height: HEIGHT });
+        expect(shear.width).toBeGreaterThan(WIDTH);
+        for (const [effect, { buffer }] of Object.entries(sameSize)) {
+            expect({ effect, changed: await meanDifference(buffer, untouched) > 1 }).toEqual({ effect, changed: true });
+        }
+        const expected = {
+            flip: await sharp(PNG).flip().png().toBuffer(),
+            flop: await sharp(PNG).flop().png().toBuffer(),
+            invert: await sharp(PNG).negate({ alpha: false }).png().toBuffer()
+        };
+        for (const [effect, buffer] of Object.entries(expected)) {
+            expect(await meanDifference(results[effect].buffer, buffer)).toBeLessThan(3);
+        }
     });
 
     test('creates safe generic memes and extracts a dominant color', async () => {

@@ -961,7 +961,16 @@ describe('guild backups', () => {
         });
         expect(() => service.consumePreview(changedValues, changed.confirmationCode)).toThrow('plan changed');
         expect(service.setTimeout).toHaveBeenCalledWith(expect.any(Function), 10 * 60 * 1000);
+
+        const dropped = service.issuePreview(changedValues);
         timers.at(-1)();
+        expect(() => service.consumePreview(changedValues, dropped.confirmationCode)).toThrow('valid confirmation code');
+
+        const superseded = timers.length;
+        service.issuePreview(changedValues);
+        const latest = service.issuePreview(changedValues);
+        timers[superseded]();
+        expect(service.consumePreview(changedValues, latest.confirmationCode)).toMatchObject({ mode: 'destructive' });
     });
 
     test('rejects corrupted or unknown payloads and enforces five backups per creator', () => {

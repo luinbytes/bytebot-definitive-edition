@@ -76,13 +76,40 @@ test('production container starts the bot with hard small-VPS defaults', () => {
     expect(dockerignore).toContain('config.local.json');
     expect(dockerignore).toContain('*.db-wal');
     expect(dockerignore).toContain('*.db-shm');
-    expect(logger).toContain('MAX_LOG_BYTES = 10 * 1024 * 1024');
-    expect(logger).toContain('14 * 86400000');
+});
+
+test('log files are dropped after 14 days and stop growing at 10 MB', () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-logs-'));
+    const file = name => path.join(directory, name);
+    const daysAgo = days => new Date(Date.now() - days * 86400000);
+    const today = file(`bytebot-${new Date().toISOString().slice(0, 10)}.log`);
+    for (const [name, age] of [['bytebot-2026-01-01.log', 15], ['bytebot-2026-01-02.log', 13], ['notes.log', 15]]) {
+        fs.writeFileSync(file(name), '');
+        fs.utimesSync(file(name), daysAgo(age), daysAgo(age));
+    }
+    try {
+        jest.isolateModules(() => {
+            jest.doMock('../src/utils/config', () => ({
+                logging: { file: true, console: false, logDirectory: path.relative(process.cwd(), directory) }
+            }));
+            const logger = require('../src/utils/logger');
+            expect(fs.readdirSync(directory).sort()).toEqual(['bytebot-2026-01-02.log', 'notes.log']);
+
+            logger.info('fits');
+            expect(fs.readFileSync(today, 'utf8')).toContain('fits');
+            fs.truncateSync(today, 10 * 1024 * 1024 - 5);
+            logger.info('does not fit');
+            expect(fs.statSync(today).size).toBe(10 * 1024 * 1024 - 5);
+        });
+    } finally {
+        jest.dontMock('../src/utils/config');
+        fs.rmSync(directory, { recursive: true, force: true });
+    }
 });
 
 test('heartbeat starts before Discord login and Sharp stays lazy', () => {
     const index = fs.readFileSync(path.join(__dirname, '..', 'src/index.js'), 'utf8');
-    expect(index.indexOf('startHeartbeat()')).toBeLessThan(index.indexOf('client.login'));
+    expect(index).toMatch(/^const stopHeartbeat = startHeartbeat\(\);$[\s\S]*client\.login\(/m);
     expect(index).toContain('process.exit(1)');
     jest.resetModules();
     require('../src/services/imageManipulationService');

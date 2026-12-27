@@ -1,4 +1,4 @@
-const { ApplicationCommandType } = require('discord.js');
+const { ApplicationCommandType, PermissionFlagsBits } = require('discord.js');
 
 describe('User Context Menus', () => {
     const contextMenuFiles = [
@@ -57,9 +57,8 @@ describe('User Context Menus', () => {
             expect(typeof modactions.handleModal).toBe('function');
         });
 
-        test('should require ManageMessages permission', () => {
-            expect(modactions.permissions).toBeDefined();
-            expect(modactions.permissions.length).toBeGreaterThan(0);
+        test('should require ModerateMembers permission', () => {
+            expect(modactions.permissions).toEqual([PermissionFlagsBits.ModerateMembers]);
         });
 
         test('should be guild-only', () => {

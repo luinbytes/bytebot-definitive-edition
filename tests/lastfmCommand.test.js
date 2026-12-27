@@ -1,3 +1,5 @@
+const { MessageFlags } = require('discord.js');
+
 describe('/lastfm command', () => {
     test('fits every pinned family into one member intent hub', () => {
         const command = require('../src/commands/lastfm/lastfm').data.toJSON();
@@ -38,7 +40,7 @@ describe('/lastfm command', () => {
         });
         const account = interaction('account', 'link');
         await command.execute(account, { lastfmService: service });
-        expect(account.deferReply).toHaveBeenCalledWith(expect.objectContaining({ flags: expect.any(Array) }));
+        expect(account.deferReply).toHaveBeenCalledWith({ flags: [MessageFlags.Ephemeral] });
 
         const listening = interaction('listening', 'recent');
         await command.execute(listening, { lastfmService: service });

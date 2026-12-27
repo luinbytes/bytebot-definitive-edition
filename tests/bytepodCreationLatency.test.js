@@ -29,10 +29,8 @@ async function waitForCall(mock) {
     expect(mock).toHaveBeenCalled();
 }
 
-test.each([1, 1200])('moves the creator promptly and bounds %i saved preset entries', async presetCount => {
+function setup(presetCount = 0) {
     jest.clearAllMocks();
-    let resolveMemberFetch;
-    const memberFetch = new Promise(resolve => { resolveMemberFetch = resolve; });
     const setChannel = jest.fn().mockResolvedValue(undefined);
     const createdChannel = {
         id: 'pod-1',
@@ -59,7 +57,7 @@ test.each([1, 1200])('moves the creator promptly and bounds %i saved preset entr
         members: {
             me: { id: 'bot-1' },
             cache: new Map(),
-            fetch: jest.fn(() => memberFetch)
+            fetch: jest.fn()
         },
         voiceStates: { cache: new Map([[member.id, { channelId: 'hub-1' }]]) },
         client: { user: { id: 'bot-1' }, users: { fetch: jest.fn() } }
@@ -74,17 +72,41 @@ test.each([1, 1200])('moves the creator promptly and bounds %i saved preset entr
     mockDbLog.insert.mockResolvedValue(undefined);
     mockDbLog.update.mockResolvedValue(undefined);
 
-    const execution = voiceStateUpdate.execute(
+    const joinHub = () => voiceStateUpdate.execute(
         { channelId: null },
         { member, guild, channelId: 'hub-1', channel: { parentId: 'category-1' }, client: {} }
     );
+    return { create, createdChannel, guild, joinHub, member, setChannel };
+}
 
-    await waitForCall(create);
-    await new Promise(setImmediate);
+test('repeated join events for one member create a single pod, and the next join works again', async () => {
+    const { create, joinHub } = setup();
+    await Promise.all([joinHub(), joinHub()]);
+    expect(create).toHaveBeenCalledTimes(1);
 
+    await joinHub();
+    expect(create).toHaveBeenCalledTimes(2);
+});
+
+test('a late join event for a member who already left the hub creates nothing', async () => {
+    const { create, guild, joinHub, member } = setup();
+    guild.voiceStates.cache.set(member.id, { channelId: 'pod-1' });
+    await joinHub();
+    expect(create).not.toHaveBeenCalled();
+});
+
+test.each([1, 1200])('moves the creator promptly and bounds %i saved preset entries', async presetCount => {
+    const { create, createdChannel, guild, joinHub, setChannel } = setup(presetCount);
+    let finishPreset;
+    createdChannel.permissionOverwrites.set.mockReturnValue(new Promise(resolve => { finishPreset = resolve; }));
+
+    const execution = joinHub();
+    await waitForCall(createdChannel.permissionOverwrites.set);
+
+    // The owner is already in the pod while the preset is still being applied.
     expect(setChannel).toHaveBeenCalledWith(createdChannel);
 
-    resolveMemberFetch({ user: { id: 'friend-1' } });
+    finishPreset();
     await execution;
     // The whole preset lands in one channel edit, without fetching each member first.
     expect(createdChannel.permissionOverwrites.set).toHaveBeenCalledTimes(1);

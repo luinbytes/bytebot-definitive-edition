@@ -169,5 +169,14 @@ describe('command alias interaction proxy', () => {
 
         expect(command.execute).toHaveBeenCalledTimes(1);
         expect(interaction.reply).not.toHaveBeenCalled();
+
+        interaction.member.roles.cache = new Map();
+        await executeAliasCommand(interaction, { commands: new Map([['config', command]]) }, {
+            commandName: 'config',
+            subcommand: 'view',
+            subcommandGroup: null
+        });
+        expect(command.execute).toHaveBeenCalledTimes(1);
+        expect(interaction.reply.mock.calls[0][0].embeds[0].data.title).toContain('Access Denied');
     });
 });

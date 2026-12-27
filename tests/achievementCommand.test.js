@@ -1,37 +1,26 @@
-const fs = require('fs');
-const path = require('path');
-
 jest.mock('../src/database', () => ({ db: {} }));
-jest.mock('../src/utils/dbLogger', () => ({ dbLog: { select: jest.fn() } }));
+jest.mock('../src/utils/dbLogger', () => ({ dbLog: { select: jest.fn(), insert: jest.fn(), update: jest.fn() } }));
 
 const achievementCommand = require('../src/commands/administration/achievement');
 const { dbLog } = require('../src/utils/dbLogger');
 
-function readCommand() {
-    return fs.readFileSync(path.join(__dirname, '../src/commands/administration/achievement.js'), 'utf8');
-}
-
-function functionBody(source, name) {
-    const start = source.indexOf(`async function ${name}`);
-    const next = source.indexOf('\n/**', start);
-    return source.slice(start, next === -1 ? undefined : next);
-}
-
 describe('Achievement Command Interaction Acknowledgement', () => {
-    test('setup acknowledges before reading database state', () => {
-        const body = functionBody(readCommand(), 'handleSetup');
+    test.each(['setup', 'view'])('%s acknowledges before reading database state', async subcommand => {
+        const calls = [];
+        const interaction = {
+            options: { getSubcommand: () => subcommand, getBoolean: () => true, getString: () => null },
+            guild: { id: 'guild1', name: 'Guild' },
+            deferReply: jest.fn(async () => {
+                await Promise.resolve();
+                calls.push('acknowledged');
+            }),
+            editReply: jest.fn(async () => calls.push('reply'))
+        };
+        dbLog.select.mockImplementation(async () => { calls.push('read'); });
 
-        expect(body.indexOf('await interaction.deferReply')).toBeGreaterThan(-1);
-        expect(body.indexOf('await interaction.deferReply')).toBeLessThan(body.indexOf("dbLog.select('achievementRoleConfig'"));
-        expect(body).toContain('interaction.editReply');
-    });
+        await achievementCommand.execute(interaction, {});
 
-    test('view acknowledges before reading database state', () => {
-        const body = functionBody(readCommand(), 'handleView');
-
-        expect(body.indexOf('await interaction.deferReply')).toBeGreaterThan(-1);
-        expect(body.indexOf('await interaction.deferReply')).toBeLessThan(body.indexOf("dbLog.select('achievementRoleConfig'"));
-        expect(body).toContain('interaction.editReply');
+        expect(calls).toEqual(['acknowledged', 'read', 'reply']);
     });
 
     test.each([

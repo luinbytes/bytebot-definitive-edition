@@ -1,7 +1,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { Collection, EmbedBuilder } = require('discord.js');
+const { Collection, EmbedBuilder, MessageFlags } = require('discord.js');
 
 describe('rich-content persistence', () => {
     let tempDir;
@@ -94,7 +94,7 @@ describe('rich-content persistence', () => {
         await service.handleCustomButton(interaction);
 
         expect(interaction.reply).toHaveBeenCalledWith(expect.objectContaining({
-            content: 'Hello <@user1>', allowedMentions: { parse: [], repliedUser: false }
+            content: 'Hello <@user1>', flags: MessageFlags.Ephemeral, allowedMentions: { parse: [], repliedUser: false }
         }));
         expect(JSON.parse(service.getCustom('guild1', 'rules').config).useCount).toBe(1);
     });

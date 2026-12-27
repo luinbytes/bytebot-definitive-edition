@@ -40,11 +40,6 @@ describe('giveaway platform', () => {
     });
 
     test('migrations enforce guild-scoped presets, roles, levels, entries, and winner rounds', () => {
-        database.sqlite.prepare(`INSERT INTO giveaway_presets
-            (guild_id, name, script, created_by, created_at, updated_at) VALUES ('guild1', 'nitro', 'x', 'admin', 1, 1)`).run();
-        expect(() => database.sqlite.prepare(`INSERT INTO giveaway_presets
-            (guild_id, name, script, created_by, created_at, updated_at) VALUES ('guild1', 'nitro', 'y', 'admin', 1, 1)`).run()).toThrow();
-
         service.toggleBlacklist('guild1', 'blocked', 'admin');
         service.setRoleLimit('guild1', 'weighted', 3, 'admin');
         service.setMemberLevel('guild1', 'eligible', 10);
@@ -52,6 +47,25 @@ describe('giveaway platform', () => {
             duration: '10s', winnerCount: 1, prize: 'Nitro' });
         service.attachMessage(giveaway.id, 'message1');
         expect(service.getByMessage('guild1', 'message1').prize).toBe('Nitro');
+
+        const { sqlite } = database;
+        sqlite.exec(`INSERT INTO giveaway_presets (guild_id, name, script, created_by, created_at, updated_at)
+                VALUES ('guild1', 'nitro', 'x', 'admin', 1, 1);
+            INSERT INTO giveaway_entries (giveaway_id, user_id, created_at, updated_at) VALUES (${giveaway.id}, 'eligible', 1, 1);
+            INSERT INTO giveaway_rounds (giveaway_id, round_number, candidates_snapshot, exclusions_snapshot,
+                winners_snapshot, actor_id, created_at) VALUES (${giveaway.id}, 1, '[]', '[]', '[]', 'admin', 1)`);
+        // Copying a row under the same key must fail; the same row in another guild or giveaway must not.
+        for (const [table, scope, other] of [
+            ['giveaway_presets', 'guild_id', 'guild2'], ['giveaway_blacklist', 'guild_id', 'guild2'],
+            ['giveaway_role_limits', 'guild_id', 'guild2'], ['member_levels', 'guild_id', 'guild2'],
+            ['giveaway_entries', 'giveaway_id', 999], ['giveaway_rounds', 'giveaway_id', 999]
+        ]) {
+            const columns = sqlite.prepare(`PRAGMA table_info(${table})`).all().map(column => column.name).filter(name => name !== 'id');
+            const { id, ...row } = sqlite.prepare(`SELECT * FROM ${table}`).get();
+            const insert = sqlite.prepare(`INSERT INTO ${table} (${columns}) VALUES (${columns.map(name => `@${name}`)})`);
+            expect(() => insert.run(row)).toThrow('UNIQUE constraint failed');
+            expect(() => insert.run({ ...row, [scope]: other })).not.toThrow();
+        }
     });
 
     test('parses only the public duration range', () => {

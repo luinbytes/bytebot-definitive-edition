@@ -58,10 +58,15 @@ test.each([
     'https://example.com/333333333333333333',
     'not a message 333333333333333333'
 ])('copyembed rejects foreign or malformed message references before fetching %s', async input => {
-    const fetch = jest.fn();
+    const fetch = jest.fn().mockResolvedValue({ content: 'must not be read', embeds: [], components: [] });
     const editReply = jest.fn();
+    const channel = {
+        id: '222222222222222222', guildId: '111111111111111111', type: ChannelType.GuildText, messages: { fetch },
+        permissionsFor: () => new PermissionsBitField([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory])
+    };
     await require('../src/commands/utility/copyembed').execute({
-        guildId: '111111111111111111', guild: { channels: { fetch } },
+        guildId: '111111111111111111', guild: { channels: { fetch: async () => channel } }, channel,
+        member: { id: '444444444444444444' }, user: { id: '444444444444444444' },
         options: { getString: () => input }, editReply
     });
     expect(fetch).not.toHaveBeenCalled();

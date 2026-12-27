@@ -12,26 +12,61 @@ describe('Reminder System', () => {
     });
 
     describe('Service Structure', () => {
-        test('reminderService should be properly structured', () => {
-            const ReminderService = require('../src/services/reminderService');
-            const mockClient = {
-                channels: { fetch: jest.fn() },
-                users: { fetch: jest.fn() },
-                guilds: { fetch: jest.fn() }
-            };
-            const service = new ReminderService(mockClient);
-            serviceInstances.push(service);
+        describe('with stored reminders', () => {
+            let sqlite;
+            let service;
+            let send;
+            const active = () => sqlite.prepare('SELECT id FROM reminders WHERE active = 1 ORDER BY id').pluck().all();
 
-            expect(service.client).toBe(mockClient);
-            expect(service.activeTimers).toBeInstanceOf(Map);
-            expect(typeof service.loadReminders).toBe('function');
-            expect(typeof service.scheduleReminder).toBe('function');
-            expect(typeof service.fireReminder).toBe('function');
-            expect(typeof service.cancelReminder).toBe('function');
-            expect(typeof service.snoozeReminder).toBe('function');
+            beforeEach(async () => {
+                jest.resetModules();
+                jest.useFakeTimers({ now: new Date('2026-01-10T00:00:00Z') });
+                process.env.DATABASE_URL = ':memory:';
+                const database = require('../src/database');
+                sqlite = database.sqlite;
+                await database.runMigrations();
+                const ReminderService = require('../src/services/reminderService');
+                send = jest.fn().mockResolvedValue({});
+                service = new ReminderService({ users: { fetch: jest.fn().mockResolvedValue({ id: 'user', createDM: async () => ({ send }) }) } });
+                serviceInstances.push(service);
+                const insert = sqlite.prepare(`INSERT INTO reminders (id, user_id, message, trigger_at, created_at, active)
+                    VALUES (?, 'user', ?, ?, 0, 1)`);
+                const hour = 3600000;
+                insert.run(1, 'later', Date.now() + hour);
+                insert.run(2, 'just missed', Date.now() - hour);
+                insert.run(3, 'long gone', Date.now() - 8 * 24 * hour);
+            });
+
+            afterEach(() => {
+                sqlite.close();
+                delete process.env.DATABASE_URL;
+                jest.useRealTimers();
+            });
+
+            test('startup delivers recent ones, drops old ones and schedules the rest', async () => {
+                await service.loadReminders();
+                expect(send).toHaveBeenCalledTimes(1);
+                expect(send.mock.calls[0][0].embeds[0].data.description).toContain('just missed');
+                expect(active()).toEqual([1]);
+
+                await jest.advanceTimersByTimeAsync(3600000);
+                expect(send).toHaveBeenCalledTimes(2);
+                expect(active()).toEqual([]);
+            });
+
+            test('only the owner can cancel, and a cancelled reminder never fires', async () => {
+                await service.loadReminders();
+                await expect(service.cancelReminder(1, 'someone-else')).rejects.toThrow('not found');
+                expect(active()).toEqual([1]);
+
+                await service.cancelReminder(1, 'user');
+                expect(active()).toEqual([]);
+                expect(service.activeTimers.size).toBe(0);
+            });
         });
 
-        test('should handle cleanup correctly', () => {
+        test('cleanup stops pending reminders from firing', () => {
+            jest.useFakeTimers();
             const ReminderService = require('../src/services/reminderService');
             const mockClient = {
                 channels: { fetch: jest.fn() },
@@ -40,14 +75,14 @@ describe('Reminder System', () => {
             const service = new ReminderService(mockClient);
             serviceInstances.push(service);
 
-            // Mock some timers
-            service.activeTimers.set(1, setTimeout(() => {}, 1000));
-
-            expect(service.activeTimers.size).toBe(1);
+            service.scheduleReminder({ id: 1, triggerAt: Date.now() + 1000 });
+            expect(jest.getTimerCount()).toBe(1);
 
             service.cleanup();
 
+            expect(jest.getTimerCount()).toBe(0);
             expect(service.activeTimers.size).toBe(0);
+            jest.useRealTimers();
         });
     });
 
