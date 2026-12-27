@@ -32,7 +32,7 @@ policy, Discord, or small-VPS boundary.
 | Premium and Customization | #47, #63, `greed-backup-customization-discovery-contract.md`, `greed-small-vps-caps-contract.md` | Highest caps and customization available without billing; card font/effect values remain an evidence gap. |
 | Antinuke, Antiraid, Automod, Moderation, Fake Permissions, Honeypot | #36-#40 and their frozen security/moderation contracts | Implemented and verified; Discord-owned AutoMod substitutes only where the source contract records it. |
 | Starboard, Bump Reminder, Reaction Triggers, Username Tracking | #42-#43 and `greed-automation-contract.md` | Implemented and verified. |
-| Welcome, Leave, Join DM, Boost Messages, AutoPFP | #41, #64 and `greed-lifecycle-messaging-contract.md` | Lifecycle and Join DM behavior map to `/server`; AutoPFP has an explicit terminal provider/licensing boundary because no public category pool or lawful API is identified. |
+| Welcome, Leave, Join DM, Boost Messages, AutoPFP | #41, #64 and `docs/features/lifecycle-messaging.md` | Lifecycle and Join DM behavior map to `/server`; AutoPFP has an explicit terminal provider/licensing boundary because no public category pool or lawful API is identified. |
 | VoiceMaster | #59 | Removed 2026-12-27 in favour of BytePods. |
 | Levels and Logging | #50 and `greed-levels-analytics-contract.md` | Implemented with real retained rows; unpublished XP algorithms and unavailable historical backfill are explicit ByteBot-owned boundaries. |
 | Custom Scripts and scripting permissions | #44 and `greed-rich-content-contract.md` | Implemented as a bounded non-executable script language. |
@@ -43,7 +43,7 @@ policy, Discord, or small-VPS boundary.
 | Giveaways and Counting | #46 and `greed-giveaway-counter-contract.md` | Implemented; unpublished winner algorithms and unnamed counter metrics are not invented. |
 | Last.fm | #57 and `greed-lastfm-contract.md` | Implemented on the integration branch; live provider/OAuth proof requires operator credentials. |
 | Economy | #48-#49 and the two economy contracts | Implemented; unpublished odds/progression use visibly ByteBot-owned rules. |
-| Fun, Roleplay, Snipe | #54 and `greed-snipe-fun-roleplay-contract.md` | Implemented on the integration branch; unsafe targeted sexual/hateful subjects are policy-excluded and provider-absent actions are not fabricated. |
+| Fun, Roleplay, Snipe | #54 and `docs/features/fun-snipe-roleplay.md` | Implemented on the integration branch; unsafe targeted sexual/hateful subjects are policy-excluded and provider-absent actions are not fabricated. |
 | Social Lookups & Feeds | #60-#61 and their two social contracts | Lawful public lookups and canonical link reposting implemented; credentialed feeds, downloads, and undocumented auto-reposting have provider/evidence blockers. |
 | Image Editing and AI media | #55-#56, #62 and their media/image/AI contracts | Bounded local media, effects, OCR, and TTS implemented; proprietary assets/algorithms and generative/provider-backed work retain evidence, credential, or VPS blockers. |
 | Utility and Information | #51-#53, #60, #62 and their lookup/personal/community contracts | Every pinned subject is implemented, aliased, or terminally mapped; live provider proof remains distinct from mocks. |
@@ -111,8 +111,7 @@ tests. It supersedes the earlier claim that Join DM grammar was unpublished:
 
 The #52, #53, #54, and #57 delivery branches are now ancestors of this
 cumulative branch. Their colliding migrations were serialized as 0034-0037;
-the final drift migrations are 0038-0040. The 912-row path inventory is
-[`greed-command-registry-inventory.csv`](greed-command-registry-inventory.csv).
+the final drift migrations are 0038-0040.
 
 The full delivery audit follows repository history rather than manufacturing
 ancestry: PRs #66-#80 are already merged to `master` (some by squash), and

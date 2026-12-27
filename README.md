@@ -22,33 +22,11 @@ A highly modular, scalable, and future-proof Discord bot boilerplate built with 
 -   **Local Image Tools**: One queued Sharp worker for bounded transforms, effects, captions, comparisons, and dominant-color inspection under `/image`.
 -   **Small-VPS Runtime**: Production Compose defaults to 1 CPU, 1 GiB, 128 PIDs, a 640 MiB Node heap, lazy native helpers, and event-loop health checks.
 
-## Project Structure
-
-```text
-/src
-  /commands
-    /administration # Server config & management
-    /moderation     # Ban, kick, clear, warn, etc.
-    /utility        # Info, ping, help
-    /fun            # Games and jokes
-    /games          # Game-specific integrations (e.g. War Thunder)
-    /developer      # Restricted owner-only tools
-  /events           # Event listeners (ready, interactionCreate, etc.)
-  /handlers         # Dynamic resource loading logic
-  /database         # Drizzle schema & SQLite initialization
-  /utils            # Logger, Embeds, Permissions, wtService
-  index.js          # Entry point & client initialization
-/tests              # Unit and integration tests
-config.json         # Branding global constants
-.env                # Secrets (DISCORD_TOKEN, CLIENT_ID, GUILD_ID)
-```
-
 ## Getting Started
 
 1.  **Install Dependencies**: `npm install`
 2.  **Configure Environment**: Populate `.env` with your bot credentials.
-3.  **Database Setup**: Run `npm run db:push` to sync the schema to your local `sqlite.db`.
-4.  **Run Development Mode**: `npm run dev` (Runs tests + starts bot).
+3.  **Run Development Mode**: `npm run dev` (Runs tests + starts bot).
 
 ## Production container
 
@@ -142,7 +120,7 @@ Always use the `src/utils/embeds.js` utility for bot responses to maintain the "
 The project uses **Drizzle ORM**.
 - **Modify Schema**: Edit `src/database/schema.js`.
 - **Generate Migrations**: `npm run db:generate`.
-- **Sync Changes**: `npm run db:push`.
+- **Apply Changes**: Restart the bot; pending migrations run on start.
 
 ## Command help
 
