@@ -93,7 +93,8 @@ describe('message and member automation platform', () => {
             options: {
                 getSubcommand: () => 'add',
                 getString: name => ({ trigger: 'party', response: 'Everyone come!', ...values })[name] || null,
-                getBoolean: () => null, getInteger: () => null
+                getBoolean: () => null, getInteger: () => null,
+                getChannel: () => null, getRole: () => null
             },
             editReply: jest.fn().mockResolvedValue({})
         });
@@ -213,20 +214,17 @@ describe('message and member automation platform', () => {
         expect(database.sqlite.prepare('SELECT * FROM auto_responses WHERE id = ?').get(responder.id)).not.toEqual(before);
     });
 
-    test.each(['legacy', 'actions'])('legacy toggle allows disabling but authorizes re-enabling %s role actions', async storage => {
+    test.each(['legacy', 'actions'])('disabling is always allowed but re-enabling %s role actions needs authority', async storage => {
         const { actor, role, client, interaction, command, responder } = responderFixture();
         if (storage === 'legacy') database.sqlite.prepare('UPDATE auto_responses SET action_role_id = ? WHERE id = ?').run(role.id, responder.id);
         else await command.execute(interaction('role-add'), client);
-        const legacy = require('../src/commands/administration/autorespond');
-        const request = interaction('toggle');
-        request.options.getInteger = () => responder.id;
         actor.permissions.remove(PermissionFlagsBits.ManageRoles);
-        await legacy.execute(request, client);
+        await command.execute(interaction('disable'), client);
         expect(database.sqlite.prepare('SELECT enabled FROM auto_responses WHERE id = ?').get(responder.id).enabled).toBe(0);
-        await legacy.execute(request, client);
+        await command.execute(interaction('enable'), client);
         expect(database.sqlite.prepare('SELECT enabled FROM auto_responses WHERE id = ?').get(responder.id).enabled).toBe(0);
         actor.permissions.add(PermissionFlagsBits.ManageRoles);
-        await legacy.execute(request, client);
+        await command.execute(interaction('enable'), client);
         expect(database.sqlite.prepare('SELECT enabled FROM auto_responses WHERE id = ?').get(responder.id).enabled).toBe(1);
     });
 

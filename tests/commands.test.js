@@ -115,11 +115,6 @@ describe('Grouped Slash Command Appearance', () => {
             configure: ['channel', 'message', 'enabled', 'format'],
             preview: ['variables', 'test', 'view']
         });
-
-        expectGroups('src/commands/administration/autorespond.js', {
-            manage: ['add', 'edit', 'remove', 'toggle'],
-            browse: ['list']
-        });
     });
 
     test('moderation command uses intent groups instead of a flat action list', () => {

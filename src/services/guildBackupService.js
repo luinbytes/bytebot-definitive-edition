@@ -7,7 +7,8 @@ const { canonicalizeCommandRows } = require('../utils/commandPathAliases');
 
 // Version 2: command rules use the /security and /greet paths split out of /server.
 // Version 3: the data repairs in migration 0003 (see repairSettings).
-const SCHEMA_VERSION = 3;
+// Version 4: /autorespond rules use the /autoresponder paths it was merged into.
+const SCHEMA_VERSION = 4;
 const MAX_BACKUPS = 5;
 const RESTORE_PREVIEW_TTL = 10 * 60 * 1000;
 const SECTIONS = ['roles', 'channels', 'emojis', 'stickers', 'bytebot'];
@@ -39,7 +40,7 @@ const BYTEBOT_TABLES = [
     { name: 'denied_role_permissions', keys: ['guild_id', 'permission'] },
     { name: 'protected_targets', keys: ['guild_id', 'target_type', 'target_id'] },
     { name: 'birthday_config', keys: ['guild_id'], omit: ['last_check'] },
-    { name: 'auto_responses', keys: ['guild_id', 'trigger', 'channel_id', 'match_type'] },
+    { name: 'auto_responses', keys: ['guild_id', 'trigger', 'match_type', 'channel_id', 'channel_ids', 'require_role_id', 'role_ids'] },
     { name: 'automation_rules', keys: ['guild_id', 'kind', 'key'], omit: ['last_run_at', 'last_message_id', 'run_count', 'lease_token', 'lease_expires_at'],
         where: "kind NOT IN ('delete-message', 'temp-role', 'booster-lost')" },
     { name: 'starboard_config', keys: ['guild_id'] },
@@ -204,10 +205,10 @@ function rowToBackup(row) {
         || Object.entries(payload.bytebot).some(([table, rows]) => !BYTEBOT_TABLE_NAMES.has(table) || !Array.isArray(rows))) {
         throw new Error('Backup payload is invalid.');
     }
-    // Backups made before /server was split still name the old command paths.
-    if (row.schema_version < 2) {
+    // Older backups still name the command paths of their time.
+    if (row.schema_version < SCHEMA_VERSION) {
         for (const [table, column] of [['command_access_rules', 'command_path'], ['command_permissions', 'command_name']]) {
-            if (payload.bytebot[table]) payload.bytebot[table] = canonicalizeCommandRows(payload.bytebot[table], column);
+            if (payload.bytebot[table]) payload.bytebot[table] = canonicalizeCommandRows(payload.bytebot[table], column, row.schema_version);
         }
     }
     if (row.schema_version < 3) repairSettings(payload.bytebot);

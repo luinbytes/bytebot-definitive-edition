@@ -1,6 +1,6 @@
 # Message and member automation
 
-ByteBot includes Greed's publicly documented message/member automation without billing or entitlement gates. Existing `/autorespond manage|browse` remains available; `/autoresponder` exposes the current compatibility surface and its channel, role, reply, deletion, self-destruct, and mention controls.
+ByteBot includes Greed's publicly documented message/member automation without billing or entitlement gates. `/autoresponder` is the only responder command: it covers match types, cooldowns, channel and role limits, replies, deletion, self-destruct, mentions, and role actions. The older `/autorespond` was merged into it, and its saved responders and `/perm` rules carry over.
 
 The slash-command families are:
 

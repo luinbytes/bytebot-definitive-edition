@@ -29,6 +29,13 @@
       "when": 1798390460926,
       "tag": "0003_repair_saved_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1798391389145,
+      "tag": "0004_merge_autorespond_paths",
+      "breakpoints": true
     }
   ]
 }
