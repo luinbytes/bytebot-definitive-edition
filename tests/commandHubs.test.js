@@ -224,6 +224,7 @@ describe('Intent command hubs', () => {
                 getSubcommand: jest.fn().mockReturnValue('profile'),
                 getString: jest.fn().mockReturnValue('Builderman')
             },
+            deferReply: jest.fn().mockResolvedValue(),
             editReply: jest.fn().mockResolvedValue()
         };
         const client = { informationLookupService: { robloxProfile: jest.fn().mockResolvedValue({
@@ -264,6 +265,7 @@ describe('Intent command hubs', () => {
                 getSubcommand: jest.fn().mockReturnValue(action),
                 getString: jest.fn().mockReturnValue('Builderman')
             },
+            deferReply: jest.fn().mockResolvedValue(),
             editReply: jest.fn().mockResolvedValue()
         };
         const client = { informationLookupService: { [method]: jest.fn().mockResolvedValue(result) } };
@@ -282,6 +284,7 @@ describe('Intent command hubs', () => {
                 getSubcommand: jest.fn().mockReturnValue('profile'),
                 getString: jest.fn().mockReturnValue('Builderman')
             },
+            deferReply: jest.fn().mockResolvedValue(),
             editReply: jest.fn().mockResolvedValue()
         };
         const client = { informationLookupService: { robloxProfile: jest.fn().mockResolvedValue({

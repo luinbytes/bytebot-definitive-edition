@@ -21,7 +21,7 @@ function canonicalCommandPath(path) {
     return MOVED_GROUPS[group] ? [MOVED_GROUPS[group], ...rest].join(' ') : path;
 }
 
-// /autorespond was merged into /autoresponder; drizzle/0003_merge_autorespond_paths.sql does the same.
+// /autorespond was merged into /autoresponder; drizzle/0004_merge_autorespond_paths.sql does the same.
 const MERGED_PATHS = {
     autorespond: ['autoresponder'],
     'autorespond manage add': ['autoresponder add'],
@@ -39,7 +39,7 @@ function splitServerPath(path) {
 // Path changes by the backup schema version that introduced them.
 const PATH_CHANGES = [
     { version: 2, expand: splitServerPath },
-    { version: 3, expand: path => MERGED_PATHS[path] || [path] }
+    { version: 4, expand: path => MERGED_PATHS[path] || [path] }
 ];
 
 // Rewrites rows saved under an older schema version to the current command paths, without duplicates.

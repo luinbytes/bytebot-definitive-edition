@@ -1867,6 +1867,9 @@ class ActivityStreakService {
                         { guildId: guild.id }
                     );
 
+                    // Role#members only sees cached members, and offline ones are not cached after a restart.
+                    if (guildRoles.length) await guild.members.fetch();
+
                     for (const roleRecord of guildRoles) {
                         const discordRole = guild.roles.cache.get(roleRecord.roleId);
 

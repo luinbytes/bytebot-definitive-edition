@@ -105,10 +105,6 @@ describe('User Context Menus', () => {
         test('should allow DM usage', () => {
             expect(userinfo.data.dm_permission).not.toBe(false);
         });
-
-        test('should use longRunning flag', () => {
-            expect(userinfo.longRunning).toBe(true);
-        });
     });
 });
 

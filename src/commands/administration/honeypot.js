@@ -305,11 +305,11 @@ async function handleUserExemption(interaction, add) {
     let modLogResult = null;
 
     if (add && !existing) {
-        db.insert(honeypotExemptUsers).values({ guildId: interaction.guild.id, userId: user.id });
+        db.insert(honeypotExemptUsers).values({ guildId: interaction.guild.id, userId: user.id }).run();
         modLogResult = await sendModLog(interaction.guild, 'Honeypot Exemption Added', `${interaction.user.tag} exempted user ${user.tag} (${user.id}).`);
     }
     if (!add && existing) {
-        db.delete(honeypotExemptUsers).where(eq(honeypotExemptUsers.id, existing.id));
+        db.delete(honeypotExemptUsers).where(eq(honeypotExemptUsers.id, existing.id)).run();
         modLogResult = await sendModLog(interaction.guild, 'Honeypot Exemption Removed', `${interaction.user.tag} removed user exemption ${user.tag} (${user.id}).`);
     }
 
@@ -337,11 +337,11 @@ async function handleRoleExemption(interaction, add) {
     let modLogResult = null;
 
     if (add && !existing) {
-        db.insert(honeypotExemptRoles).values({ guildId: interaction.guild.id, roleId: role.id });
+        db.insert(honeypotExemptRoles).values({ guildId: interaction.guild.id, roleId: role.id }).run();
         modLogResult = await sendModLog(interaction.guild, 'Honeypot Role Exemption Added', `${interaction.user.tag} exempted role ${role.name} (${role.id}).`);
     }
     if (!add && existing) {
-        db.delete(honeypotExemptRoles).where(eq(honeypotExemptRoles.id, existing.id));
+        db.delete(honeypotExemptRoles).where(eq(honeypotExemptRoles.id, existing.id)).run();
         modLogResult = await sendModLog(interaction.guild, 'Honeypot Role Exemption Removed', `${interaction.user.tag} removed role exemption ${role.name} (${role.id}).`);
     }
 

@@ -59,7 +59,7 @@ describe('command path migrations', () => {
         for (const commandPath of ['autorespond manage edit', 'autorespond manage toggle', 'autorespond browse list', 'autoreact']) rule.run(commandPath, 'm');
         for (const commandPath of ['autorespond', 'autoresponder', 'autorespond manage add', 'autorespond manage remove']) role.run(commandPath);
 
-        rerunFrom('0003_merge_autorespond_paths');
+        rerunFrom('0004_merge_autorespond_paths');
 
         expect(sqlite.prepare('SELECT command_path, scope_id FROM command_access_rules ORDER BY command_path, scope_id').raw().all()).toEqual([
             ['autoreact', 'm'], ['autoresponder', 'm'], ['autoresponder', 'other'], ['autoresponder disable', 'm'],

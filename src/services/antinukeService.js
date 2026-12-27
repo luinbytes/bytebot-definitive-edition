@@ -109,11 +109,15 @@ async function applyPunishment(guild, actorId, punishment, reason) {
     }
     const target = await guild.members.fetch(actorId);
     const action = { kick: 'KICK', timeout: 'TIMEOUT', strip: 'STRIP', stripstaff: 'STAFFSTRIP', jail: 'JAIL' }[punishment];
-    return executeMemberAction({
+    const moderationCase = await executeMemberAction({
         guild, executor, target, action, reason,
         durationMs: punishment === 'timeout' ? 5 * 60000 : undefined,
         automated: true
     });
+    if (moderationCase.keptManagedRoleIds) {
+        throw new Error(`Discord manages ${moderationCase.keptManagedRoleIds.map(id => `<@&${id}>`).join(', ')}, so it could not be removed. Kick or ban them to contain it.`);
+    }
+    return moderationCase;
 }
 
 async function logIncident(guild, config, incident) {

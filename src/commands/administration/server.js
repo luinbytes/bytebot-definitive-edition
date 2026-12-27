@@ -363,8 +363,14 @@ module.exports = {
             if (channel && !interaction.guild.members.me.permissionsIn(channel).has([
                 PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks
             ])) throw new Error('I need View Channel, Send Messages, and Embed Links in that moderation log channel.');
-            if (channel) sqlite.prepare(`UPDATE guilds SET log_channel = ? WHERE id = ?`).run(channel.id, interaction.guildId);
-            const current = channel?.id || sqlite.prepare(`SELECT log_channel FROM guilds WHERE id = ?`).get(interaction.guildId)?.log_channel;
+            if (channel) {
+                // Honeypot alerts read guilds.log_channel, moderation cases read moderation_config.
+                sqlite.prepare(`UPDATE guilds SET log_channel = ? WHERE id = ?`).run(channel.id, interaction.guildId);
+                sqlite.prepare(`INSERT INTO moderation_config (guild_id, log_channel_id) VALUES (?, ?)
+                    ON CONFLICT (guild_id) DO UPDATE SET log_channel_id = excluded.log_channel_id`).run(interaction.guildId, channel.id);
+            }
+            const current = channel?.id
+                || sqlite.prepare(`SELECT log_channel_id FROM moderation_config WHERE guild_id = ?`).get(interaction.guildId)?.log_channel_id;
             return interaction.reply({
                 embeds: [embeds.brand('Moderation Logs', current
                     ? `Moderation log channel has been set to <#${current}>`
