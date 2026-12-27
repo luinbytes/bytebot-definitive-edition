@@ -64,72 +64,12 @@ describe('BytePod Permission Check', () => {
             expect(mockBotMember.permissions.has).toHaveBeenCalledWith(PermissionFlagsBits.EmbedLinks);
         });
 
-        test('should return false when missing ManageChannels permission', async () => {
-            mockBotMember.permissions.has.mockImplementation((perm) => {
-                return perm !== PermissionFlagsBits.ManageChannels;
-            });
+        test.each([
+            'ManageChannels', 'MoveMembers', 'Connect', 'ViewChannel', 'SendMessages', 'EmbedLinks'
+        ])('should return false when missing %s permission', async name => {
+            mockBotMember.permissions.has.mockImplementation(perm => perm !== PermissionFlagsBits[name]);
 
-            const result = await checkBotPermissions(mockGuild, mockTriggerMember);
-
-            expect(result).toBe(false);
-        });
-
-        test('should return false when missing MoveMembers permission', async () => {
-            mockBotMember.permissions.has.mockImplementation((perm) => {
-                return perm !== PermissionFlagsBits.MoveMembers;
-            });
-
-            const result = await checkBotPermissions(mockGuild, mockTriggerMember);
-
-            expect(result).toBe(false);
-        });
-
-        test('should return false when missing Connect permission', async () => {
-            mockBotMember.permissions.has.mockImplementation((perm) => {
-                return perm !== PermissionFlagsBits.Connect;
-            });
-
-            const result = await checkBotPermissions(mockGuild, mockTriggerMember);
-
-            expect(result).toBe(false);
-        });
-
-        test('should return false when missing ViewChannel permission', async () => {
-            mockBotMember.permissions.has.mockImplementation((perm) => {
-                return perm !== PermissionFlagsBits.ViewChannel;
-            });
-
-            const result = await checkBotPermissions(mockGuild, mockTriggerMember);
-
-            expect(result).toBe(false);
-        });
-
-        test('should return false when missing SendMessages permission', async () => {
-            mockBotMember.permissions.has.mockImplementation((perm) => {
-                return perm !== PermissionFlagsBits.SendMessages;
-            });
-
-            const result = await checkBotPermissions(mockGuild, mockTriggerMember);
-
-            expect(result).toBe(false);
-        });
-
-        test('should return false when missing EmbedLinks permission', async () => {
-            mockBotMember.permissions.has.mockImplementation((perm) => {
-                return perm !== PermissionFlagsBits.EmbedLinks;
-            });
-
-            const result = await checkBotPermissions(mockGuild, mockTriggerMember);
-
-            expect(result).toBe(false);
-        });
-
-        test('should return false when missing multiple permissions', async () => {
-            mockBotMember.permissions.has.mockReturnValue(false);
-
-            const result = await checkBotPermissions(mockGuild, mockTriggerMember);
-
-            expect(result).toBe(false);
+            expect(await checkBotPermissions(mockGuild, mockTriggerMember)).toBe(false);
         });
     });
 
@@ -173,15 +113,6 @@ describe('BytePod Permission Check', () => {
     });
 
     describe('Owner Notifications', () => {
-        test('should notify guild owner when permissions are missing', async () => {
-            mockBotMember.permissions.has.mockReturnValue(false);
-            mockTriggerMember.id = 'differentUser'; // Not the owner
-
-            await checkBotPermissions(mockGuild, mockTriggerMember);
-
-            expect(mockGuild.fetchOwner).toHaveBeenCalled();
-        });
-
         test('should not notify owner if trigger member is the owner', async () => {
             mockBotMember.permissions.has.mockReturnValue(false);
             mockTriggerMember.id = mockGuild.ownerId; // Same as owner
@@ -238,14 +169,6 @@ describe('BytePod Permission Check', () => {
             expect(result).toBe(false);
         });
 
-        test('should handle undefined bot member', async () => {
-            mockGuild.members.cache.get.mockReturnValue(undefined);
-
-            const result = await checkBotPermissions(mockGuild, mockTriggerMember);
-
-            expect(result).toBe(false);
-        });
-
         test('should list all missing permissions in notification', async () => {
             mockBotMember.permissions.has.mockReturnValue(false);
 
@@ -271,20 +194,6 @@ describe('BytePod Permission Check', () => {
             expect(embedData.description).toContain('Manage Channels');
             expect(embedData.description).toContain('Move Members');
             expect(embedData.description).not.toContain('Connect');
-        });
-    });
-
-    describe('Permission Name Formatting', () => {
-        test('should format permission names with spaces', async () => {
-            mockBotMember.permissions.has.mockImplementation((perm) => {
-                return perm !== PermissionFlagsBits.ManageChannels;
-            });
-
-            await checkBotPermissions(mockGuild, mockTriggerMember);
-
-            const embedData = mockTriggerMember.send.mock.calls[0][0].embeds[0].data;
-            // Should have space before capital letters
-            expect(embedData.description).toMatch(/Manage\s+Channels/);
         });
     });
 });

@@ -8,13 +8,12 @@ const mockDb = {
             const rows = mockRowsByTable.get(table) || [];
             if (table === starboardConfig) {
                 return {
-                    where: jest.fn(() => ({ limit: jest.fn().mockResolvedValue(rows) }))
+                    where: jest.fn(() => ({ get: jest.fn().mockResolvedValue(rows[0]) }))
                 };
             }
             const query = {
                 where: jest.fn(() => query),
                 orderBy: jest.fn(() => query),
-                all: jest.fn().mockResolvedValue(rows),
                 limit: jest.fn(limit => ({ all: jest.fn().mockResolvedValue(rows.slice(0, limit)) }))
             };
             return query;
@@ -112,7 +111,9 @@ describe('public Starboard interaction routing', () => {
             ...Array.from({ length: 10 }, (_, index) => ({
                 originalChannelId: 'private-channel', originalMessageId: `private-${index}`, authorId: `private-${index}`, starCount: 100 - index
             })),
-            { originalChannelId: 'visible-channel', originalMessageId: 'visible-message', authorId: 'visible-author', starCount: 1 }
+            ...Array.from({ length: 11 }, (_, index) => ({
+                originalChannelId: 'visible-channel', originalMessageId: `visible-${index}`, authorId: 'visible-author', starCount: 50 - index
+            }))
         ]);
         const interaction = createInteraction();
         const client = {
@@ -124,8 +125,9 @@ describe('public Starboard interaction routing', () => {
 
         const embed = interaction.editReplyPayload().embeds[0].toJSON();
         expect(embed.description).toContain('visible-chat');
-        expect(embed.footer.text).toBe('Showing top 1 starred messages');
-        expect(client.users.fetch).toHaveBeenCalledTimes(1);
+        expect(embed.footer.text).toBe('Showing top 10 starred messages');
+        expect(interaction.editReplyPayload().components).toHaveLength(1);
+        expect(client.users.fetch).toHaveBeenCalledTimes(10);
     });
 
     test('uses cached source channels and fetches each uncached source once while filling visible entries in rank order', async () => {

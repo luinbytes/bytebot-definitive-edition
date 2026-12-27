@@ -8,7 +8,9 @@ const config = require('../utils/config');
 const { and, count, eq } = require('drizzle-orm');
 const { db } = require('../database');
 const { automationRules } = require('../database/schema');
-const { parseEmbedScript, renderTemplate } = require('./lifecycleMessageService');
+const { createKeyedLock } = require('../utils/guildLifecycle');
+const { configOf } = require('./automationService');
+const { httpUrl, parseEmbedScript, renderTemplate } = require('./lifecycleMessageService');
 
 const SAFE_MENTIONS = { parse: [], repliedUser: false };
 
@@ -90,40 +92,20 @@ function nodes(source) {
     return result;
 }
 
+/** Rejects values parseEmbedScript would silently shorten. It checks the embed, field and total counts itself. */
 function validateLegacy(directives) {
-    let embeds = 0;
-    let fields = 0;
-    let total = 0;
     const limits = { title: 256, description: 4096, footer: 2048, author: 256 };
     for (const node of directives) {
         if (node.name === 'content' && node.value.length > 2000) throw new Error('Message content cannot exceed 2000 characters.');
-        if (node.name === 'embed') {
-            embeds += 1;
-            fields = 0;
-            if (embeds > 10) throw new Error('Embed scripts can contain at most 10 embeds.');
-            continue;
-        }
-        if (limits[node.name]) {
-            const value = node.value.split('&&')[0].trim();
-            if (value.length > limits[node.name]) throw new Error(`Embed ${node.name} cannot exceed ${limits[node.name]} characters.`);
-            total += value.length;
+        if (limits[node.name] && node.value.split('&&')[0].trim().length > limits[node.name]) {
+            throw new Error(`Embed ${node.name} cannot exceed ${limits[node.name]} characters.`);
         }
         if (node.name === 'field' || node.name === 'fields') {
-            fields += 1;
-            if (fields > 25) throw new Error('Each embed can contain at most 25 fields.');
             const [name = '', value = ''] = node.value.split('&&').map(part => part.trim());
             if (name.length > 256) throw new Error('Embed field names cannot exceed 256 characters.');
             if (value.length > 1024) throw new Error('Embed field values cannot exceed 1024 characters.');
-            total += name.length + value.length;
         }
     }
-    if (total > 6000) throw new Error('Embed scripts can contain at most 6000 text characters.');
-}
-
-function httpUrl(value) {
-    const url = new URL(value);
-    if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Component URLs must use HTTP or HTTPS.');
-    return url.toString();
 }
 
 function mediaUrl(value) {
@@ -371,10 +353,6 @@ function expandCustomScripts(source, lookup) {
     return result;
 }
 
-function configOf(rule) {
-    try { return JSON.parse(rule?.config || '{}'); } catch { return {}; }
-}
-
 function ruleScope(guildId, kind) {
     return and(eq(automationRules.guildId, guildId), eq(automationRules.kind, kind));
 }
@@ -436,7 +414,7 @@ class RichContentService {
     constructor(client, automation) {
         this.client = client;
         this.automation = automation;
-        this.paginationLocks = new Map();
+        this.withPaginationLock = createKeyedLock();
         this.customButtonCooldowns = new Map();
         this.customButtonMemberMisses = new Map();
     }
@@ -601,15 +579,14 @@ class RichContentService {
             return interaction.reply({ content: 'That custom response is no longer available.', flags: MessageFlags.Ephemeral });
         }
         const guild = interaction.guild || this.client.guilds.cache.get(boundGuildId);
-        const memberKey = `${boundGuildId}:${interaction.user.id}`;
         let member = interaction.member || guild?.members?.cache?.get(interaction.user.id) || null;
-        if (!member && guild?.members?.fetch && (this.customButtonMemberMisses.get(memberKey) || 0) <= now - 30000) {
+        if (!member && guild?.members?.fetch && (this.customButtonMemberMisses.get(cooldownKey) || 0) <= now - 30000) {
             member = await guild.members.fetch(interaction.user.id).catch(() => null);
             if (!member) {
-                if (!this.customButtonMemberMisses.has(memberKey) && this.customButtonMemberMisses.size >= 10000) {
+                if (!this.customButtonMemberMisses.has(cooldownKey) && this.customButtonMemberMisses.size >= 10000) {
                     this.customButtonMemberMisses.delete(this.customButtonMemberMisses.keys().next().value);
                 }
-                this.customButtonMemberMisses.set(memberKey, now);
+                this.customButtonMemberMisses.set(cooldownKey, now);
             }
         }
         const payload = this.render(configOf(rule).script, {
@@ -690,9 +667,7 @@ class RichContentService {
         const scope = `user:${ownerId}`;
         const key = String(publishedKey || '').trim().toLowerCase();
         return db.transaction(tx => {
-            const published = tx.select().from(automationRules).where(and(
-                eq(automationRules.guildId, 'global'), eq(automationRules.kind, 'published-embed'), eq(automationRules.key, key)
-            )).get();
+            const published = findRule(tx, ruleScope('global', 'published-embed'), key);
             if (!published) throw new Error('Published embed not found.');
             const publishedConfig = configOf(published);
             const savedKey = normalizedName(saveAs || publishedConfig.name);
@@ -704,9 +679,7 @@ class RichContentService {
             if (saved) tx.update(automationRules).set({ config: savedConfig, updatedAt: now }).where(eq(automationRules.id, saved.id)).run();
             else tx.insert(automationRules).values({ guildId: scope, kind: 'saved-embed', key: savedKey, config: savedConfig,
                 enabled: true, createdBy: ownerId, createdAt: now, updatedAt: now }).run();
-            const priorCopy = tx.select({ id: automationRules.id }).from(automationRules).where(and(
-                eq(automationRules.guildId, scope), eq(automationRules.kind, 'published-copy'), eq(automationRules.key, key)
-            )).get();
+            const priorCopy = findRule(tx, ruleScope(scope, 'published-copy'), key);
             if (!priorCopy) {
                 tx.insert(automationRules).values({ guildId: scope, kind: 'published-copy', key, config: '{}',
                     enabled: true, createdBy: ownerId, createdAt: now, updatedAt: now }).run();
@@ -797,10 +770,8 @@ class RichContentService {
             if (!rule) throw new Error('That message is not set up for pagination.');
             const config = configOf(rule);
             const result = mutate(config);
-            const update = tx.update(automationRules).set({ config: JSON.stringify(config), updatedAt: Date.now() })
-                .where(eq(automationRules.id, rule.id));
-            if (result === undefined) return update.returning().get();
-            update.run();
+            tx.update(automationRules).set({ config: JSON.stringify(config), updatedAt: Date.now() })
+                .where(eq(automationRules.id, rule.id)).run();
             return result;
         });
     }
@@ -821,13 +792,6 @@ class RichContentService {
     async restorePaginationReactions(message) {
         await message.react('⬅️');
         await message.react('➡️');
-    }
-
-    async withPaginationLock(key, work) {
-        const previous = this.paginationLocks.get(key) || Promise.resolve();
-        const current = previous.catch(() => null).then(work);
-        this.paginationLocks.set(key, current);
-        try { return await current; } finally { if (this.paginationLocks.get(key) === current) this.paginationLocks.delete(key); }
     }
 
     handlePaginationReaction(reaction, user) {

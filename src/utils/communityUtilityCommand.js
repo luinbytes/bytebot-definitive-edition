@@ -3,12 +3,8 @@ const { sqlite } = require('../database');
 
 const EPHEMERAL = { flags: [MessageFlags.Ephemeral], allowedMentions: { parse: [], repliedUser: false } };
 
-function memberHas(interaction, permission) {
-    return Boolean(interaction.memberPermissions?.has(permission) || interaction.member?.permissions?.has(permission));
-}
-
 function requireMember(interaction, permission, label) {
-    if (!memberHas(interaction, permission)) throw new Error(`You need the real Discord ${label} permission for this action.`);
+    if (!interaction.memberPermissions?.has(permission) && !interaction.member?.permissions?.has(permission)) throw new Error(`You need the real Discord ${label} permission for this action.`);
 }
 
 function requireMemberIn(interaction, channel, permission, label) {
@@ -187,4 +183,4 @@ async function executeCommunityUtilityAdmin(interaction, client) {
     }
 }
 
-module.exports = { executeCommunityUtilityAdmin, memberHas };
+module.exports = { executeCommunityUtilityAdmin };

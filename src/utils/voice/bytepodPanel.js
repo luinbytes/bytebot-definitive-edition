@@ -5,20 +5,22 @@ const { getControlPanel } = require('../../components/bytepodControls');
 const { getPodState } = require('./bytepodPermissions');
 const logger = require('../logger');
 
+/** The panel for the channel's current overwrites, with the owner left out of the whitelist and co-owner lists. */
+function panelPayload(channel, ownerId, isLocked) {
+    const state = getPodState(channel);
+    return getControlPanel(
+        isLocked ?? state.isLocked,
+        state.limit,
+        state.whitelist.filter(id => id !== ownerId),
+        state.coOwners.filter(id => id !== ownerId)
+    );
+}
+
 /**
- * Post the BytePod control panel in the pod's own text chat, reflecting the channel's current
- * overwrites. The owner is left out of the whitelist and co-owner lists. `extra` is merged into
- * the message, so callers can add a greeting; its embeds go before the panel's.
+ * Post the BytePod control panel in the pod's own text chat. `extra` is merged into the message, so callers can add a greeting; its embeds go before the panel's.
  */
 function sendControlPanel(channel, ownerId, extra = {}) {
-    const { isLocked, limit, whitelist, coOwners } = getPodState(channel);
-    const { embeds, components } = getControlPanel(
-        channel.id,
-        isLocked,
-        limit,
-        whitelist.filter(id => id !== ownerId),
-        coOwners.filter(id => id !== ownerId)
-    );
+    const { embeds, components } = panelPayload(channel, ownerId);
     return channel.send({ ...extra, embeds: [...(extra.embeds || []), ...embeds], components });
 }
 
@@ -49,4 +51,4 @@ async function postPanelForNewOwner(channel, ownerId) {
     }
 }
 
-module.exports = { sendControlPanel, replaceControlPanel, postPanelForNewOwner };
+module.exports = { panelPayload, sendControlPanel, replaceControlPanel, postPanelForNewOwner };

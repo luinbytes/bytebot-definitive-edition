@@ -1,9 +1,5 @@
 const {
-    ActionRowBuilder,
-    ButtonBuilder,
-    ButtonStyle,
     ChannelType,
-    ComponentType,
     PermissionFlagsBits,
     SlashCommandBuilder
 } = require('discord.js');
@@ -17,6 +13,8 @@ const {
 } = require('../../database/schema');
 const embeds = require('../../utils/embeds');
 const { handleCommandError } = require('../../utils/errorHandlerUtil');
+const { confirmThen } = require('../../utils/confirmPrompt');
+const { getPermissionNames } = require('../../utils/permissions');
 const {
     CATEGORY_NAME,
     CHANNEL_NAME,
@@ -100,16 +98,11 @@ function missingBotPermissions(guild) {
     return REQUIRED_BOT_PERMISSIONS.filter(permission => !bot.permissions.has(permission));
 }
 
-function permissionNames(permissions) {
-    const names = Object.entries(PermissionFlagsBits);
-    return permissions.map(permission => names.find(([, value]) => value === permission)?.[0] || String(permission));
-}
-
 async function handleSetup(interaction) {
     const missing = missingBotPermissions(interaction.guild);
     if (missing.length) {
         return interaction.editReply({
-            embeds: [embeds.error('Missing Bot Permissions', `I need: ${permissionNames(missing).map(name => `\`${name}\``).join(', ')}`)]
+            embeds: [embeds.error('Missing Bot Permissions', `I need: ${getPermissionNames(missing).map(name => `\`${name}\``).join(', ')}`)]
         });
     }
 
@@ -118,14 +111,13 @@ async function handleSetup(interaction) {
     const hasConflict = config?.enabled || config?.categoryId || config?.channelId || conflicts.category || conflicts.channel;
 
     if (hasConflict) {
-        return confirmThen(interaction, {
+        return confirmChange(interaction, {
             title: 'Overwrite Honeypot Setup?',
             description:
                 'A honeypot setup or fixed-name channel/category already exists.\n\n' +
                 `${describeOverwrite(config, conflicts)}\n\n` +
                 'Existing exemption policy and incident history will be preserved.',
             confirmLabel: 'Overwrite',
-            confirmStyle: ButtonStyle.Danger,
             onConfirm: async i => {
                 await i.update({ embeds: [embeds.info('Overwriting Honeypot', 'Deleting old/conflicting objects and creating a fresh setup...')], components: [] });
                 const deleted = await deleteConfiguredObjects(interaction.guild, config, conflicts);
@@ -146,36 +138,15 @@ function describeOverwrite(config, conflicts) {
     return lines.join('\n') || 'Stored honeypot config exists.';
 }
 
-async function confirmThen(interaction, { title, description, confirmLabel, confirmStyle, onConfirm }) {
-    const row = new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId('honeypot_confirm').setLabel(confirmLabel).setStyle(confirmStyle),
-        new ButtonBuilder().setCustomId('honeypot_cancel').setLabel('Cancel').setStyle(ButtonStyle.Secondary)
-    );
-
-    const reply = await interaction.editReply({
-        embeds: [embeds.warn(title, description)],
-        components: [row],
-        fetchReply: true
+function confirmChange(interaction, { title, description, ...options }) {
+    return confirmThen(interaction, {
+        prefix: 'honeypot',
+        embed: embeds.warn(title, description),
+        cancelled: embeds.info('Cancelled', 'No honeypot changes were made.'),
+        timedOut: embeds.warn('Confirmation Timed Out', 'No honeypot changes were made.'),
+        time: CONFIRM_MS,
+        ...options
     });
-
-    try {
-        const button = await reply.awaitMessageComponent({
-            componentType: ComponentType.Button,
-            time: CONFIRM_MS,
-            filter: i => i.user.id === interaction.user.id && i.customId.startsWith('honeypot_')
-        });
-
-        if (button.customId === 'honeypot_cancel') {
-            return button.update({ embeds: [embeds.info('Cancelled', 'No honeypot changes were made.')], components: [] });
-        }
-
-        return onConfirm(button);
-    } catch (_) {
-        return interaction.editReply({
-            embeds: [embeds.warn('Confirmation Timed Out', 'No honeypot changes were made.')],
-            components: []
-        });
-    }
 }
 
 async function createSetup(interaction, deleted = []) {
@@ -233,17 +204,9 @@ async function createSetup(interaction, deleted = []) {
     }
 }
 
-async function upsertConfig(guildId, values) {
-    const existing = getConfig(guildId);
-    if (existing) {
-        return db.update(honeypotConfig).set(values).where(eq(honeypotConfig.guildId, guildId));
-    }
-
-    return db.insert(honeypotConfig).values({
-        guildId,
-        createdAt: new Date(),
-        ...values
-    });
+function upsertConfig(guildId, values) {
+    return db.insert(honeypotConfig).values({ guildId, createdAt: new Date(), ...values })
+        .onConflictDoUpdate({ target: honeypotConfig.guildId, set: values });
 }
 
 async function deleteConfiguredObjects(guild, config, conflicts = {}) {
@@ -267,11 +230,10 @@ async function handleDisable(interaction) {
         return interaction.editReply({ embeds: [embeds.info('Honeypot Disabled', 'No active honeypot setup was found.')] });
     }
 
-    return confirmThen(interaction, {
+    return confirmChange(interaction, {
         title: 'Disable Honeypot?',
         description: 'This will disable enforcement and delete the configured honeypot category/channel. Incidents and exemptions will be preserved.',
         confirmLabel: 'Disable',
-        confirmStyle: ButtonStyle.Danger,
         onConfirm: async i => {
             await i.update({ embeds: [embeds.info('Disabling Honeypot', 'Deleting configured Discord objects...')], components: [] });
             const deleted = await deleteConfiguredObjects(interaction.guild, config);
@@ -365,22 +327,19 @@ async function handleView(interaction) {
 
     const category = config?.categoryId ? await interaction.guild.channels.fetch(config.categoryId).catch(() => null) : null;
     const channel = config?.channelId ? await interaction.guild.channels.fetch(config.channelId).catch(() => null) : null;
-    const warningLink = config?.channelId && config?.warningMessageId
-        ? `https://discord.com/channels/${interaction.guild.id}/${config.channelId}/${config.warningMessageId}`
-        : 'Not set';
-    const boardLink = config?.channelId && config?.shameBoardMessageId
-        ? `https://discord.com/channels/${interaction.guild.id}/${config.channelId}/${config.shameBoardMessageId}`
+    const link = messageId => config?.channelId && messageId
+        ? `https://discord.com/channels/${interaction.guild.id}/${config.channelId}/${messageId}`
         : 'Not set';
 
     const embed = embeds.brand('Honeypot Configuration', null).addFields(
         { name: 'Status', value: config?.enabled ? 'Enabled' : 'Disabled', inline: true },
         { name: 'Category', value: category ? `${category}` : (config?.categoryId || 'Not set'), inline: true },
         { name: 'Channel', value: channel ? `${channel}` : (config?.channelId || 'Not set'), inline: true },
-        { name: 'Warning', value: warningLink, inline: false },
-        { name: 'Shame Board', value: boardLink, inline: false },
+        { name: 'Warning', value: link(config?.warningMessageId), inline: false },
+        { name: 'Shame Board', value: link(config?.shameBoardMessageId), inline: false },
         { name: 'Exempt Users', value: users.length ? users.map(row => `<@${row.userId}> (${row.userId})`).join('\n').slice(0, 1024) : 'None', inline: false },
         { name: 'Exempt Roles', value: roles.length ? roles.map(row => `<@&${row.roleId}> (${row.roleId})`).join('\n').slice(0, 1024) : 'None', inline: false },
-        { name: 'Bot Permissions', value: missing.length ? `Missing: ${permissionNames(missing).join(', ')}` : 'Healthy', inline: false },
+        { name: 'Bot Permissions', value: missing.length ? `Missing: ${getPermissionNames(missing).join(', ')}` : 'Healthy', inline: false },
         { name: 'Incident History', value: `${total} total incidents stored`, inline: true }
     );
 

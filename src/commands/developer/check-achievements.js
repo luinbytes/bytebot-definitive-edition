@@ -1,4 +1,7 @@
 const { SlashCommandBuilder, MessageFlags } = require('discord.js');
+const { and, eq } = require('drizzle-orm');
+const { db } = require('../../database');
+const { activityStreaks } = require('../../database/schema');
 const embeds = require('../../utils/embeds');
 const logger = require('../../utils/logger');
 const { handleCommandError } = require('../../utils/errorHandlerUtil');
@@ -30,14 +33,8 @@ module.exports = {
             const targetUser = interaction.options.getUser('user');
 
             if (targetUser) {
-                // Check single user
                 logger.info(`Manually checking achievements for ${targetUser.tag}...`);
 
-                const { db } = require('../../database');
-                const { activityStreaks } = require('../../database/schema');
-                const { eq, and } = require('drizzle-orm');
-
-                // Verify user has streak data
                 const streakData = await db.select()
                     .from(activityStreaks)
                     .where(and(
@@ -55,7 +52,6 @@ module.exports = {
                     });
                 }
 
-                // Check achievements
                 await client.activityStreakService.checkAllAchievements(targetUser.id, interaction.guild.id);
 
                 const embed = embeds.success(
@@ -76,12 +72,7 @@ module.exports = {
                 logger.success(`Manual achievement check completed for ${targetUser.tag}`);
 
             } else {
-                // Check all users in guild
                 logger.info('Manually checking achievements for ALL users...');
-
-                const { db } = require('../../database');
-                const { activityStreaks } = require('../../database/schema');
-                const { eq } = require('drizzle-orm');
 
                 const allStreaks = await db.select()
                     .from(activityStreaks)

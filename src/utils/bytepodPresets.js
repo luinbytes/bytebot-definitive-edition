@@ -1,5 +1,6 @@
 const { sqlite } = require('../database');
 
+// Discord allows 1000 permission overwrites per channel, and two are for the creator and @everyone.
 const MAX_PRESETS = 998;
 
 function countPresets(userId, guildId) {

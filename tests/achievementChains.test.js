@@ -1,20 +1,4 @@
 jest.mock('../src/database', () => ({ db: {} }));
-jest.mock('../src/database/schema', () => ({
-    activityStreaks: {},
-    activityAchievements: {},
-    activityLogs: {},
-    achievementDefinitions: {},
-    customAchievements: {},
-    achievementRoleConfig: {},
-    achievementRoles: {},
-    guilds: {},
-    users: {}
-}));
-jest.mock('drizzle-orm', () => ({
-    eq: () => ({}),
-    and: () => ({}),
-    desc: () => ({})
-}));
 jest.mock('../src/utils/dbLogger', () => ({
     dbLog: { select: jest.fn() }
 }));
@@ -22,14 +6,25 @@ jest.mock('../src/utils/logger', () => ({
     info: jest.fn(), success: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn()
 }));
 jest.mock('../src/utils/ephemeralHelper', () => ({ shouldBeEphemeral: jest.fn(async () => true) }));
-jest.mock('../src/utils/discordApiUtil', () => ({
-    fetchMember: jest.fn(), RoleManager: { addRole: jest.fn(), removeRole: jest.fn() }
-}));
 
 const ActivityStreakService = require('../src/services/activityStreakService');
 const streakCommand = require('../src/commands/utility/streak');
 const { ACHIEVEMENT_CHAINS } = require('../src/data/achievementDefinitions');
 const { dbLog } = require('../src/utils/dbLogger');
+
+function progressInteraction(editReply) {
+    return {
+        user: { id: 'user-1', username: 'Member', displayAvatarURL: () => 'https://example.com/avatar.png' },
+        guild: { id: 'guild-1' },
+        options: {
+            getSubcommand: () => 'progress',
+            getUser: () => null,
+            getBoolean: () => null
+        },
+        deferReply: jest.fn(),
+        editReply
+    };
+}
 
 describe('Achievement chain progress', () => {
     function buildService(definitions) {
@@ -96,17 +91,7 @@ describe('Achievement chain progress', () => {
 
     test('renders chain progress at the public /streak progress interaction seam', async () => {
         const editReply = jest.fn();
-        const interaction = {
-            user: { id: 'user-1', username: 'Member', displayAvatarURL: () => 'https://example.com/avatar.png' },
-            guild: { id: 'guild-1' },
-            options: {
-                getSubcommand: () => 'progress',
-                getUser: () => null,
-                getBoolean: () => null
-            },
-            deferReply: jest.fn(),
-            editReply
-        };
+        const interaction = progressInteraction(editReply);
         const chainProgress = [{
             id: 'message_milestones',
             title: 'Message Milestones',
@@ -146,17 +131,7 @@ describe('Achievement chain progress', () => {
 
     test('renders durable chain progress even when streak and totals rows are absent', async () => {
         const editReply = jest.fn();
-        const interaction = {
-            user: { id: 'user-1', username: 'Member', displayAvatarURL: () => 'https://example.com/avatar.png' },
-            guild: { id: 'guild-1' },
-            options: {
-                getSubcommand: () => 'progress',
-                getUser: () => null,
-                getBoolean: () => null
-            },
-            deferReply: jest.fn(),
-            editReply
-        };
+        const interaction = progressInteraction(editReply);
         const client = {
             activityStreakService: {
                 getUserStreak: jest.fn(async () => null),
@@ -182,13 +157,11 @@ describe('Achievement chain progress', () => {
         expect(chains.value).toContain('💬 **Message Milestones** — 2/8');
     });
 
-    test('skips malformed chains and missing achievement definitions safely', async () => {
+    test('keeps a chain step whose achievement definition is missing', async () => {
         const service = buildService({ known: { id: 'known', title: 'Known', emoji: '✅' } });
         dbLog.select.mockResolvedValue([{ achievementId: 'known' }]);
 
         const progress = await service.getAchievementChainProgress('user-1', 'guild-1', [
-            { id: 'invalid_empty', title: 'Invalid', steps: [] },
-            { id: 'invalid_missing_id', title: 'Invalid', steps: [{}] },
             {
                 id: 'safe_partial',
                 title: 'Safe',

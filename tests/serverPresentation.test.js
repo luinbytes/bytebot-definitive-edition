@@ -1,19 +1,14 @@
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
 const http = require('http');
 
 const IMAGE_BUFFER = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZlS4AAAAASUVORK5CYII=', 'base64');
 
 describe('server presentation', () => {
-    let tempDir;
     let database;
     let service;
 
     beforeEach(async () => {
         jest.resetModules();
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-presentation-'));
-        process.env.DATABASE_URL = path.join(tempDir, 'sqlite.db');
+        process.env.DATABASE_URL = ':memory:';
         database = require('../src/database');
         await database.runMigrations();
         const { ServerPresentationService } = require('../src/services/serverPresentationService');
@@ -22,8 +17,8 @@ describe('server presentation', () => {
             now: () => 1000,
             randomUUID: () => 'preset-1',
             fetch: jest.fn(async () => ({
-                ok: true,
-                headers: { get: name => name === 'content-type' ? 'image/png' : String(IMAGE_BUFFER.length) },
+                statusCode: 200,
+                headers: { 'content-type': 'image/png', 'content-length': String(IMAGE_BUFFER.length) },
                 async *[Symbol.asyncIterator]() { yield IMAGE_BUFFER; }
             })),
             lookup: jest.fn(async () => [{ address: '93.184.216.34' }])
@@ -33,7 +28,6 @@ describe('server presentation', () => {
     afterEach(() => {
         database?.sqlite.close();
         delete process.env.DATABASE_URL;
-        fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
     test('edits only the current guild-member profile within public limits', async () => {
@@ -127,7 +121,7 @@ describe('server presentation', () => {
         const [listing, ...others] = service.listListings('games');
         expect(others).toEqual([]);
         expect(Object.keys(listing).sort()).toEqual([
-            'banner', 'bumpedAt', 'description', 'guildId', 'icon', 'invite', 'memberCount', 'name', 'tags', 'updatedAt'
+            'banner', 'bumpedAt', 'description', 'guildId', 'invite', 'memberCount', 'name', 'tags'
         ]);
         expect(() => service.bump('guild1', 'admin1')).toThrow('one hour');
         service.now = () => 3601000;

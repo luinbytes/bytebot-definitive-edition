@@ -1,6 +1,8 @@
 const { SlashCommandBuilder, MessageFlags } = require('discord.js');
+const { and, asc, count, desc, eq, sql } = require('drizzle-orm');
+const { db } = require('../../database');
+const { activityAchievements, achievementDefinitions } = require('../../database/schema');
 const embeds = require('../../utils/embeds');
-const logger = require('../../utils/logger');
 const { handleCommandError } = require('../../utils/errorHandlerUtil');
 const { shouldBeEphemeral } = require('../../utils/ephemeralHelper');
 const { sendPaginatedMessage } = require('../../utils/paginationUtil');
@@ -8,7 +10,6 @@ const {
     getRarityEmoji,
     getStreakEmoji,
     createProgressBar,
-    getTierBadge,
     getNextMilestone
 } = require('../../utils/achievementUtils');
 
@@ -108,10 +109,16 @@ module.exports = {
                         .setName('private')
                         .setDescription('Make response visible only to you')
                         .setRequired(false))),
-    category: 'Utility',
     cooldown: 3,
 
     async execute(interaction, client) {
+        if (!client.activityStreakService) {
+            return interaction.reply({
+                embeds: [embeds.error('Service Unavailable', 'The activity streak system is currently unavailable.')],
+                flags: [MessageFlags.Ephemeral]
+            });
+        }
+
         const subcommand = interaction.options.getSubcommand();
 
         if (subcommand === 'view') {
@@ -126,21 +133,10 @@ module.exports = {
     }
 };
 
-/**
- * Handle /streak view
- */
 async function handleView(interaction, client) {
     const targetUser = interaction.options.getUser('user') || interaction.user;
 
-    if (!client.activityStreakService) {
-        return interaction.reply({
-            embeds: [embeds.error('Service Unavailable', 'The activity streak system is currently unavailable.')],
-            flags: [MessageFlags.Ephemeral]
-        });
-    }
-
     try {
-        // Determine ephemeral preference and defer
         const isEphemeral = await shouldBeEphemeral(interaction, {
             commandDefault: false,
             userOverride: interaction.options.getBoolean('private'),
@@ -166,7 +162,6 @@ async function handleView(interaction, client) {
             });
         }
 
-        // Build streak embed
         const embed = embeds.brand(
             `${getStreakEmoji(streakData.currentStreak)} Activity Streak`,
             `Showing activity stats for ${targetUser.id === interaction.user.id ? 'you' : targetUser.username}`
@@ -190,7 +185,6 @@ async function handleView(interaction, client) {
             }
         );
 
-        // Streak freeze info
         const freezeStatus = streakData.freezesAvailable > 0
             ? `✅ **${streakData.freezesAvailable}** freeze available`
             : '❌ No freezes available';
@@ -201,7 +195,6 @@ async function handleView(interaction, client) {
             inline: false
         });
 
-        // Show last activity date
         if (streakData.lastActivityDate) {
             const lastActive = new Date(streakData.lastActivityDate);
             const today = new Date().toISOString().split('T')[0];
@@ -214,7 +207,6 @@ async function handleView(interaction, client) {
             });
         }
 
-        // Show achievements with rarity and points
         if (streakData.achievements && streakData.achievements.length > 0) {
             const totalPoints = streakData.achievements.reduce((sum, a) => sum + (a.points || 0), 0);
 
@@ -239,10 +231,7 @@ async function handleView(interaction, client) {
                 value: achievementList + moreText + legend,
                 inline: false
             });
-        }
-
-        // Add tips if no achievements yet
-        if (!streakData.achievements || streakData.achievements.length === 0) {
+        } else {
             embed.addFields({
                 name: 'Tip',
                 value: 'Keep up your daily activity to unlock achievements!',
@@ -262,29 +251,27 @@ async function handleView(interaction, client) {
     }
 }
 
-/**
- * Handle /streak leaderboard
- */
+function rank(index) {
+    return ['🥇', '🥈', '🥉'][index] || `**${index + 1}.**`;
+}
+
+/** Username, or a mention when the user cannot be fetched. */
+async function displayName(client, userId) {
+    const user = await client.users.fetch(userId).catch(() => null);
+    return user?.username || `<@${userId}>`;
+}
+
 async function handleLeaderboard(interaction, client) {
     const type = interaction.options.getString('type') || 'current';
-
-    if (!client.activityStreakService) {
-        return interaction.reply({
-            embeds: [embeds.error('Service Unavailable', 'The activity streak system is currently unavailable.')],
-            flags: [MessageFlags.Ephemeral]
-        });
-    }
 
     try {
         // Defer reply (public since leaderboards are meant to be shared)
         await interaction.deferReply();
 
-        // Handle achievement-based leaderboards
         if (type === 'achievements' || type === 'points' || type === 'rare') {
             return await handleAchievementLeaderboard(interaction, client, type);
         }
 
-        // Original streak leaderboards
         const leaderboard = await client.activityStreakService.getLeaderboard(
             interaction.guild.id,
             type,
@@ -304,19 +291,9 @@ async function handleLeaderboard(interaction, client) {
         for (let i = 0; i < leaderboard.length; i++) {
             const entry = leaderboard[i];
             const streakValue = type === 'longest' ? entry.longestStreak : entry.currentStreak;
-            const medal = i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `**${i + 1}.**`;
+            const medal = rank(i);
 
-            // Try to fetch user
-            let userMention = `<@${entry.userId}>`;
-            try {
-                const user = await client.users.fetch(entry.userId);
-                if (user) {
-                    userMention = `${user.username}`;
-                }
-            } catch (e) {
-                // User not found or bot can't access, use mention
-            }
-
+            const userMention = await displayName(client, entry.userId);
             description += `${medal} ${userMention} - **${streakValue}** day${streakValue !== 1 ? 's' : ''}\n`;
         }
 
@@ -333,121 +310,93 @@ async function handleLeaderboard(interaction, client) {
     }
 }
 
-/**
- * Handle achievement-based leaderboards
- */
 async function handleAchievementLeaderboard(interaction, client, type) {
-    try {
-        const { db } = require('../../database');
-        const { activityAchievements, achievementDefinitions } = require('../../database/schema');
-        const { asc, count, desc, eq, sql } = require('drizzle-orm');
+    // Note: Already deferred in handleLeaderboard()
 
-        // Note: Already deferred in handleLeaderboard()
+    if (type === 'achievements' || type === 'points') {
+        const achievementCount = count();
+        const totalPoints = sql`coalesce(sum(${activityAchievements.points}), 0)`.mapWith(Number);
+        const results = await db.select({
+            userId: activityAchievements.userId,
+            achievementCount,
+            totalPoints
+        })
+            .from(activityAchievements)
+            .where(eq(activityAchievements.guildId, interaction.guild.id))
+            .groupBy(activityAchievements.userId)
+            .orderBy(desc(type === 'points' ? totalPoints : achievementCount))
+            .limit(10);
 
-        if (type === 'achievements' || type === 'points') {
-            const achievementCount = count();
-            const totalPoints = sql`coalesce(sum(${activityAchievements.points}), 0)`.mapWith(Number);
-            const results = await db.select({
-                userId: activityAchievements.userId,
-                achievementCount,
-                totalPoints
-            })
-                .from(activityAchievements)
-                .where(eq(activityAchievements.guildId, interaction.guild.id))
-                .groupBy(activityAchievements.userId)
-                .orderBy(desc(type === 'points' ? totalPoints : achievementCount))
-                .limit(10);
-
-            if (results.length === 0) {
-                return interaction.editReply({
-                    embeds: [embeds.info('No Data', 'No achievements earned yet in this server.')]
-                });
-            }
-
-            const title = type === 'points'
-                ? '🏆 Top Achievement Hunters (by Points)'
-                : '🏆 Top Achievement Hunters (by Count)';
-
-            const embed = embeds.brand(title, `Top ${results.length} members`);
-
-            let description = '';
-            for (let i = 0; i < results.length; i++) {
-                const entry = results[i];
-                const medal = i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `**${i + 1}.**`;
-
-                let displayName = `<@${entry.userId}>`;
-                try {
-                    const user = await client.users.fetch(entry.userId);
-                    if (user) displayName = user.username;
-                } catch (e) { }
-
-                const value = type === 'points'
-                    ? `${entry.totalPoints.toLocaleString()} pts`
-                    : `${entry.achievementCount} achievement${entry.achievementCount !== 1 ? 's' : ''}`;
-
-                description += `${medal} ${displayName} - **${value}**\n`;
-            }
-
-            embed.setDescription(description);
-            embed.setFooter({ text: 'Keep earning achievements!' });
-            embed.setTimestamp();
-
-            await interaction.editReply({ embeds: [embed] });
-
-        } else if (type === 'rare') {
-            const holderCount = count();
-            const sorted = await db.select({ definition: achievementDefinitions, holderCount })
-                .from(activityAchievements)
-                .innerJoin(achievementDefinitions, eq(achievementDefinitions.id, activityAchievements.achievementId))
-                .where(eq(activityAchievements.guildId, interaction.guild.id))
-                .groupBy(achievementDefinitions.id)
-                .orderBy(asc(holderCount), asc(achievementDefinitions.id))
-                .limit(10);
-
-            if (sorted.length === 0) {
-                return interaction.editReply({
-                    embeds: [embeds.info('No Data', 'No achievements earned yet.')]
-                });
-            }
-
-            const embed = embeds.brand('💎 Rarest Achievements', `Top ${sorted.length} in this server`);
-
-            let description = '';
-            for (let i = 0; i < sorted.length; i++) {
-                const { definition, holderCount } = sorted[i];
-                const medal = i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `**${i + 1}.**`;
-                const rarityEmoji = getRarityEmoji(definition.rarity);
-
-                description += `${medal} ${definition.emoji} **${definition.title}** ${rarityEmoji}\n`;
-                description += `   *${holderCount} member${holderCount !== 1 ? 's' : ''} • ${definition.rarity}*\n\n`;
-            }
-
-            embed.setDescription(description);
-            embed.setFooter({ text: 'Can you earn these rare achievements?' });
-            embed.setTimestamp();
-
-            await interaction.editReply({ embeds: [embed] });
+        if (results.length === 0) {
+            return interaction.editReply({
+                embeds: [embeds.info('No Data', 'No achievements earned yet in this server.')]
+            });
         }
 
-    } catch (error) {
-        await handleCommandError(error, interaction, 'fetching achievement leaderboard', { ephemeral: false });
+        const title = type === 'points'
+            ? '🏆 Top Achievement Hunters (by Points)'
+            : '🏆 Top Achievement Hunters (by Count)';
+
+        const embed = embeds.brand(title, `Top ${results.length} members`);
+
+        let description = '';
+        for (let i = 0; i < results.length; i++) {
+            const entry = results[i];
+            const medal = rank(i);
+
+            const value = type === 'points'
+                ? `${entry.totalPoints.toLocaleString()} pts`
+                : `${entry.achievementCount} achievement${entry.achievementCount !== 1 ? 's' : ''}`;
+
+            description += `${medal} ${await displayName(client, entry.userId)} - **${value}**\n`;
+        }
+
+        embed.setDescription(description);
+        embed.setFooter({ text: 'Keep earning achievements!' });
+        embed.setTimestamp();
+
+        await interaction.editReply({ embeds: [embed] });
+
+    } else if (type === 'rare') {
+        const holderCount = count();
+        const sorted = await db.select({ definition: achievementDefinitions, holderCount })
+            .from(activityAchievements)
+            .innerJoin(achievementDefinitions, eq(achievementDefinitions.id, activityAchievements.achievementId))
+            .where(eq(activityAchievements.guildId, interaction.guild.id))
+            .groupBy(achievementDefinitions.id)
+            .orderBy(asc(holderCount), asc(achievementDefinitions.id))
+            .limit(10);
+
+        if (sorted.length === 0) {
+            return interaction.editReply({
+                embeds: [embeds.info('No Data', 'No achievements earned yet.')]
+            });
+        }
+
+        const embed = embeds.brand('💎 Rarest Achievements', `Top ${sorted.length} in this server`);
+
+        let description = '';
+        for (let i = 0; i < sorted.length; i++) {
+            const { definition, holderCount } = sorted[i];
+            const medal = rank(i);
+            const rarityEmoji = getRarityEmoji(definition.rarity);
+
+            description += `${medal} ${definition.emoji} **${definition.title}** ${rarityEmoji}\n`;
+            description += `   *${holderCount} member${holderCount !== 1 ? 's' : ''} • ${definition.rarity}*\n\n`;
+        }
+
+        embed.setDescription(description);
+        embed.setFooter({ text: 'Can you earn these rare achievements?' });
+        embed.setTimestamp();
+
+        await interaction.editReply({ embeds: [embed] });
     }
 }
 
-/**
- * Handle /streak achievements - Browse all achievements with pagination
- */
 async function handleAchievements(interaction, client) {
     const category = interaction.options.getString('category') || 'all';
     const rarity = interaction.options.getString('rarity') || 'all';
     const filter = interaction.options.getString('filter') || 'all';
-
-    if (!client.activityStreakService) {
-        return interaction.reply({
-            embeds: [embeds.error('Service Unavailable', 'The activity streak system is currently unavailable.')],
-            flags: [MessageFlags.Ephemeral]
-        });
-    }
 
     try {
         await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
@@ -455,44 +404,21 @@ async function handleAchievements(interaction, client) {
         const manager = client.activityStreakService.achievementManager;
         await manager.loadDefinitions();
 
-        // Get all achievements
         let achievements = Array.from(manager.achievements.values());
 
-        // DEBUG: Log count before filters
-        logger.debug(`Loaded ${achievements.length} achievements from database`);
-
-        // If no achievements loaded, show helpful error
         if (achievements.length === 0) {
-            return interaction.editReply({
-                embeds: [embeds.error(
-                    'No Achievements Found',
-                    'No achievements have been seeded to the database yet.\n\n' +
-                    '**To fix this, run:**\n' +
-                    '```bash\n' +
-                    'node scripts/seed-achievements.js\n' +
-                    'node scripts/seed-seasonal-events.js\n' +
-                    '```\n' +
-                    'Then restart the bot.'
-                )]
-            });
+            return interaction.editReply({ embeds: [embeds.error('No Achievements Found', 'Achievements could not be loaded. Ask the bot owner to check the logs.')] });
         }
 
-        // Apply category filter
         if (category !== 'all') {
             achievements = achievements.filter(a => a.category === category);
-            logger.debug(`After category filter (${category}): ${achievements.length} achievements`);
         }
 
-        // Apply rarity filter
         if (rarity !== 'all') {
             achievements = achievements.filter(a => a.rarity === rarity);
-            logger.debug(`After rarity filter (${rarity}): ${achievements.length} achievements`);
         }
 
         const getEarnedIds = async () => {
-            const { db } = require('../../database');
-            const { activityAchievements } = require('../../database/schema');
-            const { eq, and } = require('drizzle-orm');
             const earned = await db.select({ id: activityAchievements.achievementId })
                 .from(activityAchievements)
                 .where(and(
@@ -502,7 +428,6 @@ async function handleAchievements(interaction, client) {
             return new Set(earned.map(achievement => achievement.id));
         };
 
-        // Apply earned/role filters
         if (filter === 'with_roles') {
             achievements = achievements.filter(a => a.grantRole);
         } else if (filter === 'earned' || filter === 'not_earned') {
@@ -516,11 +441,9 @@ async function handleAchievements(interaction, client) {
             });
         }
 
-        // Pagination setup
         const itemsPerPage = 5;
         const totalPages = Math.ceil(achievements.length / itemsPerPage);
 
-        // Render page function for pagination utility
         const renderPage = async (page) => {
             const start = page * itemsPerPage;
             const end = start + itemsPerPage;
@@ -539,7 +462,6 @@ async function handleAchievements(interaction, client) {
                 const earned = earnedIds.has(achievement.id) ? ' ✅' : '';
                 const roleIndicator = achievement.grantRole ? ' 👑' : '';
 
-                // Check if seasonal and active
                 let seasonalIndicator = '';
                 let seasonalInfo = '';
                 if (achievement.seasonal) {
@@ -559,14 +481,12 @@ async function handleAchievements(interaction, client) {
             return embed;
         };
 
-        // Use pagination utility for automatic button handling
         await sendPaginatedMessage({
             interaction,
             renderPage,
             totalPages,
             customIdPrefix: 'achievements',
-            timeout: 300000, // 5 minutes
-            deferred: true // Interaction was already deferred
+            timeout: 300000 // 5 minutes
         });
 
     } catch (error) {
@@ -574,18 +494,8 @@ async function handleAchievements(interaction, client) {
     }
 }
 
-/**
- * Handle /streak progress - Show progress toward next milestones
- */
 async function handleProgress(interaction, client) {
     const targetUser = interaction.options.getUser('user') || interaction.user;
-
-    if (!client.activityStreakService) {
-        return interaction.reply({
-            embeds: [embeds.error('Service Unavailable', 'The activity streak system is currently unavailable.')],
-            flags: [MessageFlags.Ephemeral]
-        });
-    }
 
     try {
         await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
@@ -617,7 +527,6 @@ async function handleProgress(interaction, client) {
             return interaction.editReply({ embeds: [embed] });
         }
 
-        // Find next streak milestone
         const nextStreak = getNextMilestone(streakData.currentStreak, 'streak');
         embed.addFields({
             name: '🔥 Next Streak Milestone',
@@ -625,7 +534,6 @@ async function handleProgress(interaction, client) {
             inline: false
         });
 
-        // Find next total days milestone
         const nextTotal = getNextMilestone(streakData.totalActiveDays, 'totalDays');
         embed.addFields({
             name: '📅 Next Total Days Milestone',
@@ -633,7 +541,6 @@ async function handleProgress(interaction, client) {
             inline: false
         });
 
-        // Find next message milestone
         const nextMessage = getNextMilestone(totals.totalMessages, 'messages');
         embed.addFields({
             name: '💬 Next Message Milestone',
@@ -641,7 +548,6 @@ async function handleProgress(interaction, client) {
             inline: false
         });
 
-        // Find next voice milestone
         const voiceHours = Math.floor(totals.totalVoiceMinutes / 60);
         const nextVoice = getNextMilestone(voiceHours, 'voiceHours');
         embed.addFields({
@@ -650,7 +556,6 @@ async function handleProgress(interaction, client) {
             inline: false
         });
 
-        // Achievement stats
         const achievementCount = streakData.achievements?.length || 0;
         const totalPoints = streakData.achievements?.reduce((sum, a) => sum + (a.points || 0), 0) || 0;
 

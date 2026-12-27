@@ -2,20 +2,6 @@ jest.mock('../src/database', () => ({ db: {} }));
 
 describe('Starboard System', () => {
     describe('Service Configuration', () => {
-        test('starboardService should be properly structured', () => {
-            const StarboardService = require('../src/services/starboardService');
-            const mockClient = { channels: { cache: new Map() } };
-            const service = new StarboardService(mockClient);
-
-            expect(service.client).toBe(mockClient);
-            expect(service.updateQueue).toBeInstanceOf(Map);
-            expect(service.configCache).toBeInstanceOf(Map);
-            expect(typeof service.getConfig).toBe('function');
-            expect(typeof service.handleReactionAdd).toBe('function');
-            expect(typeof service.handleReactionRemove).toBe('function');
-            expect(typeof service.queueStarboardUpdate).toBe('function');
-        });
-
         test('config cache should invalidate correctly', () => {
             const StarboardService = require('../src/services/starboardService');
             const mockClient = { channels: { cache: new Map() } };
@@ -34,9 +20,7 @@ describe('Starboard System', () => {
         let service;
 
         afterEach(async () => {
-            if (service && typeof service.cleanup === 'function') {
-                await service.cleanup();
-            }
+            await service?.cleanup();
             jest.useRealTimers();
         });
 

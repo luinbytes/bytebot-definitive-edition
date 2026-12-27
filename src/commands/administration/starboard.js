@@ -1,4 +1,4 @@
-const { SlashCommandBuilder, PermissionFlagsBits, ChannelType, MessageFlags } = require('discord.js');
+const { SlashCommandBuilder, PermissionFlagsBits, ChannelType } = require('discord.js');
 const { db } = require('../../database');
 const { starboardConfig, starboardMessages } = require('../../database/schema');
 const { eq, desc } = require('drizzle-orm');
@@ -81,10 +81,10 @@ module.exports = {
                 await handleConfig(interaction, client);
                 break;
             case 'disable':
-                await handleDisable(interaction, client);
+                await setStarboardEnabled(interaction, client, false);
                 break;
             case 'enable':
-                await handleEnable(interaction, client);
+                await setStarboardEnabled(interaction, client, true);
                 break;
             case 'top':
                 await handleTop(interaction, client);
@@ -95,22 +95,24 @@ module.exports = {
     getTopStarboardEmbed
 };
 
-/**
- * Handle /starboard setup
- */
+async function getStarboardConfig(guildId) {
+    return dbLog.select('starboardConfig',
+        () => db.select().from(starboardConfig).where(eq(starboardConfig.guildId, guildId)).get(),
+        { guildId }
+    );
+}
+
 async function handleSetup(interaction, client) {
     const channel = interaction.options.getChannel('channel');
     const threshold = interaction.options.getInteger('threshold') || 5;
     const emoji = interaction.options.getString('emoji') || '⭐';
 
-    // Validate emoji (basic check - single emoji or default)
     if (emoji !== '⭐' && emoji.length > 10) {
         return interaction.editReply({
             embeds: [embeds.error('Invalid Emoji', 'Please provide a valid emoji (e.g., ⭐, 🌟, 💫)')]
         });
     }
 
-    // Check if bot has permissions in the channel
     const botMember = await interaction.guild.members.fetch(client.user.id);
     const permissions = channel.permissionsFor(botMember);
 
@@ -124,18 +126,7 @@ async function handleSetup(interaction, client) {
     }
 
     try {
-        // Check if config exists
-        const results = await dbLog.select('starboardConfig',
-            () => db.select()
-                .from(starboardConfig)
-                .where(eq(starboardConfig.guildId, interaction.guild.id))
-                .limit(1),
-            { guildId: interaction.guild.id }
-        );
-        const existingConfig = results[0];
-
-        if (existingConfig) {
-            // Update existing config
+        if (await getStarboardConfig(interaction.guild.id)) {
             await dbLog.update('starboardConfig',
                 () => db.update(starboardConfig)
                     .set({
@@ -148,7 +139,6 @@ async function handleSetup(interaction, client) {
                 { guildId: interaction.guild.id, channelId: channel.id, threshold }
             );
         } else {
-            // Insert new config
             await dbLog.insert('starboardConfig',
                 () => db.insert(starboardConfig).values({
                     guildId: interaction.guild.id,
@@ -161,7 +151,6 @@ async function handleSetup(interaction, client) {
             );
         }
 
-        // Invalidate cache
         if (client.starboardService) {
             client.starboardService.invalidateCache(interaction.guild.id);
         }
@@ -172,8 +161,7 @@ async function handleSetup(interaction, client) {
         );
 
         await interaction.editReply({
-            embeds: [embed],
-            flags: [MessageFlags.Ephemeral]
+            embeds: [embed]
         });
 
     } catch (error) {
@@ -181,18 +169,8 @@ async function handleSetup(interaction, client) {
     }
 }
 
-/**
- * Handle /starboard config
- */
 async function handleConfig(interaction, client) {
-    const results = await dbLog.select('starboardConfig',
-        () => db.select()
-            .from(starboardConfig)
-            .where(eq(starboardConfig.guildId, interaction.guild.id))
-            .limit(1),
-        { guildId: interaction.guild.id }
-    );
-    const config = results[0];
+    const config = await getStarboardConfig(interaction.guild.id);
 
     if (!config) {
         return interaction.editReply({
@@ -215,7 +193,6 @@ async function handleConfig(interaction, client) {
         { name: 'Emoji', value: config.emoji, inline: true }
     );
 
-    // Get stats
     const stats = await dbLog.select('starboardMessages',
         () => db.select()
             .from(starboardMessages)
@@ -233,23 +210,12 @@ async function handleConfig(interaction, client) {
     );
 
     await interaction.editReply({
-        embeds: [embed],
-        flags: [MessageFlags.Ephemeral]
+        embeds: [embed]
     });
 }
 
-/**
- * Handle /starboard disable
- */
-async function handleDisable(interaction, client) {
-    const results = await dbLog.select('starboardConfig',
-        () => db.select()
-            .from(starboardConfig)
-            .where(eq(starboardConfig.guildId, interaction.guild.id))
-            .limit(1),
-        { guildId: interaction.guild.id }
-    );
-    const config = results[0];
+async function setStarboardEnabled(interaction, client, enabled) {
+    const config = await getStarboardConfig(interaction.guild.id);
 
     if (!config) {
         return interaction.editReply({
@@ -260,95 +226,34 @@ async function handleDisable(interaction, client) {
         });
     }
 
-    if (!config.enabled) {
+    const state = enabled ? 'enabled' : 'disabled';
+    const title = enabled ? 'Enabled' : 'Disabled';
+    if (config.enabled === enabled) {
         return interaction.editReply({
-            embeds: [embeds.warn('Already Disabled', 'The starboard is already disabled.')]
+            embeds: [embeds.warn(`Already ${title}`, `The starboard is already ${state}.`)]
         });
     }
 
     try {
         await dbLog.update('starboardConfig',
             () => db.update(starboardConfig)
-                .set({ enabled: false })
+                .set({ enabled })
                 .where(eq(starboardConfig.guildId, interaction.guild.id)),
-            { guildId: interaction.guild.id, enabled: false }
+            { guildId: interaction.guild.id, enabled }
         );
-
-        // Invalidate cache
-        if (client.starboardService) {
-            client.starboardService.invalidateCache(interaction.guild.id);
-        }
+        client.starboardService?.invalidateCache(interaction.guild.id);
 
         await interaction.editReply({
             embeds: [embeds.success(
-                'Starboard Disabled',
-                'The starboard has been disabled. Existing starred messages will remain visible.'
-            )],
-            flags: [MessageFlags.Ephemeral]
-        });
-
-    } catch (error) {
-        await handleCommandError(error, interaction, 'disabling starboard');
-    }
-}
-
-/**
- * Handle /starboard enable
- */
-async function handleEnable(interaction, client) {
-    const results = await dbLog.select('starboardConfig',
-        () => db.select()
-            .from(starboardConfig)
-            .where(eq(starboardConfig.guildId, interaction.guild.id))
-            .limit(1),
-        { guildId: interaction.guild.id }
-    );
-    const config = results[0];
-
-    if (!config) {
-        return interaction.editReply({
-            embeds: [embeds.warn(
-                'Starboard Not Configured',
-                'Use `/starboard setup` to configure the starboard system first.'
+                `Starboard ${title}`,
+                `The starboard has been ${state}. ${enabled ? 'Messages will now be tracked.' : 'Existing starred messages will remain visible.'}`
             )]
         });
-    }
-
-    if (config.enabled) {
-        return interaction.editReply({
-            embeds: [embeds.warn('Already Enabled', 'The starboard is already enabled.')]
-        });
-    }
-
-    try {
-        await dbLog.update('starboardConfig',
-            () => db.update(starboardConfig)
-                .set({ enabled: true })
-                .where(eq(starboardConfig.guildId, interaction.guild.id)),
-            { guildId: interaction.guild.id, enabled: true }
-        );
-
-        // Invalidate cache
-        if (client.starboardService) {
-            client.starboardService.invalidateCache(interaction.guild.id);
-        }
-
-        await interaction.editReply({
-            embeds: [embeds.success(
-                'Starboard Enabled',
-                'The starboard has been enabled. Messages will now be tracked.'
-            )],
-            flags: [MessageFlags.Ephemeral]
-        });
-
     } catch (error) {
-        await handleCommandError(error, interaction, 'enabling starboard');
+        await handleCommandError(error, interaction, enabled ? 'enabling starboard' : 'disabling starboard');
     }
 }
 
-/**
- * Handle /starboard top
- */
 async function handleTop(interaction, client) {
     const limit = interaction.options.getInteger('limit') || 10;
     const embed = await getTopStarboardEmbed(interaction.guild, client, limit);
@@ -356,14 +261,7 @@ async function handleTop(interaction, client) {
 }
 
 async function getTopStarboardEmbed(guild, client, limit = 10, requester = null) {
-    const results = await dbLog.select('starboardConfig',
-        () => db.select()
-            .from(starboardConfig)
-            .where(eq(starboardConfig.guildId, guild.id))
-            .limit(1),
-        { guildId: guild.id }
-    );
-    const config = results[0];
+    const config = await getStarboardConfig(guild.id);
 
     // The public Community Hub only exposes an actively published starboard.
     // The legacy administrator command deliberately continues to show its

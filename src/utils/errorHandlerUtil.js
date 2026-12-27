@@ -1,8 +1,3 @@
-/**
- * Standardized Error Handling Utilities
- * Provides consistent error responses and logging across all commands
- */
-
 const logger = require('./logger');
 const embeds = require('./embeds');
 const crypto = require('crypto');
@@ -34,33 +29,21 @@ async function handleCommandError(error, interaction, context, options = {}) {
     const { ephemeral = true } = options;
     const errorId = generateErrorId();
 
-    // Log the error with unique ID
     logger.error(`[${errorId}] Error ${context}:`, error);
 
-    // Handle specific Discord API errors
-    if (error.code) {
-        const errorMessages = {
-            10003: 'Unknown Channel - The channel may have been deleted.',
-            10008: 'Unknown Message - The message may have been deleted.',
-            10013: 'Unknown User - Could not find the user.',
-            50013: 'Missing Permissions - I don\'t have permission to do that.',
-            50035: 'Invalid Form Body - Invalid input provided.',
-        };
-
-        const userMessage = errorMessages[error.code];
-        if (userMessage) {
-            const embed = embeds.error('Error', userMessage);
-            embed.setFooter({ text: `Error ID: ${errorId}` });
-
-            return await safeReply(interaction, { embeds: [embed], ephemeral });
-        }
-    }
-
-    // Generic error response
-    const embed = embeds.error(
-        'An Error Occurred',
-        `Something went wrong while ${context}. The error has been logged.\n\nPlease try again later or contact a server administrator if the problem persists.`
-    );
+    const knownMessage = {
+        10003: 'Unknown Channel - The channel may have been deleted.',
+        10008: 'Unknown Message - The message may have been deleted.',
+        10013: 'Unknown User - Could not find the user.',
+        50013: 'Missing Permissions - I don\'t have permission to do that.',
+        50035: 'Invalid Form Body - Invalid input provided.'
+    }[error.code];
+    const embed = knownMessage
+        ? embeds.error('Error', knownMessage)
+        : embeds.error(
+            'An Error Occurred',
+            `Something went wrong while ${context}. The error has been logged.\n\nPlease try again later or contact a server administrator if the problem persists.`
+        );
     embed.setFooter({ text: `Error ID: ${errorId}` });
 
     await safeReply(interaction, { embeds: [embed], ephemeral });

@@ -20,7 +20,6 @@ module.exports = {
         const targetMember = interaction.targetMember;
         const executor = interaction.member;
 
-        // User must be in guild
         if (!targetMember) {
             return interaction.reply({
                 embeds: [embeds.error('User Not Found', 'This user is no longer in the server.')],
@@ -28,7 +27,6 @@ module.exports = {
             });
         }
 
-        // Validate moderation permissions using centralized hierarchy checker
         const validation = validateHierarchy(executor, targetMember);
         if (!validation.valid) {
             return interaction.reply({
@@ -37,7 +35,6 @@ module.exports = {
             });
         }
 
-        // Build action buttons
         const row = new ActionRowBuilder()
             .addComponents(
                 new ButtonBuilder()
@@ -73,7 +70,6 @@ module.exports = {
 
         embed.setThumbnail(target.displayAvatarURL({ size: 128 }));
 
-        // Add warnings if bot lacks permissions
         const warnings = [];
         if (!interaction.guild.members.me.permissions.has(PermissionFlagsBits.KickMembers)) {
             warnings.push('Bot lacks **Kick Members** permission');
@@ -93,36 +89,16 @@ module.exports = {
         });
     },
 
-    // Handler for button interactions
     async handleButton(interaction, client) {
-        const [action, type, userId] = interaction.customId.split('_');
+        const [, type, userId] = interaction.customId.split('_');
 
-        if (action !== 'mod') return;
-
-        switch (type) {
-            case 'warn':
-                await showReasonModal(interaction, userId, 'warn', 'Warn User');
-                break;
-
-            case 'kick':
-                await showReasonModal(interaction, userId, 'kick', 'Kick User');
-                break;
-
-            case 'ban':
-                await showReasonModal(interaction, userId, 'ban', 'Ban User');
-                break;
-
-            case 'history':
-                await showHistory(interaction, userId);
-                break;
-        }
+        const titles = { warn: 'Warn User', kick: 'Kick User', ban: 'Ban User' };
+        if (titles[type]) await showReasonModal(interaction, userId, type, titles[type]);
+        else if (type === 'history') await showHistory(interaction, userId);
     },
 
-    // Handler for modal submissions
     async handleModal(interaction, client) {
-        const [modalType, action, userId] = interaction.customId.split('_');
-
-        if (modalType !== 'modal') return;
+        const [, action, userId] = interaction.customId.split('_');
 
         const reason = interaction.fields.getTextInputValue('reason');
 
@@ -222,9 +198,6 @@ module.exports = {
     }
 };
 
-/**
- * Show modal for reason input
- */
 async function showReasonModal(interaction, userId, action, title) {
     const modal = new ModalBuilder()
         .setCustomId(`modal_${action}_${userId}`)
@@ -245,9 +218,6 @@ async function showReasonModal(interaction, userId, action, title) {
     await interaction.showModal(modal);
 }
 
-/**
- * Show moderation history
- */
 async function showHistory(interaction, userId) {
     await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
 

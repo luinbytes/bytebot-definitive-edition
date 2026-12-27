@@ -49,7 +49,6 @@ client.imageProcessingQueue = new ProcessingQueue();
 client.musicConfigured = Boolean(process.env.MUSIC_LIBRARY_PATH);
 const stopHeartbeat = startHeartbeat();
 
-// Error handling for future-proofing
 process.on('unhandledRejection', (reason) => {
     logger.error('Unhandled Rejection:', reason instanceof Error ? reason : new Error(String(reason)));
 });
@@ -58,13 +57,11 @@ process.on('uncaughtException', (err) => {
     logger.error('Uncaught Exception:', err);
 });
 
-// Graceful shutdown handlers
 const shutdown = async (signal) => {
     logger.info(`Received ${signal} signal, shutting down gracefully...`);
 
     try {
         client.stopReadyTasks?.();
-        // Cleanup services
         await client.reminderService?.cleanup?.();
         await client.birthdayService?.cleanup?.();
         await client.autoResponderService?.cleanup?.();
@@ -84,7 +81,6 @@ const shutdown = async (signal) => {
         await client.starboardService?.cleanup?.();
         await client.activityStreakService?.cleanup?.();
 
-        // Destroy Discord client
         stopHeartbeat();
         client.destroy();
         logger.success('Bot shutdown complete');
@@ -100,7 +96,6 @@ process.on('SIGTERM', () => shutdown('SIGTERM'));
 
 (async () => {
     try {
-        // Load Handlers
         const eventHandler = require('./handlers/eventHandler');
         const commandHandler = require('./handlers/commandHandler');
 

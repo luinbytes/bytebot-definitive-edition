@@ -1,8 +1,8 @@
 const { MessageFlags } = require('discord.js');
-const path = require('path');
 const config = require('./config');
 const embeds = require('./embeds');
 const { checkUserPermissions } = require('./permissions');
+const { cooldownEnd, startCooldown } = require('./cooldown');
 
 function createCommandAliasInteraction(interaction, alias = {}) {
     const optionValues = alias.optionValues || {};
@@ -18,22 +18,13 @@ function createCommandAliasInteraction(interaction, alias = {}) {
                 return () => alias.subcommandGroup ?? null;
             }
 
-            if (prop === 'data' && alias.data) {
-                return alias.data;
-            }
-
             if (typeof prop === 'string' && prop.startsWith('get')) {
                 return (name, required) => {
                     if (optionNames.has(name)) {
                         return optionValues[name];
                     }
 
-                    const reader = target[prop];
-                    if (typeof reader === 'function') {
-                        return reader.call(target, name, required);
-                    }
-
-                    return null;
+                    return target[prop](name, required);
                 };
             }
 
@@ -54,7 +45,7 @@ function createCommandAliasInteraction(interaction, alias = {}) {
 }
 
 async function executeAliasCommand(interaction, client, alias) {
-    const command = client.commands?.get(alias.commandName) || require(path.resolve(process.cwd(), alias.requirePath));
+    const command = client.commands.get(alias.commandName);
     const aliasedInteraction = createCommandAliasInteraction(interaction, alias);
 
     if (command.devOnly && !config.developers.includes(interaction.user.id)) {
@@ -74,12 +65,17 @@ async function executeAliasCommand(interaction, client, alias) {
         }
     }
 
-    const cooldownResult = checkAliasCooldown(interaction, client, command);
-    if (!cooldownResult.allowed) {
-        return interaction.reply({
-            embeds: [embeds.warn('Cooldown Active', `Please wait, you can use this command again <t:${cooldownResult.expiredTimestamp}:R>.`)],
-            flags: [MessageFlags.Ephemeral]
-        });
+    // The hub command's own cooldown already covers an alias that runs the same command.
+    if (client.cooldowns && command.data.name !== interaction.commandName) {
+        const seconds = command.cooldown ?? 3;
+        const cooldownEnds = cooldownEnd(client.cooldowns, command.data.name, interaction.user.id, seconds);
+        if (cooldownEnds) {
+            return interaction.reply({
+                embeds: [embeds.warn('Cooldown Active', `Please wait, you can use this command again <t:${cooldownEnds}:R>.`)],
+                flags: [MessageFlags.Ephemeral]
+            });
+        }
+        startCooldown(client.cooldowns, command.data.name, interaction.user.id, seconds);
     }
 
     if (command.longRunning && !interaction.deferred && !interaction.replied) {
@@ -95,34 +91,3 @@ module.exports = {
     createCommandAliasInteraction,
     executeAliasCommand
 };
-
-function checkAliasCooldown(interaction, client, command) {
-    if (!client.cooldowns || command.data.name === interaction.commandName) {
-        return { allowed: true };
-    }
-
-    if (!client.cooldowns.has(command.data.name)) {
-        client.cooldowns.set(command.data.name, new Map());
-    }
-
-    const now = Date.now();
-    const timestamps = client.cooldowns.get(command.data.name);
-    const cooldownAmount = (command.cooldown ?? 3) * 1000;
-
-    if (timestamps.has(interaction.user.id)) {
-        const expirationTime = timestamps.get(interaction.user.id) + cooldownAmount;
-
-        if (now < expirationTime) {
-            return {
-                allowed: false,
-                expiredTimestamp: Math.round(expirationTime / 1000)
-            };
-        }
-    }
-
-    timestamps.set(interaction.user.id, now);
-    const timeout = setTimeout(() => timestamps.delete(interaction.user.id), cooldownAmount);
-    if (timeout.unref) timeout.unref();
-
-    return { allowed: true };
-}

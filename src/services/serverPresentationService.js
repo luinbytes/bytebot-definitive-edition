@@ -11,10 +11,7 @@ function rowToPreset(row) {
         nickname: row.nickname,
         avatar: row.avatar_url,
         banner: row.banner_url,
-        bio: row.bio,
-        createdBy: row.created_by,
-        createdAt: row.created_at,
-        updatedAt: row.updated_at
+        bio: row.bio
     };
 }
 
@@ -23,14 +20,12 @@ function rowToListing(row) {
     return {
         guildId: row.guild_id,
         name: row.name,
-        icon: row.icon_url,
         description: row.description,
         memberCount: row.member_count,
         invite: row.invite_url,
         tags: JSON.parse(row.tags),
         banner: row.banner_url,
-        bumpedAt: row.bumped_at,
-        updatedAt: row.updated_at
+        bumpedAt: row.bumped_at
     };
 }
 
@@ -70,7 +65,6 @@ class ServerPresentationService {
         }
         if (values.avatar !== undefined) options.avatar = await this.image(values.avatar);
         if (values.banner !== undefined) options.banner = await this.image(values.banner);
-        if (Object.keys(options).length === 1) throw new Error('Choose a profile field to update.');
         if (options.nick !== undefined && guild.members.me?.permissions
             && !guild.members.me.permissions.has(PermissionFlagsBits.ChangeNickname)) {
             throw new Error('ByteBot needs Change Nickname to update its server nickname.');

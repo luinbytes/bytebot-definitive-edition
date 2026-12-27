@@ -1,8 +1,3 @@
-/**
- * Logger Utility Tests
- * Tests the enhanced logging functionality
- */
-
 const logger = require('../src/utils/logger');
 
 describe('Logger Utility', () => {
@@ -16,13 +11,9 @@ describe('Logger Utility', () => {
         consoleSpy.mockRestore();
     });
 
-    test('logger should have all required methods', () => {
-        expect(typeof logger.info).toBe('function');
+    test('logger should have success and debug', () => {
         expect(typeof logger.success).toBe('function');
-        expect(typeof logger.warn).toBe('function');
-        expect(typeof logger.error).toBe('function');
         expect(typeof logger.debug).toBe('function');
-        expect(typeof logger.errorContext).toBe('function');
     });
 
     test('info should log with [INFO] tag', () => {
@@ -41,14 +32,6 @@ describe('Logger Utility', () => {
         expect(output).toContain('[ERROR]');
         expect(output).toContain('Test error');
         expect(output).toContain('Stack Trace');
-    });
-
-    test('error should handle string messages', () => {
-        logger.error('Simple error string');
-        expect(consoleSpy).toHaveBeenCalled();
-        const output = consoleSpy.mock.calls[0][0];
-        expect(output).toContain('[ERROR]');
-        expect(output).toContain('Simple error string');
     });
 
     test('error keeps the stack when the Error is passed after a message', () => {

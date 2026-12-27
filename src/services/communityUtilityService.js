@@ -7,6 +7,7 @@ const {
 const { sqlite } = require('../database');
 const { canReadThread } = require('../utils/messageAccess');
 const logger = require('../utils/logger');
+const { escapeXml } = require('./imageManipulationService');
 
 const SAFE_MENTIONS = { parse: [], repliedUser: false };
 const LINK_PATTERN = /(?:https?:\/\/|www\.|discord(?:app)?\.com\/invite|discord\.gg\/)/i;
@@ -44,10 +45,6 @@ function messageIdFrom(value) {
     if (link) return { guildId: link[1], channelId: link[2], messageId: link[3] };
     if (/^\d{16,22}$/.test(raw)) return { messageId: raw };
     throw new Error('Provide a Discord message link or message ID.');
-}
-
-function escapeXml(value) {
-    return String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[char]);
 }
 
 function wrapText(value, width = 54) {
@@ -166,20 +163,14 @@ class CommunityUtilityService {
         this.sqlite.prepare(`INSERT INTO confession_configs (guild_id, channel_id, updated_at) VALUES (?, ?, ?)
             ON CONFLICT (guild_id) DO UPDATE SET channel_id = excluded.channel_id, enabled = 1, updated_at = excluded.updated_at`)
             .run(guildId, channelId, this.now());
-        return this.confessionConfig(guildId);
-    }
-
-    setPanelMessage(guildId, messageId) {
-        this.sqlite.prepare('UPDATE confession_configs SET panel_message_id = ?, updated_at = ? WHERE guild_id = ?')
-            .run(messageId, this.now(), guildId);
     }
 
     setConfessionPanel(guildId, channelId, messageId) {
         this.sqlite.transaction(() => {
             this.setConfessionConfig(guildId, channelId);
-            this.setPanelMessage(guildId, messageId);
+            this.sqlite.prepare('UPDATE confession_configs SET panel_message_id = ?, updated_at = ? WHERE guild_id = ?')
+                .run(messageId, this.now(), guildId);
         }).immediate();
-        return this.confessionConfig(guildId);
     }
 
     disableConfessions(guildId) {
@@ -239,7 +230,6 @@ class CommunityUtilityService {
         this.sqlite.prepare(`INSERT INTO confession_mutes (guild_id, user_id, muted_by, reason, created_at) VALUES (?, ?, ?, ?, ?)
             ON CONFLICT (guild_id, user_id) DO UPDATE SET muted_by = excluded.muted_by, reason = excluded.reason, created_at = excluded.created_at`)
             .run(guildId, confession.author_id, actorId, reason || null, this.now());
-        return confession;
     }
 
     unmuteConfessionAuthor(guildId, number, all) {
@@ -319,13 +309,7 @@ class CommunityUtilityService {
         });
         queue.entries.set(userId, entry);
         this.confessionSubmissionCount++;
-        let acknowledgement;
-        try {
-            acknowledgement = interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
-        } catch (error) {
-            acknowledgement = Promise.reject(error);
-        }
-        Promise.resolve(acknowledgement).then(() => {
+        Promise.resolve(interaction.deferReply({ flags: [MessageFlags.Ephemeral] })).then(() => {
             if (!entry.interaction) return;
             entry.ready = true;
             this.drainConfessionSubmissions(guildId, queue);
@@ -542,15 +526,11 @@ class CommunityUtilityService {
     }
 
     async finishPoll(id) {
-        const claim = this.sqlite.transaction(() => {
-            const row = this.sqlite.prepare("UPDATE community_polls SET status = 'ending' WHERE id = ? AND status = 'active' RETURNING *").get(id);
-            return { claimed: Boolean(row), poll: pollFromRow(row || this.sqlite.prepare('SELECT * FROM community_polls WHERE id = ?').get(id)) };
-        }).immediate();
-        const poll = claim.poll;
+        const row = this.sqlite.prepare("UPDATE community_polls SET status = 'ending' WHERE id = ? AND status = 'active' RETURNING *").get(id);
+        const poll = pollFromRow(row || this.sqlite.prepare('SELECT * FROM community_polls WHERE id = ?').get(id));
         if (!poll) throw new Error('Poll not found.');
         if (poll.status === 'ended') return poll;
-        if (!claim.claimed) throw new Error('Poll ending is already in progress.');
-        if (poll.status !== 'ending') throw new Error('Poll is not active.');
+        if (!row) throw new Error('Poll ending is already in progress.');
         try {
             const guild = await this.client.guilds.fetch(poll.guild_id);
             const channel = await guild.channels.fetch(poll.channel_id);
@@ -622,7 +602,6 @@ class CommunityUtilityService {
             ON CONFLICT (guild_id, channel_id) DO UPDATE SET created_by = excluded.created_by, created_at = excluded.created_at`)
             .run(guildId, channelId, actorId, this.now());
         else this.sqlite.prepare('DELETE FROM image_only_channels WHERE guild_id = ? AND channel_id = ?').run(guildId, channelId);
-        return enabled;
     }
 
     async handleMessage(message) {

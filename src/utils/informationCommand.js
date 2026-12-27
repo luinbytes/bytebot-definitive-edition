@@ -65,8 +65,7 @@ async function resolveServer(interaction, client, input) {
     const value = String(input || '').trim();
     if (!value) return interaction.guild;
     if (/^\d{17,19}$/.test(value)) {
-        let guild = client.guilds?.cache?.get(value);
-        if (!guild && client.guilds?.fetch) guild = await client.guilds.fetch(value).catch(() => null);
+        const guild = await client.guilds.fetch(value).catch(() => null);
         if (!guild) throw new UserFacingError('ByteBot could not fetch that server.');
         return guild;
     }
@@ -90,18 +89,11 @@ async function executeServerLookup(interaction, client) {
             await interaction.deferReply();
             return sendPaginatedMessage({
                 interaction,
-                deferred: true,
                 totalPages,
                 customIdPrefix: 'role-members',
                 renderPage: async page => {
                     const start = page * 25;
-                    const shown = [];
-                    let index = 0;
-                    for (const member of role.members.values()) {
-                        if (index >= start && shown.length < 25) shown.push(`<@${member.id}>`);
-                        if (shown.length === 25) break;
-                        index++;
-                    }
+                    const shown = [...role.members.keys()].slice(start, start + 25).map(id => `<@${id}>`);
                     return embeds.brand(`Members in ${role.name}`, shown.length
                         ? `${start + 1}-${start + shown.length} of ${total}\n${shown.join('\n')}`
                         : 'No members have this role.');

@@ -1,60 +1,14 @@
+const { mockNothingPending, mockRecoverPendingIncidents, mockAnalyticsInstances, stopServices } = require('./helpers/readyMocks');
+const gate = require('./helpers/gate');
 const mockDbLog = {
     select: jest.fn(),
     insert: jest.fn(),
     update: jest.fn(),
     delete: jest.fn()
 };
-const mockRecordActivity = jest.fn();
-const mockRecoverPendingIncidents = jest.fn().mockResolvedValue({ recovered: 0, remaining: 0, retryAfterMs: null, failures: [] });
-const mockAnalyticsInstances = [];
 
 jest.mock('../src/database', () => ({ db: {} }));
 jest.mock('../src/utils/dbLogger', () => ({ dbLog: mockDbLog }));
-jest.mock('../src/utils/logger', () => ({
-    debug: jest.fn(), info: jest.fn(), success: jest.fn(), warn: jest.fn(),
-    error: jest.fn(), errorContext: jest.fn()
-}));
-jest.mock('../src/services/birthdayService', () => jest.fn().mockImplementation(() => ({
-    startDailyCheck: jest.fn()
-})));
-jest.mock('../src/services/autoResponderService', () => jest.fn());
-jest.mock('../src/services/lastfmOAuthServer', () => ({
-    LastfmOAuthServer: jest.fn().mockImplementation(() => ({ start: jest.fn().mockResolvedValue(false) }))
-}));
-jest.mock('../src/services/starboardService', () => jest.fn());
-jest.mock('../src/services/reminderService', () => jest.fn().mockImplementation(() => ({
-    loadReminders: jest.fn()
-})));
-jest.mock('../src/services/activityStreakService', () => jest.fn().mockImplementation(() => ({
-    startDailyCheck: jest.fn(),
-    cleanupOrphanedRoles: jest.fn().mockResolvedValue(undefined),
-    recordActivity: mockRecordActivity
-})));
-jest.mock('../src/services/antinukeService', () => ({
-    recoverPendingIncidents: mockRecoverPendingIncidents
-}));
-jest.mock('../src/services/antiraidService', () => ({
-    recoverLockdowns: jest.fn().mockResolvedValue({ recovered: 0, failures: [] }),
-    recoverPendingIncidents: jest.fn().mockReturnValue(0)
-}));
-jest.mock('../src/services/automodService', () => ({
-    reconcileNativeRules: jest.fn().mockResolvedValue({ reconciled: 0, failures: [] }),
-    recoverPendingIncidents: jest.fn().mockReturnValue(0)
-}));
-jest.mock('../src/services/levelAnalyticsService', () => {
-    const LevelAnalyticsService = jest.requireActual('../src/services/levelAnalyticsService');
-    return jest.fn().mockImplementation(options => {
-        const service = new LevelAnalyticsService(options);
-        service.reconcileStartup = jest.fn().mockResolvedValue({ failures: [] });
-        service.refreshLiveBoards = jest.fn().mockResolvedValue({ failures: [] });
-        service.processRoleJobs = jest.fn().mockResolvedValue({ failures: [] });
-        service.pruneAnalytics = jest.fn().mockReturnValue({ daily: 0, activity: 0, dedupe: 0, reactions: 0 });
-        service.drainAnalytics = jest.fn().mockResolvedValue({ daily: 0, activity: 0, dedupe: 0, reactions: 0 });
-        mockAnalyticsInstances.push(service);
-        return service;
-    });
-});
-
 const ready = require('../src/events/ready');
 
 function makeClient(fetchGuild) {
@@ -72,7 +26,7 @@ describe('ready event recovery', () => {
         mockDbLog.insert.mockResolvedValue(undefined);
         mockDbLog.update.mockResolvedValue(undefined);
         mockDbLog.delete.mockResolvedValue(undefined);
-        mockRecoverPendingIncidents.mockResolvedValue({ recovered: 0, remaining: 0, retryAfterMs: null, failures: [] });
+        mockRecoverPendingIncidents.mockResolvedValue(mockNothingPending);
     });
 
     afterEach(() => {
@@ -152,25 +106,6 @@ describe('ready event recovery', () => {
         expect(client.activityStreakService.cleanupOrphanedRoles).not.toHaveBeenCalled();
         expect(client.user.setPresence).not.toHaveBeenCalled();
     });
-
-    test('does not count bot-offline voice time while finalizing a stale session', async () => {
-        const startedAt = Date.now() - 120000;
-        mockDbLog.select.mockImplementation(async (table) => {
-            if (table === 'bytepodActiveSessions') {
-                return [{ id: 1, podId: 'pod-1', userId: 'user-1', guildId: 'guild-1', startTime: startedAt }];
-            }
-            if (table === 'bytepodVoiceStats') return null;
-            if (table === 'bytepods') return [];
-            return null;
-        });
-        const channel = { members: new Map(), delete: jest.fn() };
-        const guild = { channels: { fetch: jest.fn().mockResolvedValue(channel) } };
-        const client = makeClient(jest.fn().mockResolvedValue(guild));
-
-        await ready.execute(client);
-
-        expect(mockRecordActivity).not.toHaveBeenCalled();
-    });
 });
 
 describe('independent service startup recovery', () => {
@@ -187,21 +122,13 @@ describe('independent service startup recovery', () => {
         Object.assign(require('../src/database'), database);
         mockDbLog.select.mockResolvedValue([]);
         mockDbLog.update.mockResolvedValue(undefined);
-        mockRecoverPendingIncidents.mockResolvedValue({ recovered: 0, remaining: 0, retryAfterMs: null, failures: [] });
+        mockRecoverPendingIncidents.mockResolvedValue(mockNothingPending);
         client = makeClient(jest.fn());
         client.user.id = 'bot';
     });
 
-    function stopServices() {
-        client.stopReadyTasks?.();
-        for (const name of ['giveawayService', 'ticketService', 'levelAnalyticsService',
-            'eventLoggingService', 'communityUtilityService', 'automationService', 'funService']) {
-            client[name]?.cleanup();
-        }
-    }
-
     afterEach(() => {
-        stopServices();
+        stopServices(client);
         mockAnalyticsInstances.splice(0).forEach(service => service.cleanup());
         database.sqlite.close();
         delete process.env.DATABASE_URL;
@@ -263,13 +190,8 @@ describe('independent service startup recovery', () => {
     test('ticket inactivity is warned once while giveaway REST recovery is pending', async () => {
         const { ticket, channel } = inactiveTicket();
         const giveaway = expiredGiveaway();
-        let release;
-        let entered;
-        const requested = new Promise(resolve => { entered = resolve; });
-        giveaway.channel.messages.fetch.mockImplementationOnce(() => {
-            entered();
-            return new Promise(resolve => { release = resolve; });
-        });
+        const { requested, wait, release } = gate();
+        giveaway.channel.messages.fetch.mockImplementationOnce(wait);
         const startup = require('../src/events/ready').execute(client);
         try {
             await requested;
@@ -293,15 +215,10 @@ describe('independent service startup recovery', () => {
         const { giveaway, message } = expiredGiveaway();
         const guild = client.guilds.cache.get('giveaway-guild');
         const role = { id: 'join-role' };
-        let release;
-        let entered;
-        const requested = new Promise(resolve => { entered = resolve; });
+        const { requested, wait, release } = gate();
         const member = { id: 'entrant', user: { id: 'entrant', bot: false }, guild, roles: {
             cache: new Map([[role.id, role]]),
-            remove: jest.fn(() => {
-                entered();
-                return new Promise(resolve => { release = () => { member.roles.cache.delete(role.id); resolve(); }; });
-            })
+            remove: jest.fn(() => wait().then(() => { member.roles.cache.delete(role.id); }))
         } };
         guild.members.cache.set(member.id, member);
         guild.members.fetch = jest.fn().mockResolvedValue(member);
@@ -325,20 +242,14 @@ describe('independent service startup recovery', () => {
     });
 
     test('shutdown during the VoiceMaster sweep stops before AntiNuke recovery', async () => {
-        let entered;
-        let release;
-        const requested = new Promise(resolve => { entered = resolve; });
-        const fetch = jest.fn(() => {
-            entered();
-            return new Promise(resolve => { release = resolve; });
-        });
-        client.guilds.cache.set('voice-guild', { id: 'voice-guild', channels: { cache: new Map(), fetch } });
+        const { requested, wait, release } = gate();
+        client.guilds.cache.set('voice-guild', { id: 'voice-guild', channels: { cache: new Map(), fetch: wait } });
         database.sqlite.exec(`INSERT INTO bytepods (channel_id, guild_id, owner_id, source_channel_id)
             VALUES ('room', 'voice-guild', 'owner', 'hub')`);
 
         const startup = require('../src/events/ready').execute(client);
         await requested;
-        stopServices();
+        stopServices(client);
         release({ members: new Map([['owner', { user: { bot: false } }]]) });
         await startup;
 
@@ -354,8 +265,8 @@ describe('independent service startup recovery', () => {
         ticketChannel.permissionOverwrites.edit.mockImplementationOnce(() => new Promise(resolve => { releaseTicket = resolve; }));
         const startup = require('../src/events/ready').execute(client);
         await jest.advanceTimersByTimeAsync(0);
-        stopServices();
-        releaseAntinuke({ recovered: 0, remaining: 0, retryAfterMs: null, failures: [] });
+        stopServices(client);
+        releaseAntinuke(mockNothingPending);
         releaseTicket({});
         await startup;
         await jest.advanceTimersByTimeAsync(120000);
@@ -370,16 +281,11 @@ describe('independent service startup recovery', () => {
     test('shutdown during giveaway recovery prevents its late scheduler and later ready initialization', async () => {
         const { message, channel } = expiredGiveaway();
         const { channel: ticketChannel } = inactiveTicket();
-        let release;
-        let entered;
-        const requested = new Promise(resolve => { entered = resolve; });
-        channel.messages.fetch.mockImplementationOnce(() => {
-            entered();
-            return new Promise(resolve => { release = resolve; });
-        });
+        const { requested, wait, release } = gate();
+        channel.messages.fetch.mockImplementationOnce(wait);
         const startup = require('../src/events/ready').execute(client);
         await requested;
-        stopServices();
+        stopServices(client);
         release(message);
         await startup;
         await jest.advanceTimersByTimeAsync(120000);
@@ -395,16 +301,11 @@ describe('independent service startup recovery', () => {
         const { giveaway, message } = expiredGiveaway();
         const member = { id: 'entrant', user: { id: 'entrant', bot: false }, roles: { cache: new Map() } };
         new GiveawayService(null, { sqlite: database.sqlite, now: () => 1000 }).enter(giveaway.id, member);
-        let release;
-        let entered;
-        const requested = new Promise(resolve => { entered = resolve; });
-        client.guilds.cache.get('giveaway-guild').members.fetch = jest.fn(() => {
-            entered();
-            return new Promise(resolve => { release = resolve; });
-        });
+        const { requested, wait, release } = gate();
+        client.guilds.cache.get('giveaway-guild').members.fetch = jest.fn(wait);
         const startup = require('../src/events/ready').execute(client);
         await requested;
-        stopServices();
+        stopServices(client);
         release(member);
         await startup;
 

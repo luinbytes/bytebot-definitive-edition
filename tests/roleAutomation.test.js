@@ -1,21 +1,19 @@
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
 const { Collection, PermissionFlagsBits } = require('discord.js');
 
 describe('self-service and booster role automation', () => {
-    let tempDir;
     let database;
     let automation;
     let service;
+    let AutomationService;
+    let RoleAutomationService;
 
     beforeEach(async () => {
         jest.resetModules();
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-roles-'));
-        process.env.DATABASE_URL = path.join(tempDir, 'sqlite.db');
+        process.env.DATABASE_URL = ':memory:';
         database = require('../src/database');
         await database.runMigrations();
-        const AutomationService = require('../src/services/automationService');
+        AutomationService = require('../src/services/automationService');
+        RoleAutomationService = require('../src/services/roleAutomationService');
         automation = new AutomationService({ guilds: { cache: new Map() } });
     });
 
@@ -23,8 +21,15 @@ describe('self-service and booster role automation', () => {
         automation?.cleanup();
         database.sqlite.close();
         delete process.env.DATABASE_URL;
-        fs.rmSync(tempDir, { recursive: true, force: true });
     });
+
+    // Runs the scheduler and the role service against a client that is in this guild.
+    function useClientOf(guild) {
+        const client = { user: { id: 'bot1' }, guilds: { cache: new Map([['guild1', guild]]) } };
+        automation = new AutomationService(client);
+        service = new RoleAutomationService(client, automation);
+        client.roleAutomationService = service;
+    }
 
     test('published role command families serialize with their full lifecycle', () => {
         const expected = {
@@ -58,7 +63,6 @@ describe('self-service and booster role automation', () => {
         const member = await guild.members.fetch('user1');
         member.guild = guild;
         guild.members.fetch.mockResolvedValue(member);
-        const RoleAutomationService = require('../src/services/roleAutomationService');
         service = new RoleAutomationService({ user: { id: 'bot1' } }, automation);
         await automation.upsert({ guildId: 'guild1', kind: 'reaction-role', key: '100:🎉', config: {
             messageId: '100', channelId: 'channel1', emoji: '🎉', roleId: '200'
@@ -76,7 +80,6 @@ describe('self-service and booster role automation', () => {
         const remove = jest.fn().mockResolvedValue();
         const message = { id: '100', channel: { id: '300' }, react: jest.fn().mockResolvedValue({ users: { remove } }) };
         const guild = { id: '400', channels: { cache: new Map([['300', { messages: { fetch: jest.fn().mockResolvedValue(message) } }]]) } };
-        const RoleAutomationService = require('../src/services/roleAutomationService');
         const { automationRules } = require('../src/database/schema');
         service = new RoleAutomationService({ user: { id: 'bot1' } }, automation);
         const now = Date.now();
@@ -94,7 +97,6 @@ describe('self-service and booster role automation', () => {
         const add = jest.fn().mockResolvedValue({});
         const guild = { id: 'guild1', roles: { cache: new Map([['200', role]]) }, members: { me: { roles: { highest: { position: 10 } } } } };
         const member = { user: { id: 'user1', tag: 'User' }, guild, roles: { cache: new Map(), add, remove: jest.fn() } };
-        const RoleAutomationService = require('../src/services/roleAutomationService');
         service = new RoleAutomationService({ user: { id: 'bot1' } }, automation);
         await automation.upsert({ guildId: 'guild1', kind: 'button-role', key: '100:200', config: {
             messageId: '100', channelId: 'channel1', roleId: '200', label: 'Role'
@@ -114,7 +116,6 @@ describe('self-service and booster role automation', () => {
             edit: jest.fn().mockRejectedValue(new Error('Missing permissions')) };
         const channel = { messages: { fetch: jest.fn().mockResolvedValue(message) } };
         const guild = { id: '400', channels: { cache: new Map([['300', channel]]) } };
-        const RoleAutomationService = require('../src/services/roleAutomationService');
         service = new RoleAutomationService({ user: { id: 'bot1' } }, automation);
         await expect(service.addButtonRole({ guild, messageLink: 'https://discord.com/channels/400/300/100', role,
             createdBy: 'admin1' })).rejects.toThrow('Missing permissions');
@@ -124,7 +125,6 @@ describe('self-service and booster role automation', () => {
     test('button removal refuses messages ByteBot does not own', async () => {
         const message = { id: '100', author: { id: 'other-bot' }, channel: { id: '300' }, edit: jest.fn() };
         const guild = { id: '400', channels: { cache: new Map([['300', { messages: { fetch: jest.fn().mockResolvedValue(message) } }]]) } };
-        const RoleAutomationService = require('../src/services/roleAutomationService');
         service = new RoleAutomationService({ user: { id: 'bot1' } }, automation);
         await automation.upsert({ guildId: '400', kind: 'button-role', key: '100:200', config: {
             messageId: '100', channelId: '300', roleId: '200', label: 'Role'
@@ -154,7 +154,6 @@ describe('self-service and booster role automation', () => {
         const { deniedRolePermissions } = require('../src/database/schema');
         await database.db.insert(deniedRolePermissions).values({ guildId: 'guild1', permission: 'Administrator' });
         const role = { id: '200', editable: true, managed: false, permissions: { has: permission => permission === PermissionFlagsBits.Administrator } };
-        const RoleAutomationService = require('../src/services/roleAutomationService');
         service = new RoleAutomationService({ user: { id: 'bot1' } }, automation);
         await expect(service.validateRole({ id: 'guild1' }, role)).resolves.toMatch(/blocked permission Administrator/);
         const ordinaryRole = { ...role, position: 5, permissions: { has: () => false } };
@@ -173,7 +172,6 @@ describe('self-service and booster role automation', () => {
             me: { roles: { highest: { position: 10 } } }, fetch: jest.fn().mockResolvedValue(member)
         }, channels: { cache: new Map() } };
         member.guild = guild;
-        const AutomationService = require('../src/services/automationService');
         automation = new AutomationService({ guilds: { cache: new Map([['guild1', guild]]) } });
         await automation.upsert({ guildId: 'guild1', kind: 'temp-role', key: 'user1:role1', config: {
             userId: 'user1', roleId: 'role1'
@@ -187,7 +185,6 @@ describe('self-service and booster role automation', () => {
         const fetchError = new Error('Discord unavailable');
         const guild = { id: 'guild1', roles: { cache: new Map([['role1', { id: 'role1' }]]) },
             members: { fetch: jest.fn().mockRejectedValue(fetchError) }, channels: { cache: new Map() } };
-        const AutomationService = require('../src/services/automationService');
         automation = new AutomationService({ guilds: { cache: new Map([['guild1', guild]]) } }, { retryBaseMs: 1000 });
         await automation.upsert({ guildId: 'guild1', kind: 'temp-role', key: 'user1:role1', config: {
             userId: 'user1', roleId: 'role1'
@@ -197,7 +194,6 @@ describe('self-service and booster role automation', () => {
     });
 
     test('booster ownership claims are atomic for owners and existing roles', () => {
-        const RoleAutomationService = require('../src/services/roleAutomationService');
         service = new RoleAutomationService({ user: { id: 'bot1' } }, automation);
         expect(service.claimBoosterRole({ guildId: 'guild1', ownerId: 'user1', roleId: 'role1', maxRoles: 249,
             createdBy: 'admin1' })).toEqual(expect.objectContaining({ status: 'claimed' }));
@@ -212,12 +208,7 @@ describe('self-service and booster role automation', () => {
         const roles = new Collection([['role1', pendingRole]]);
         const guild = { id: 'guild1', roles: { cache: roles, fetch: jest.fn().mockResolvedValue(roles) },
             members: { fetch: jest.fn() }, channels: { cache: new Map() } };
-        const client = { user: { id: 'bot1' }, guilds: { cache: new Map([['guild1', guild]]) } };
-        const AutomationService = require('../src/services/automationService');
-        const RoleAutomationService = require('../src/services/roleAutomationService');
-        automation = new AutomationService(client);
-        service = new RoleAutomationService(client, automation);
-        client.roleAutomationService = service;
+        useClientOf(guild);
         const claim = service.claimBoosterRole({ guildId: 'guild1', ownerId: 'user1', maxRoles: 249, createdBy: 'user1' });
         pendingRole.name = claim.pendingName;
         await automation.upsert({ guildId: 'guild1', kind: 'booster-role', key: 'user1', config: {
@@ -234,12 +225,7 @@ describe('self-service and booster role automation', () => {
         const guild = { id: 'guild1', roles: { cache: new Map([['role1', role]]), fetch: jest.fn() },
             members: { fetch: jest.fn().mockResolvedValue(member) }, channels: { cache: new Map() } };
         member.guild = guild;
-        const client = { user: { id: 'bot1' }, guilds: { cache: new Map([['guild1', guild]]) } };
-        const AutomationService = require('../src/services/automationService');
-        const RoleAutomationService = require('../src/services/roleAutomationService');
-        automation = new AutomationService(client);
-        service = new RoleAutomationService(client, automation);
-        client.roleAutomationService = service;
+        useClientOf(guild);
         service.claimBoosterRole({ guildId: 'guild1', ownerId: 'user1', roleId: 'role1', maxRoles: 249, createdBy: 'admin1' });
         await automation.upsert({ guildId: 'guild1', kind: 'booster-role', key: 'user1', config: {
             roleId: 'role1', shares: [], pendingGrant: true, included: true
@@ -249,15 +235,9 @@ describe('self-service and booster role automation', () => {
     });
 
     test('a manually deleted booster role clears its owner record', async () => {
-        const unknownRole = Object.assign(new Error('Unknown Role'), { code: 10011 });
-        const guild = { id: 'guild1', roles: { cache: new Map(), fetch: jest.fn().mockRejectedValue(unknownRole) },
+        const guild = { id: 'guild1', roles: { cache: new Map(), fetch: jest.fn().mockResolvedValue(null) },
             members: { fetch: jest.fn() }, channels: { cache: new Map() } };
-        const client = { user: { id: 'bot1' }, guilds: { cache: new Map([['guild1', guild]]) } };
-        const AutomationService = require('../src/services/automationService');
-        const RoleAutomationService = require('../src/services/roleAutomationService');
-        automation = new AutomationService(client);
-        service = new RoleAutomationService(client, automation);
-        client.roleAutomationService = service;
+        useClientOf(guild);
         await automation.upsert({ guildId: 'guild1', kind: 'booster-role', key: 'user1', config: {
             roleId: 'role1', shares: [], cleanup: false
         }, nextRunAt: Date.now() - 1, createdBy: 'user1' });
@@ -266,13 +246,12 @@ describe('self-service and booster role automation', () => {
     });
 
     test('booster share updates serialize per owner', async () => {
-        const RoleAutomationService = require('../src/services/roleAutomationService');
         service = new RoleAutomationService({ user: { id: 'bot1' } }, automation);
         const order = [];
         let finish;
         const first = service.withBoosterLock('guild1:user1', () => new Promise(resolve => { finish = () => { order.push('first'); resolve(); }; }));
         const second = service.withBoosterLock('guild1:user1', async () => { order.push('second'); });
-        await Promise.resolve();
+        await new Promise(setImmediate);
         expect(order).toEqual([]);
         finish();
         await Promise.all([first, second]);
@@ -285,12 +264,7 @@ describe('self-service and booster role automation', () => {
         const guild = { id: 'guild1', roles: { cache: new Map([['role1', { id: 'role1', delete: removeRole }]]), fetch: jest.fn() },
             members: { fetch: jest.fn().mockResolvedValue(member) }, channels: { cache: new Map() } };
         member.guild = guild;
-        const client = { user: { id: 'bot1' }, guilds: { cache: new Map([['guild1', guild]]) } };
-        const AutomationService = require('../src/services/automationService');
-        const RoleAutomationService = require('../src/services/roleAutomationService');
-        automation = new AutomationService(client);
-        service = new RoleAutomationService(client, automation);
-        client.roleAutomationService = service;
+        useClientOf(guild);
         await automation.upsert({ guildId: 'guild1', kind: 'booster-role', key: 'user1', config: {
             roleId: 'role1', shares: [], cleanup: false
         }, nextRunAt: Date.now() - 1, createdBy: 'user1' });
@@ -304,7 +278,6 @@ describe('self-service and booster role automation', () => {
         const removeRole = jest.fn().mockResolvedValue({});
         const guild = { id: 'guild1', roles: { cache: new Map([['role1', { id: 'role1', delete: removeRole }]]) } };
         const member = { id: 'user1', guild, premiumSince: null };
-        const RoleAutomationService = require('../src/services/roleAutomationService');
         service = new RoleAutomationService({ user: { id: 'bot1' } }, automation);
         await automation.upsert({ guildId: 'guild1', kind: 'booster-role', key: 'user1', config: { roleId: 'role1', shares: [] }, createdBy: 'user1' });
         await service.handleMemberUpdate({ premiumSince: new Date() }, member);
@@ -318,7 +291,7 @@ describe('self-service and booster role automation', () => {
     });
 
     test('role lists stay within Discord message limits and report omissions', () => {
-        const { boundedList } = require('../src/services/roleAutomationService');
+        const boundedList = require('../src/utils/boundedList');
         const content = boundedList(Array.from({ length: 100 }, (_, index) => `${index}. ${'x'.repeat(80)}`), 'empty');
         expect(content.length).toBeLessThan(2000);
         expect(content).toMatch(/more configured/);

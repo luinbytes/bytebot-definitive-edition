@@ -34,7 +34,7 @@ module.exports = {
             const rules = service.listCustom(interaction.guildId);
             if (!rules.length) return interaction.editReply('No custom scripts configured.');
             const pages = paginateArray(rules, 5);
-            return sendPaginatedMessage({ interaction, deferred: true, totalPages: pages.length, customIdPrefix: 'custom-list',
+            return sendPaginatedMessage({ interaction, totalPages: pages.length, customIdPrefix: 'custom-list',
                 renderPage: page => embeds.brand(`Custom scripts · Page ${page + 1} of ${pages.length}`, pages[page].map(rule => {
                     const config = configOf(rule);
                     const preview = String(config.script || '').replace(/\s+/g, ' ').trim();

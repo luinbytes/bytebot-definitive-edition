@@ -1,14 +1,8 @@
 const { db } = require('../database/index');
 const { bookmarks } = require('../database/schema');
-const { eq, and, desc, like, or } = require('drizzle-orm');
+const { eq, and, desc, like } = require('drizzle-orm');
 const logger = require('./logger');
-const { dbLog } = require('./dbLogger');
-const { getCount, deleteIfOwner, insertIfNotExists } = require('./dbUtil');
-
-/**
- * Bookmark Utility - Handles all bookmark database operations
- * Enforces 100 bookmark limit per user and prevents duplicates
- */
+const { getCount } = require('./dbUtil');
 
 const MAX_BOOKMARKS_PER_USER = 100;
 
@@ -20,7 +14,6 @@ const MAX_BOOKMARKS_PER_USER = 100;
  */
 async function saveBookmark(userId, message) {
     try {
-        // Check if user has reached the limit
         const count = await getBookmarkCount(userId);
         if (count >= MAX_BOOKMARKS_PER_USER) {
             return {
@@ -29,7 +22,6 @@ async function saveBookmark(userId, message) {
             };
         }
 
-        // Check for duplicate
         const duplicate = await db.select().from(bookmarks)
             .where(and(
                 eq(bookmarks.userId, userId),
@@ -56,7 +48,6 @@ async function saveBookmark(userId, message) {
             content = content.substring(0, 3997) + '...';
         }
 
-        // Insert bookmark
         const result = await db.insert(bookmarks).values({
             userId: userId,
             guildId: message.guild?.id || 'DM',
@@ -83,47 +74,27 @@ async function saveBookmark(userId, message) {
 }
 
 /**
- * Get user's bookmarks with pagination and optional search
+ * Get user's bookmarks with pagination
  * @param {string} userId - Discord user ID
- * @param {Object} options - { limit: number, offset: number, search?: string }
+ * @param {Object} options - { limit: number, offset: number }
  * @returns {Array} Array of bookmark objects
  */
 async function getBookmarks(userId, options = {}) {
     try {
-        const { limit = 10, offset = 0, search = null } = options;
+        const { limit = 10, offset = 0 } = options;
 
-        let query = db.select().from(bookmarks)
+        return await db.select().from(bookmarks)
             .where(eq(bookmarks.userId, userId))
             .orderBy(desc(bookmarks.savedAt))
             .limit(limit)
-            .offset(offset);
-
-        // Add search filter if provided
-        if (search) {
-            query = db.select().from(bookmarks)
-                .where(and(
-                    eq(bookmarks.userId, userId),
-                    like(bookmarks.content, `%${search}%`)
-                ))
-                .orderBy(desc(bookmarks.savedAt))
-                .limit(limit)
-                .offset(offset);
-        }
-
-        const results = await query.all();
-        return results;
+            .offset(offset)
+            .all();
     } catch (error) {
         logger.error(`Failed to get bookmarks: ${error}`);
         return [];
     }
 }
 
-/**
- * Get total bookmark count for a user
- * PERFORMANCE: Uses SQL COUNT(*) instead of fetching all records (10-100x faster)
- * @param {string} userId - Discord user ID
- * @returns {number} Total bookmark count
- */
 async function getBookmarkCount(userId) {
     return await getCount(
         bookmarks,
@@ -139,16 +110,17 @@ async function getBookmarkCount(userId) {
  * @returns {Object} { success: boolean, error?: string }
  */
 async function deleteBookmark(userId, bookmarkId) {
-    return await deleteIfOwner(
-        bookmarks,
-        () => and(
-            eq(bookmarks.id, bookmarkId),
-            eq(bookmarks.userId, userId)
-        ),
-        bookmarkId,
-        userId,
-        { operation: 'delete-bookmark' }
-    );
+    try {
+        const deleted = await db.delete(bookmarks)
+            .where(and(eq(bookmarks.id, bookmarkId), eq(bookmarks.userId, userId)))
+            .returning();
+        return deleted.length
+            ? { success: true }
+            : { success: false, error: 'Record not found or you do not have permission to delete it.' };
+    } catch (error) {
+        logger.error(`Failed to delete bookmark: ${error}`);
+        return { success: false, error: error.message };
+    }
 }
 
 /**
@@ -185,14 +157,8 @@ async function deleteAllBookmarks(userId) {
     }
 }
 
-/**
- * Mark a bookmark as deleted when source message is deleted
- * @param {string} messageId - Discord message ID
- * @returns {number} Number of bookmarks marked as deleted
- */
 async function markDeleted(messageId) {
     try {
-        // Update all bookmarks for this message
         const result = await db.update(bookmarks)
             .set({ messageDeleted: true })
             .where(eq(bookmarks.messageId, messageId))
@@ -205,12 +171,6 @@ async function markDeleted(messageId) {
     }
 }
 
-/**
- * Get a single bookmark by ID (with ownership verification)
- * @param {string} userId - Discord user ID
- * @param {number} bookmarkId - Bookmark database ID
- * @returns {Object|null} Bookmark object or null
- */
 async function getBookmarkById(userId, bookmarkId) {
     try {
         const bookmark = await db.select().from(bookmarks)
@@ -229,7 +189,6 @@ async function getBookmarkById(userId, bookmarkId) {
 
 /**
  * Search bookmarks by content
- * PERFORMANCE: Uses SQL COUNT(*) for total instead of fetching all records twice
  * @param {string} userId - Discord user ID
  * @param {string} query - Search query
  * @param {Object} options - { limit: number, offset: number }
@@ -238,32 +197,22 @@ async function getBookmarkById(userId, bookmarkId) {
 async function searchBookmarks(userId, query, options = {}) {
     try {
         const { limit = 10, offset = 0 } = options;
+        const matches = () => and(eq(bookmarks.userId, userId), like(bookmarks.content, `%${query}%`));
 
-        // Get matching bookmarks
         const results = await db.select().from(bookmarks)
-            .where(and(
-                eq(bookmarks.userId, userId),
-                like(bookmarks.content, `%${query}%`)
-            ))
+            .where(matches())
             .orderBy(desc(bookmarks.savedAt))
             .limit(limit)
             .offset(offset)
             .all();
 
-        // Get total count efficiently with SQL COUNT(*)
         const total = await getCount(
             bookmarks,
-            () => and(
-                eq(bookmarks.userId, userId),
-                like(bookmarks.content, `%${query}%`)
-            ),
+            matches,
             { userId, query, operation: 'search-count' }
         );
 
-        return {
-            results: results,
-            total: total
-        };
+        return { results, total };
     } catch (error) {
         logger.error(`Failed to search bookmarks: ${error}`);
         return {

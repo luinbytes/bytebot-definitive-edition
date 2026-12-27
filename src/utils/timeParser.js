@@ -1,16 +1,10 @@
-/**
- * Time Parser Utility
- *
- * Parses simple duration strings into timestamps
- * Supported formats: 10s, 30m, 2h, 5d, 1w, or compound like "2h 30m"
- */
-
-const ONE_SECOND = 1000;
-const ONE_MINUTE = 60000;
-const ONE_HOUR = 3600000;
-const ONE_DAY = 86400000;
-const ONE_WEEK = 604800000;
+const UNIT_MS = { s: 1000, m: 60000, h: 3600000, d: 86400000, w: 604800000 };
+const DURATION_UNITS = [['week', UNIT_MS.w], ['day', UNIT_MS.d], ['hour', UNIT_MS.h], ['minute', UNIT_MS.m], ['second', UNIT_MS.s]];
 const ONE_YEAR = 31536000000;
+const INVALID_FORMAT = {
+    success: false,
+    error: 'Invalid time format. Examples: `10m`, `2h`, `3d`, `1w`, `2h 30m`'
+};
 
 /**
  * Parse a time string into a future timestamp
@@ -19,39 +13,12 @@ const ONE_YEAR = 31536000000;
  */
 function parseTime(input) {
     const normalized = input.toLowerCase().trim();
-    if (!/^(?:\d+[smhdw]\s*)+$/.test(normalized)) {
-        return {
-            success: false,
-            error: 'Invalid time format. Examples: `10m`, `2h`, `3d`, `1w`, `2h 30m`'
-        };
-    }
+    if (!/^(?:\d+[smhdw]\s*)+$/.test(normalized)) return INVALID_FORMAT;
 
-    const regex = /(\d+)([smhdw])/g;
     let totalMs = 0;
-    let match;
+    for (const [, value, unit] of normalized.matchAll(/(\d+)([smhdw])/g)) totalMs += Number(value) * UNIT_MS[unit];
+    if (totalMs === 0) return INVALID_FORMAT;
 
-    while ((match = regex.exec(normalized)) !== null) {
-        const value = parseInt(match[1]);
-        const unit = match[2];
-
-        switch (unit) {
-            case 's': totalMs += value * ONE_SECOND; break;
-            case 'm': totalMs += value * ONE_MINUTE; break;
-            case 'h': totalMs += value * ONE_HOUR; break;
-            case 'd': totalMs += value * ONE_DAY; break;
-            case 'w': totalMs += value * ONE_WEEK; break;
-        }
-    }
-
-    // Validation: must have parsed something
-    if (totalMs === 0) {
-        return {
-            success: false,
-            error: 'Invalid time format. Examples: `10m`, `2h`, `3d`, `1w`, `2h 30m`'
-        };
-    }
-
-    // Validation: max 1 year
     if (totalMs > ONE_YEAR) {
         return {
             success: false,
@@ -68,48 +35,19 @@ function parseTime(input) {
     };
 }
 
-/**
- * Format a duration in milliseconds to a human-readable string
- * @param {number} ms - Duration in milliseconds
- * @returns {string} - Formatted string (e.g., "2 hours 30 minutes")
- */
 function formatDuration(ms) {
     const parts = [];
 
-    const weeks = Math.floor(ms / ONE_WEEK);
-    if (weeks > 0) {
-        parts.push(`${weeks} week${weeks > 1 ? 's' : ''}`);
-        ms -= weeks * ONE_WEEK;
-    }
-
-    const days = Math.floor(ms / ONE_DAY);
-    if (days > 0) {
-        parts.push(`${days} day${days > 1 ? 's' : ''}`);
-        ms -= days * ONE_DAY;
-    }
-
-    const hours = Math.floor(ms / ONE_HOUR);
-    if (hours > 0) {
-        parts.push(`${hours} hour${hours > 1 ? 's' : ''}`);
-        ms -= hours * ONE_HOUR;
-    }
-
-    const minutes = Math.floor(ms / ONE_MINUTE);
-    if (minutes > 0) {
-        parts.push(`${minutes} minute${minutes > 1 ? 's' : ''}`);
-        ms -= minutes * ONE_MINUTE;
-    }
-
-    const seconds = Math.floor(ms / ONE_SECOND);
-    if (seconds > 0) {
-        parts.push(`${seconds} second${seconds > 1 ? 's' : ''}`);
+    for (const [name, unitMs] of DURATION_UNITS) {
+        const count = Math.floor(ms / unitMs);
+        if (count > 0) parts.push(`${count} ${name}${count > 1 ? 's' : ''}`);
+        ms %= unitMs;
     }
 
     if (parts.length === 0) return '0 seconds';
     if (parts.length === 1) return parts[0];
     if (parts.length === 2) return `${parts[0]} and ${parts[1]}`;
 
-    // Join all but last with commas, then add "and" before last
     const last = parts.pop();
     return `${parts.join(', ')}, and ${last}`;
 }

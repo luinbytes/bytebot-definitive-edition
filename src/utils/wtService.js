@@ -3,9 +3,6 @@ const logger = require('./logger');
 const BASE_URL = 'https://api.thunderinsights.dk/v1';
 const API_TIMEOUT = 10000; // 10 seconds - prevent hanging on slow/unresponsive API
 
-/**
- * Service to interact with the ThunderInsights API.
- */
 class WTService {
     /**
      * Search for a player by their nickname.
@@ -31,11 +28,6 @@ class WTService {
         }
     }
 
-    /**
-     * Get comprehensive statistics for a player using the direct endpoint.
-     * @param {number} userid The ID of the player.
-     * @returns {Promise<Object>} Aggregated player statistics.
-     */
     async getPlayerStats(userid) {
         try {
             const response = await require('axios').get(`${BASE_URL}/users/direct/${userid}`, {
@@ -45,13 +37,11 @@ class WTService {
 
             if (!data) return null;
 
-            // Aggregation object
             const stats = {
                 nick: data.nick,
                 clan_tag: data.clan_tag,
                 experience: data.exp || 0,
                 level: data.rank || 0,
-                icon_name: data.icon_name || 'cardicon_default',
                 totals: {
                     ground_kills: 0,
                     air_kills: 0,
@@ -62,7 +52,6 @@ class WTService {
                 }
             };
 
-            // Aggregate userstat data
             if (data.userstat) {
                 const modes = ['arcade', 'historical', 'simulation'];
                 modes.forEach(mode => {
@@ -80,7 +69,6 @@ class WTService {
                 });
             }
 
-            // Calculate derived stats
             const totalKills = stats.totals.ground_kills + stats.totals.air_kills + stats.totals.naval_kills;
             stats.totals.total_kills = totalKills;
 

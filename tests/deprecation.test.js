@@ -1,8 +1,3 @@
-/**
- * Deprecation Pattern Tests
- * Ensures deprecated Discord.js patterns are not used
- */
-
 const fs = require('fs');
 const path = require('path');
 const { glob } = require('glob');

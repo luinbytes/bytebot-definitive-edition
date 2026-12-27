@@ -17,7 +17,6 @@ describe('/lastfm command', () => {
         });
         expect(command.dm_permission).toBe(false);
         expect(command.default_member_permissions).toBeUndefined();
-        expect(command.options).toHaveLength(7);
     });
 
     test('keeps account mutations private and listening results public', async () => {

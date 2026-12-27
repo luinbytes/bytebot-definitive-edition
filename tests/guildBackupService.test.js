@@ -1,6 +1,3 @@
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
 const crypto = require('crypto');
 const { PermissionFlagsBits, PermissionsBitField } = require('discord.js');
 
@@ -20,15 +17,24 @@ function roleGrantGuild() {
     return { guild, actor, role };
 }
 
+// A guild owned by admin1 where the bot can do everything.
+function ownerGuild({ roles = [], channels = [], emojis = [], stickers = [] } = {}) {
+    const inventory = items => ({ cache: new Map(items.map(item => [item.id, item])), create: jest.fn() });
+    return {
+        id: 'guild1', ownerId: 'admin1',
+        members: { fetch: jest.fn().mockResolvedValue({ id: 'admin1' }), me: { permissions: { has: () => true }, roles: { highest: { position: 100 } } } },
+        roles: { everyone: { id: 'guild1' }, ...inventory(roles) },
+        channels: inventory(channels), emojis: inventory(emojis), stickers: inventory(stickers)
+    };
+}
+
 describe('guild backups', () => {
-    let tempDir;
     let database;
     let service;
 
     beforeEach(async () => {
         jest.resetModules();
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-backups-'));
-        process.env.DATABASE_URL = path.join(tempDir, 'sqlite.db');
+        process.env.DATABASE_URL = ':memory:';
         database = require('../src/database');
         await database.runMigrations();
         const { GuildBackupService } = require('../src/services/guildBackupService');
@@ -41,7 +47,6 @@ describe('guild backups', () => {
     afterEach(() => {
         database?.sqlite.close();
         delete process.env.DATABASE_URL;
-        fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
     test('creates a versioned guild-scoped snapshot that can be listed and viewed', () => {
@@ -76,10 +81,7 @@ describe('guild backups', () => {
     });
 
     test('renames and deletes only the creators guild-scoped backup', () => {
-        const guild = {
-            id: 'guild1', roles: { cache: new Map() }, channels: { cache: new Map() },
-            emojis: { cache: new Map() }, stickers: { cache: new Map() }
-        };
+        const guild = ownerGuild();
         service.create({ guild, creatorId: 'admin1', name: 'Original' });
 
         expect(service.rename('guild1', 'other-admin', 'backup-1', 'Stolen')).toBeNull();
@@ -151,14 +153,10 @@ describe('guild backups', () => {
         const roleCreate = jest.fn(async options => ({ id: 'new-role', ...options }));
         const channelCreate = jest.fn(async options => ({ id: options.type === 4 ? 'new-category' : 'new-channel', ...options }));
         let allowed = false;
-        const guild = {
-            id: 'guild1', ownerId: 'admin1',
-            members: { fetch: jest.fn().mockResolvedValue({ id: 'admin1' }), me: { permissions: { has: jest.fn(() => allowed) }, roles: { highest: { position: 100 } } } },
-            roles: { everyone: { id: 'guild1' }, cache: new Map(), create: roleCreate },
-            channels: { cache: new Map(), create: channelCreate },
-            emojis: { cache: new Map(), create: jest.fn() },
-            stickers: { cache: new Map(), create: jest.fn() }
-        };
+        const guild = ownerGuild();
+        guild.members.me.permissions.has = () => allowed;
+        guild.roles.create = roleCreate;
+        guild.channels.create = channelCreate;
 
         await expect(service.restore({ guild, creatorId: 'admin1', id: 'backup-1', sections: ['roles', 'channels'] }))
             .rejects.toThrow('confirmation');
@@ -281,17 +279,9 @@ describe('guild backups', () => {
     });
 
     test('ByteBot-only restore cannot reenable another actors autorole without fresh role authority', async () => {
-        const actor = { id: 'admin1', permissions: new PermissionsBitField(PermissionFlagsBits.ManageGuild),
-            roles: { highest: { position: 10 } } };
-        const role = { id: 'role1', name: 'Reward', position: 5, managed: false, editable: true,
-            permissions: new PermissionsBitField(0n) };
-        const guild = { id: 'guild1', ownerId: 'owner1',
-            roles: { everyone: { id: 'guild1' }, cache: new Map([[role.id, role]]), create: jest.fn() },
-            channels: { cache: new Map(), create: jest.fn() }, emojis: { cache: new Map(), create: jest.fn() },
-            stickers: { cache: new Map(), create: jest.fn() }, members: {
-                me: { permissions: new PermissionsBitField(PermissionFlagsBits.Administrator), roles: { highest: { position: 20 } } },
-                fetch: jest.fn().mockResolvedValue(actor)
-            } };
+        const { guild, actor, role } = roleGrantGuild();
+        guild.ownerId = 'owner1';
+        actor.permissions = new PermissionsBitField(PermissionFlagsBits.ManageGuild);
         database.sqlite.prepare("INSERT INTO antinuke_admins (guild_id, user_id, added_by, created_at) VALUES ('guild1', 'admin1', 'owner1', 1)").run();
         database.sqlite.prepare(`INSERT INTO automation_rules (guild_id, kind, key, config, enabled, created_by, created_at, updated_at)
             VALUES ('guild1', 'autorole', 'user:role1', '{"roleId":"role1"}', 1, 'owner1', 1, 1)`).run();
@@ -333,17 +323,10 @@ describe('guild backups', () => {
         ['custom achievement reward', 'custom_achievements', { achievement_id: 'custom1', title: 'Reward', description: 'Reward', emoji: 'x',
             rarity: 'common', check_type: 'manual', grant_role: 1, points: 1, created_by: 'owner1', enabled: 0 }]
     ])('preflights %s grants against current roles even in disabled configuration', async (name, table, values) => {
-        const actor = { id: 'admin1', permissions: new PermissionsBitField([
-            PermissionFlagsBits.ManageGuild, PermissionFlagsBits.ManageRoles
-        ]), roles: { highest: { position: 5 } } };
-        const role = { id: 'role1', name: 'Higher reward', position: 3, managed: false, editable: true,
-            permissions: new PermissionsBitField(0n) };
-        const guild = { id: 'guild1', ownerId: 'owner1',
-            roles: { everyone: { id: 'guild1' }, cache: new Map([[role.id, role]]), create: jest.fn() },
-            channels: { cache: new Map(), create: jest.fn() }, emojis: { cache: new Map() }, stickers: { cache: new Map() }, members: {
-                me: { permissions: new PermissionsBitField(PermissionFlagsBits.Administrator), roles: { highest: { position: 20 } } },
-                fetch: jest.fn().mockResolvedValue(actor)
-            } };
+        const { guild, actor, role } = roleGrantGuild();
+        guild.ownerId = 'owner1';
+        actor.roles.highest.position = 5;
+        role.position = 3;
         database.sqlite.prepare("INSERT INTO antinuke_admins (guild_id, user_id, added_by, created_at) VALUES ('guild1', 'admin1', 'owner1', 1)").run();
         const row = { guild_id: guild.id, ...(table === 'automation_rules' ? { created_by: 'owner1', created_at: 1, updated_at: 1 } : {}), ...values };
         database.sqlite.prepare(`INSERT INTO ${table} (${Object.keys(row).join(', ')}) VALUES (${Object.keys(row).map(() => '?').join(', ')})`).run(...Object.values(row));
@@ -609,13 +592,9 @@ describe('guild backups', () => {
         const oldEmoji = { id: 'old-emoji', name: 'old', managed: false, roles: { cache: new Map() },
             delete: jest.fn(async () => {}) };
         const oldSticker = { id: 'old-sticker', name: 'old', delete: jest.fn(async () => {}) };
-        const guild = {
-            id: 'guild1', ownerId: 'admin1', members: { fetch: jest.fn().mockResolvedValue({ id: 'admin1' }), me: { permissions: { has: jest.fn(() => true) }, roles: { highest: { position: 100 } } } },
-            roles: { everyone: { id: 'guild1' }, cache: new Map([[oldRole.id, oldRole]]), create: jest.fn() },
-            channels: { cache: new Map([[oldChannel.id, oldChannel]]), create: jest.fn() },
-            emojis: { cache: new Map([[oldEmoji.id, oldEmoji]]), create: jest.fn(async () => ({ id: 'new-emoji' })) },
-            stickers: { cache: new Map([[oldSticker.id, oldSticker]]), create: jest.fn(async () => { throw new Error('slot unavailable'); }) }
-        };
+        const guild = ownerGuild({ roles: [oldRole], channels: [oldChannel], emojis: [oldEmoji], stickers: [oldSticker] });
+        guild.emojis.create = jest.fn(async () => ({ id: 'new-emoji' }));
+        guild.stickers.create = jest.fn(async () => { throw new Error('slot unavailable'); });
 
         const result = await service.restore({
             guild, creatorId: 'admin1', id: 'backup-1', mode: 'destructive',
@@ -639,13 +618,7 @@ describe('guild backups', () => {
             edit: jest.fn(async () => {}), delete: jest.fn() };
         const keptChannel = { id: 'channel1', name: 'general', type: 0, position: 0, parentId: null, topic: null,
             rateLimitPerUser: 0, nsfw: false, permissionOverwrites: { cache: new Map() }, edit: jest.fn(async () => {}), delete: jest.fn() };
-        const guild = {
-            id: 'guild1', ownerId: 'admin1',
-            members: { fetch: jest.fn().mockResolvedValue({ id: 'admin1' }), me: { permissions: { has: () => true }, roles: { highest: { position: 100 } } } },
-            roles: { everyone: { id: 'guild1' }, cache: new Map([[keptRole.id, keptRole]]), create: jest.fn() },
-            channels: { cache: new Map([[keptChannel.id, keptChannel]]), create: jest.fn() },
-            emojis: { cache: new Map(), create: jest.fn() }, stickers: { cache: new Map(), create: jest.fn() }
-        };
+        const guild = ownerGuild({ roles: [keptRole], channels: [keptChannel] });
         service.create({ guild, creatorId: 'admin1', name: 'Base' });
         keptRole.name = 'Renamed';
         keptRole.iconURL = () => null;
@@ -679,13 +652,8 @@ describe('guild backups', () => {
         const create = jest.fn()
             .mockRejectedValueOnce(Object.assign(new Error('Maximum number of guild roles reached (250)'), { code: 30005 }))
             .mockResolvedValue({ id: 'vip-new' });
-        const guild = {
-            id: 'guild1', ownerId: 'admin1',
-            members: { fetch: jest.fn().mockResolvedValue({ id: 'admin1' }), me: { permissions: { has: () => true }, roles: { highest: { position: 100 } } } },
-            roles: { everyone: { id: 'guild1' }, cache: new Map([[vip.id, vip]]), create },
-            channels: { cache: new Map(), create: jest.fn() },
-            emojis: { cache: new Map(), create: jest.fn() }, stickers: { cache: new Map(), create: jest.fn() }
-        };
+        const guild = ownerGuild({ roles: [vip] });
+        guild.roles.create = create;
         service.create({ guild, creatorId: 'admin1', name: 'Base' });
         guild.roles.cache.delete('vip');
         const stale = { id: 'stale', name: 'Stale', managed: false, editable: true, position: 2,
@@ -709,13 +677,8 @@ describe('guild backups', () => {
         const create = jest.fn()
             .mockRejectedValueOnce(Object.assign(new Error('Maximum number of guild channels reached (500)'), { code: 30013 }))
             .mockResolvedValue({ id: 'cat-new' });
-        const guild = {
-            id: 'guild1', ownerId: 'admin1',
-            members: { fetch: jest.fn().mockResolvedValue({ id: 'admin1' }), me: { permissions: { has: () => true }, roles: { highest: { position: 100 } } } },
-            roles: { everyone: { id: 'guild1' }, cache: new Map(), create: jest.fn() },
-            channels: { cache: new Map([[category.id, category], [child.id, child]]), create },
-            emojis: { cache: new Map(), create: jest.fn() }, stickers: { cache: new Map(), create: jest.fn() }
-        };
+        const guild = ownerGuild({ channels: [category, child] });
+        guild.channels.create = create;
         service.create({ guild, creatorId: 'admin1', name: 'Base' });
         guild.channels.cache.delete('cat');
         const stale = { id: 'stale', name: 'spam', type: 0, position: 1, parentId: null,
@@ -734,13 +697,7 @@ describe('guild backups', () => {
     test('destructive restore converts a kept channel back to its saved type', async () => {
         const channel = { id: 'news', name: 'news', type: 0, position: 0, parentId: null, topic: null,
             rateLimitPerUser: 0, nsfw: false, permissionOverwrites: { cache: new Map() }, edit: jest.fn(async () => {}) };
-        const guild = {
-            id: 'guild1', ownerId: 'admin1',
-            members: { fetch: jest.fn().mockResolvedValue({ id: 'admin1' }), me: { permissions: { has: () => true }, roles: { highest: { position: 100 } } } },
-            roles: { everyone: { id: 'guild1' }, cache: new Map(), create: jest.fn() },
-            channels: { cache: new Map([[channel.id, channel]]), create: jest.fn() },
-            emojis: { cache: new Map(), create: jest.fn() }, stickers: { cache: new Map(), create: jest.fn() }
-        };
+        const guild = ownerGuild({ channels: [channel] });
         service.create({ guild, creatorId: 'admin1', name: 'Base' });
         channel.type = 5;
 
@@ -756,13 +713,8 @@ describe('guild backups', () => {
             permissions: { bitfield: 0n }, hoist: false, mentionable: false };
         const emoji = { id: 'emoji1', name: 'wave', managed: false, animated: false, url: 'https://cdn.example/wave.png',
             roles: { cache: new Map([['vip', vip]]) }, edit: jest.fn(async () => {}), delete: jest.fn() };
-        const guild = {
-            id: 'guild1', ownerId: 'admin1',
-            members: { fetch: jest.fn().mockResolvedValue({ id: 'admin1' }), me: { permissions: { has: () => true }, roles: { highest: { position: 100 } } } },
-            roles: { everyone: { id: 'guild1' }, cache: new Map([[vip.id, vip]]), create: jest.fn(async () => ({ id: 'vip-new' })) },
-            channels: { cache: new Map(), create: jest.fn() },
-            emojis: { cache: new Map([[emoji.id, emoji]]), create: jest.fn() }, stickers: { cache: new Map(), create: jest.fn() }
-        };
+        const guild = ownerGuild({ roles: [vip], emojis: [emoji] });
+        guild.roles.create = jest.fn(async () => ({ id: 'vip-new' }));
         service.create({ guild, creatorId: 'admin1', name: 'Base' });
         guild.roles.cache.delete('vip');
         emoji.name = 'renamed';
@@ -778,13 +730,7 @@ describe('guild backups', () => {
     test('destructive restore puts saved metadata back on a kept sticker', async () => {
         const sticker = { id: 'sticker1', name: 'hello', description: 'Hello', tags: 'wave', url: 'https://cdn.example/hello.png',
             edit: jest.fn(async () => {}), delete: jest.fn() };
-        const guild = {
-            id: 'guild1', ownerId: 'admin1',
-            members: { fetch: jest.fn().mockResolvedValue({ id: 'admin1' }), me: { permissions: { has: () => true }, roles: { highest: { position: 100 } } } },
-            roles: { everyone: { id: 'guild1' }, cache: new Map(), create: jest.fn() },
-            channels: { cache: new Map(), create: jest.fn() },
-            emojis: { cache: new Map(), create: jest.fn() }, stickers: { cache: new Map([[sticker.id, sticker]]), create: jest.fn() }
-        };
+        const guild = ownerGuild({ stickers: [sticker] });
         service.create({ guild, creatorId: 'admin1', name: 'Base' });
         sticker.name = 'renamed';
 
@@ -805,13 +751,8 @@ describe('guild backups', () => {
         service.create({ guild: source, creatorId: 'admin1', name: 'Base' });
         const oldRole = { id: 'old-role', name: 'Old', managed: false, editable: true, position: 1,
             permissions: { bitfield: 0n }, delete: jest.fn(async () => {}) };
-        const guild = {
-            id: 'guild1', ownerId: 'admin1',
-            members: { fetch: jest.fn().mockResolvedValue({ id: 'admin1' }), me: { permissions: { has: () => true }, roles: { highest: { position: 100 } } } },
-            roles: { everyone: { id: 'guild1' }, cache: new Map([[oldRole.id, oldRole]]),
-                create: jest.fn(async () => { throw new Error('Role limit reached'); }) },
-            channels: { cache: new Map(), create: jest.fn() }, emojis: { cache: new Map() }, stickers: { cache: new Map() }
-        };
+        const guild = ownerGuild({ roles: [oldRole] });
+        guild.roles.create.mockRejectedValue(new Error('Role limit reached'));
 
         const result = await service.restore({ guild, creatorId: 'admin1', id: 'backup-1', mode: 'destructive',
             sections: ['roles'], confirmed: true });
@@ -825,25 +766,16 @@ describe('guild backups', () => {
     });
 
     test('rejects an unmanageable destructive target before deleting anything', async () => {
-        const source = {
-            id: 'guild1', roles: { cache: new Map() }, channels: { cache: new Map() },
-            emojis: { cache: new Map() }, stickers: { cache: new Map() }
-        };
+        const source = ownerGuild();
         service.create({ guild: source, creatorId: 'admin1', name: 'Empty' });
         const deleteRole = jest.fn();
         const deleteChannel = jest.fn();
-        const guild = {
-            id: 'guild1', ownerId: 'admin1', members: { fetch: jest.fn().mockResolvedValue({ id: 'admin1' }), me: { permissions: { has: () => true }, roles: { highest: { position: 100 } } } },
-            roles: { everyone: { id: 'guild1' }, cache: new Map([
-                ['protected', { id: 'protected', name: 'Protected', managed: false, editable: false, position: 1,
-                    permissions: { bitfield: 0n }, delete: deleteRole }]
-            ]), create: jest.fn() },
-            channels: { cache: new Map([
-                ['channel1', { id: 'channel1', name: 'general', type: 0, position: 0, parentId: null,
-                    permissionOverwrites: { cache: new Map() }, delete: deleteChannel }]
-            ]), create: jest.fn() },
-            emojis: { cache: new Map(), create: jest.fn() }, stickers: { cache: new Map(), create: jest.fn() }
-        };
+        const guild = ownerGuild({
+            roles: [{ id: 'protected', name: 'Protected', managed: false, editable: false, position: 1,
+                permissions: { bitfield: 0n }, delete: deleteRole }],
+            channels: [{ id: 'channel1', name: 'general', type: 0, position: 0, parentId: null,
+                permissionOverwrites: { cache: new Map() }, delete: deleteChannel }]
+        });
 
         await expect(service.restore({
             guild, creatorId: 'admin1', id: 'backup-1', mode: 'destructive',
@@ -860,12 +792,7 @@ describe('guild backups', () => {
         database.sqlite.prepare(`INSERT INTO moderation_logs
             (guild_id, target_id, executor_id, action, reason, timestamp)
             VALUES ('guild1', 'member1', 'admin1', 'WARN', 'Keep this', 1)`).run();
-        const guild = {
-            id: 'guild1', ownerId: 'admin1', members: { fetch: jest.fn().mockResolvedValue({ id: 'admin1' }), me: { permissions: { has: jest.fn(() => true) }, roles: { highest: { position: 100 } } } },
-            roles: { everyone: { id: 'guild1' }, cache: new Map(), create: jest.fn() },
-            channels: { cache: new Map(), create: jest.fn() },
-            emojis: { cache: new Map(), create: jest.fn() }, stickers: { cache: new Map(), create: jest.fn() }
-        };
+        const guild = ownerGuild();
         service.create({ guild, creatorId: 'admin1', name: 'ByteBot config' });
         database.sqlite.prepare("UPDATE lifecycle_messages SET template = 'Changed' WHERE guild_id = 'guild1'").run();
 
@@ -886,12 +813,7 @@ describe('guild backups', () => {
     });
 
     test('restoring a backup made before the /server split moves its command rules to the new paths', async () => {
-        const guild = {
-            id: 'guild1', ownerId: 'admin1', members: { fetch: jest.fn().mockResolvedValue({ id: 'admin1' }), me: { permissions: { has: jest.fn(() => true) }, roles: { highest: { position: 100 } } } },
-            roles: { everyone: { id: 'guild1' }, cache: new Map(), create: jest.fn() },
-            channels: { cache: new Map(), create: jest.fn() },
-            emojis: { cache: new Map(), create: jest.fn() }, stickers: { cache: new Map(), create: jest.fn() }
-        };
+        const guild = ownerGuild();
         service.create({ guild, creatorId: 'admin1', name: 'Old rules' });
         const row = database.sqlite.prepare("SELECT payload FROM guild_backups WHERE id = 'backup-1'").get();
         const payload = JSON.parse(row.payload);
@@ -969,10 +891,7 @@ describe('guild backups', () => {
             timers.push(callback);
             return { unref: jest.fn() };
         });
-        const guild = {
-            id: 'guild1', roles: { cache: new Map() }, channels: { cache: new Map() },
-            emojis: { cache: new Map() }, stickers: { cache: new Map() }
-        };
+        const guild = ownerGuild();
         service.create({ guild, creatorId: 'admin1', name: 'Previewed' });
         const values = { guild, creatorId: 'admin1', id: 'backup-1', mode: 'merge', sections: ['roles'] };
         const preview = service.issuePreview(values);
@@ -1009,15 +928,7 @@ describe('guild backups', () => {
     });
 
     test('rejects corrupted or unknown payloads and enforces five backups per creator', () => {
-        let nextId = 0;
-        const { GuildBackupService } = require('../src/services/guildBackupService');
-        service = new GuildBackupService({
-            sqlite: database.sqlite, now: () => 1000, randomUUID: () => `backup-${++nextId}`, sleep: async () => {}
-        });
-        const guild = {
-            id: 'guild1', roles: { cache: new Map() }, channels: { cache: new Map() },
-            emojis: { cache: new Map() }, stickers: { cache: new Map() }
-        };
+        const guild = ownerGuild();
         for (let index = 1; index <= 5; index++) service.create({ guild, creatorId: 'admin1', name: `Backup ${index}` });
         expect(() => service.create({ guild, creatorId: 'admin1', name: 'Backup 6' })).toThrow('five backups');
 

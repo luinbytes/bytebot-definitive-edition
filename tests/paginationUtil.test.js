@@ -3,154 +3,25 @@
  * Tests reusable pagination functions
  */
 
-const { createPaginationButtons, paginateArray, calculatePaginationMeta, handlePaginationInteraction } = require('../src/utils/paginationUtil');
-
-// Mock Discord.js
-jest.mock('discord.js', () => ({
-    ButtonBuilder: jest.fn().mockImplementation(function() {
-        this.setCustomId = jest.fn().mockReturnThis();
-        this.setLabel = jest.fn().mockReturnThis();
-        this.setStyle = jest.fn().mockReturnThis();
-        this.setEmoji = jest.fn().mockReturnThis();
-        this.setDisabled = jest.fn().mockReturnThis();
-        return this;
-    }),
-    ButtonStyle: { Primary: 1 },
-    ActionRowBuilder: jest.fn().mockImplementation(function() {
-        this.addComponents = jest.fn().mockReturnThis();
-        return this;
-    }),
-    MessageFlags: { Ephemeral: 64 },
-    ComponentType: { Button: 2 }
-}));
-
-// Mock embeds
-jest.mock('../src/utils/embeds', () => ({
-    error: jest.fn((title, description) => ({ data: { title, description } }))
-}));
+const { createPaginationButtons, paginateArray, handlePaginationInteraction } = require('../src/utils/paginationUtil');
 
 describe('Pagination Utility', () => {
     describe('createPaginationButtons', () => {
-        test('should create action row with prev/next buttons', () => {
-            const row = createPaginationButtons(0, 3, 'test');
-
-            expect(row.addComponents).toHaveBeenCalled();
-        });
-
-        test('should disable previous button on first page', () => {
-            const { ButtonBuilder } = require('discord.js');
-
-            createPaginationButtons(0, 3, 'test');
-
-            // Get the first button (previous)
-            const buttonCalls = ButtonBuilder.mock.results;
-            const prevButton = buttonCalls[buttonCalls.length - 2].value; // Second to last
-
-            expect(prevButton.setDisabled).toHaveBeenCalledWith(true);
-        });
-
-        test('should disable next button on last page', () => {
-            const { ButtonBuilder } = require('discord.js');
-
-            createPaginationButtons(2, 3, 'test');
-
-            // Get the second button (next)
-            const buttonCalls = ButtonBuilder.mock.results;
-            const nextButton = buttonCalls[buttonCalls.length - 1].value; // Last
-
-            expect(nextButton.setDisabled).toHaveBeenCalledWith(true);
-        });
-
-        test('should enable both buttons on middle pages', () => {
-            const { ButtonBuilder } = require('discord.js');
-
-            createPaginationButtons(1, 3, 'test');
-
-            const buttonCalls = ButtonBuilder.mock.results;
-            const prevButton = buttonCalls[buttonCalls.length - 2].value;
-            const nextButton = buttonCalls[buttonCalls.length - 1].value;
-
-            expect(prevButton.setDisabled).toHaveBeenCalledWith(false);
-            expect(nextButton.setDisabled).toHaveBeenCalledWith(false);
+        test.each([[0, true, false], [1, false, false], [2, false, true]])('page %i of 3 disables the right buttons', (page, prevDisabled, nextDisabled) => {
+            const { components } = createPaginationButtons(page, 3, 'test').toJSON();
+            expect(components.map(button => [button.custom_id, Boolean(button.disabled)]))
+                .toEqual([['test_prev', prevDisabled], ['test_next', nextDisabled]]);
         });
     });
 
     describe('paginateArray', () => {
-        test('should split array into pages', () => {
-            const items = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-            const pages = paginateArray(items, 3);
-
-            expect(pages).toEqual([
-                [1, 2, 3],
-                [4, 5, 6],
-                [7, 8, 9],
-                [10]
-            ]);
-        });
-
-        test('should handle empty arrays', () => {
-            const pages = paginateArray([], 5);
-
-            expect(pages).toEqual([]);
-        });
-
-        test('should handle single page', () => {
-            const items = [1, 2, 3];
-            const pages = paginateArray(items, 5);
-
-            expect(pages).toEqual([[1, 2, 3]]);
-        });
-
-        test('should handle exact page sizes', () => {
-            const items = [1, 2, 3, 4, 5, 6];
-            const pages = paginateArray(items, 3);
-
-            expect(pages).toEqual([
-                [1, 2, 3],
-                [4, 5, 6]
-            ]);
-        });
-    });
-
-    describe('calculatePaginationMeta', () => {
-        test('should calculate correct metadata', () => {
-            const meta = calculatePaginationMeta(50, 10, 3);
-
-            expect(meta).toEqual({
-                totalPages: 5,
-                offset: 20,
-                isLastPage: false,
-                isFirstPage: false
-            });
-        });
-
-        test('should identify first page', () => {
-            const meta = calculatePaginationMeta(50, 10, 1);
-
-            expect(meta.isFirstPage).toBe(true);
-            expect(meta.isLastPage).toBe(false);
-        });
-
-        test('should identify last page', () => {
-            const meta = calculatePaginationMeta(50, 10, 5);
-
-            expect(meta.isFirstPage).toBe(false);
-            expect(meta.isLastPage).toBe(true);
-        });
-
-        test('should handle single page', () => {
-            const meta = calculatePaginationMeta(5, 10, 1);
-
-            expect(meta.totalPages).toBe(1);
-            expect(meta.isFirstPage).toBe(true);
-            expect(meta.isLastPage).toBe(true);
-        });
-
-        test('should handle partial last page', () => {
-            const meta = calculatePaginationMeta(25, 10, 3);
-
-            expect(meta.totalPages).toBe(3);
-            expect(meta.offset).toBe(20);
+        test.each([
+            [[1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 3, [[1, 2, 3], [4, 5, 6], [7, 8, 9], [10]]],
+            [[], 5, []],
+            [[1, 2, 3], 5, [[1, 2, 3]]],
+            [[1, 2, 3, 4, 5, 6], 3, [[1, 2, 3], [4, 5, 6]]]
+        ])('splits %j into pages of %i', (items, size, pages) => {
+            expect(paginateArray(items, size)).toEqual(pages);
         });
     });
 
@@ -198,20 +69,6 @@ describe('Pagination Utility', () => {
                     time: 60000
                 })
             );
-        });
-
-        test('should register collector handlers', async () => {
-            const renderPage = jest.fn().mockResolvedValue({ data: { title: 'Page' } });
-
-            await handlePaginationInteraction({
-                message: mockMessage,
-                interaction: mockInteraction,
-                renderPage,
-                totalPages: 3
-            });
-
-            expect(mockCollector.on).toHaveBeenCalledWith('collect', expect.any(Function));
-            expect(mockCollector.on).toHaveBeenCalledWith('end', expect.any(Function));
         });
 
         test('should remove buttons on collector end', async () => {
@@ -295,7 +152,7 @@ describe('Pagination Utility', () => {
             await expect(mockCollector.listeners.collect(click)).resolves.toBeUndefined();
             expect(click.update).not.toHaveBeenCalled();
             expect(click.reply).toHaveBeenCalledWith(expect.objectContaining({
-                embeds: [expect.objectContaining({ data: expect.objectContaining({ title: 'Page Unavailable' }) })]
+                embeds: [expect.objectContaining({ data: expect.objectContaining({ title: '❌ Page Unavailable' }) })]
             }));
         });
 

@@ -136,11 +136,9 @@ module.exports = {
 
                 let allAchievements = Array.from(manager.achievements.values());
 
-                // Add custom achievements for this guild
                 const customAchs = await manager.getCustomAchievements(interaction.guild.id);
                 allAchievements.push(...customAchs);
 
-                // For remove command, only show achievements the user actually has
                 if (subcommand === 'remove') {
                     const targetUser = interaction.options.getUser('user');
                     if (targetUser) {
@@ -161,12 +159,10 @@ module.exports = {
                     }
                 }
 
-                // Filter by user input
                 const search = focusedOption.value.toLowerCase();
                 const filtered = allAchievements
                     .filter(ach => {
                         return ach.title.toLowerCase().includes(search) ||
-                               ach.achievementId?.toLowerCase().includes(search) ||
                                ach.id?.toLowerCase().includes(search) ||
                                ach.description.toLowerCase().includes(search);
                     })
@@ -189,9 +185,6 @@ module.exports = {
     permissions: [PermissionFlagsBits.Administrator]
 };
 
-/**
- * Handle setup subcommand - configure role reward settings
- */
 async function handleSetup(interaction) {
     try {
         const enabled = interaction.options.getBoolean('enabled');
@@ -202,7 +195,6 @@ async function handleSetup(interaction) {
 
         await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
 
-        // Check if at least one option was provided
         if (enabled === null && !prefix && useRarityColors === null &&
             cleanupOrphaned === null && notifyOnEarn === null) {
             return interaction.editReply({
@@ -255,11 +247,6 @@ async function handleSetup(interaction) {
             );
         }
 
-        const embed = embeds.success(
-            '⚙️ Configuration Updated',
-            'Achievement role reward settings have been updated.'
-        );
-
         const changedSettings = [];
         if (enabled !== null) changedSettings.push(`**Enabled:** ${enabled ? '✅' : '❌'}`);
         if (prefix) changedSettings.push(`**Prefix:** ${prefix}`);
@@ -267,9 +254,7 @@ async function handleSetup(interaction) {
         if (cleanupOrphaned !== null) changedSettings.push(`**Auto Cleanup:** ${cleanupOrphaned ? '✅' : '❌'}`);
         if (notifyOnEarn !== null) changedSettings.push(`**DM Notifications:** ${notifyOnEarn ? '✅' : '❌'}`);
 
-        embed.setDescription(changedSettings.join('\n'));
-
-        await interaction.editReply({ embeds: [embed] });
+        await interaction.editReply({ embeds: [embeds.success('⚙️ Configuration Updated', changedSettings.join('\n'))] });
 
         logger.success(`Achievement config updated in ${interaction.guild.name} by ${interaction.user.tag}`);
 
@@ -278,9 +263,6 @@ async function handleSetup(interaction) {
     }
 }
 
-/**
- * Handle view subcommand - show current configuration
- */
 async function handleView(interaction) {
     try {
         await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
@@ -300,22 +282,18 @@ async function handleView(interaction) {
 
         if (!config) {
             embed.setDescription('**Status:** Using default settings (not configured)\n\n**Default Settings:**');
-            embed.addFields(
-                { name: 'Enabled', value: '✅ Yes', inline: true },
-                { name: 'Role Prefix', value: '🏆', inline: true },
-                { name: 'Rarity Colors', value: '✅ Yes', inline: true },
-                { name: 'Auto Cleanup', value: '✅ Yes', inline: true },
-                { name: 'DM Notifications', value: '✅ Yes', inline: true }
-            );
-        } else {
-            embed.addFields(
-                { name: 'Enabled', value: config.enabled ? '✅ Yes' : '❌ No', inline: true },
-                { name: 'Role Prefix', value: config.rolePrefix, inline: true },
-                { name: 'Rarity Colors', value: config.useRarityColors ? '✅ Yes' : '❌ No', inline: true },
-                { name: 'Auto Cleanup', value: config.cleanupOrphaned ? '✅ Yes' : '❌ No', inline: true },
-                { name: 'DM Notifications', value: config.notifyOnEarn ? '✅ Yes' : '❌ No', inline: true }
-            );
         }
+        const { enabled, rolePrefix, useRarityColors, cleanupOrphaned, notifyOnEarn } = config || {
+            enabled: true, rolePrefix: '🏆', useRarityColors: true, cleanupOrphaned: true, notifyOnEarn: true
+        };
+        const yesNo = value => value ? '✅ Yes' : '❌ No';
+        embed.addFields(
+            { name: 'Enabled', value: yesNo(enabled), inline: true },
+            { name: 'Role Prefix', value: rolePrefix, inline: true },
+            { name: 'Rarity Colors', value: yesNo(useRarityColors), inline: true },
+            { name: 'Auto Cleanup', value: yesNo(cleanupOrphaned), inline: true },
+            { name: 'DM Notifications', value: yesNo(notifyOnEarn), inline: true }
+        );
 
         embed.setFooter({ text: 'Use /achievement setup to configure settings' });
 
@@ -326,9 +304,6 @@ async function handleView(interaction) {
     }
 }
 
-/**
- * Handle cleanup subcommand - manually trigger orphaned role cleanup
- */
 async function handleCleanup(interaction, client) {
     try {
         await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
@@ -339,7 +314,6 @@ async function handleCleanup(interaction, client) {
             });
         }
 
-        // Run cleanup
         await client.activityStreakService.cleanupOrphanedRoles();
 
         const embed = embeds.success(
@@ -356,14 +330,10 @@ async function handleCleanup(interaction, client) {
     }
 }
 
-/**
- * Handle list_roles subcommand - list all achievement roles with member counts
- */
 async function handleListRoles(interaction) {
     try {
         await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
 
-        // Get all achievement roles for this guild
         const guildRoles = await dbLog.select('achievementRoles',
             () => db.select()
                 .from(achievementRoles)
@@ -413,17 +383,12 @@ async function handleListRoles(interaction) {
     }
 }
 
-/**
- * Handle create subcommand - show modal for custom achievement creation
- */
 async function handleCreate(interaction) {
     try {
-        // Create modal with achievement fields
         const modal = new ModalBuilder()
             .setCustomId('achievement_create_modal')
             .setTitle('Create Custom Achievement');
 
-        // Achievement ID (auto-generated from title, shown in step 2)
         const titleInput = new TextInputBuilder()
             .setCustomId('achievement_title')
             .setLabel('Achievement Title')
@@ -464,7 +429,6 @@ async function handleCreate(interaction) {
             .setRequired(true)
             .setMaxLength(4);
 
-        // Add inputs to action rows
         modal.addComponents(
             new ActionRowBuilder().addComponents(titleInput),
             new ActionRowBuilder().addComponents(descriptionInput),
@@ -480,47 +444,49 @@ async function handleCreate(interaction) {
     }
 }
 
-/**
- * Handle award subcommand - manually award achievement to user
- */
+/** Reads the options that award and remove share. Replies and returns null when they cannot be used. */
+async function loadAwardTarget(interaction, client) {
+    const targetUser = interaction.options.getUser('user');
+    const achievementId = interaction.options.getString('achievement');
+
+    await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
+
+    if (!client.activityStreakService) {
+        await interaction.editReply({
+            embeds: [embeds.error('Service Unavailable', 'Activity streak service is not initialized.')]
+        });
+        return null;
+    }
+
+    const achievement = await client.activityStreakService.achievementManager.getById(achievementId, interaction.guild.id);
+    if (!achievement) {
+        await interaction.editReply({
+            embeds: [embeds.error('Not Found', `Achievement \`${achievementId}\` does not exist.`)]
+        });
+        return null;
+    }
+
+    return { targetUser, achievementId, achievement };
+}
+
 async function handleAward(interaction, client) {
     try {
-        const targetUser = interaction.options.getUser('user');
-        const achievementId = interaction.options.getString('achievement');
+        const target = await loadAwardTarget(interaction, client);
+        if (!target) return;
+        const { targetUser, achievementId, achievement } = target;
 
-        await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
-
-        if (!client.activityStreakService) {
+        if (achievement.seasonal && !client.activityStreakService.achievementManager.isSeasonalActive(achievement)) {
             return interaction.editReply({
-                embeds: [embeds.error('Service Unavailable', 'Activity streak service is not initialized.')]
+                embeds: [embeds.error(
+                    'Seasonal Achievement Inactive',
+                    `**${achievement.title}** is a seasonal achievement that is not currently active.\n\n` +
+                    `**Event:** ${achievement.seasonalEvent}\n` +
+                    `**Active:** ${achievement.startDate} to ${achievement.endDate}\n\n` +
+                    `This achievement can only be awarded during its active period.`
+                )]
             });
         }
 
-        // Verify achievement exists
-        const achievement = await client.activityStreakService.achievementManager.getById(achievementId, interaction.guild.id);
-        if (!achievement) {
-            return interaction.editReply({
-                embeds: [embeds.error('Not Found', `Achievement \`${achievementId}\` does not exist.`)]
-            });
-        }
-
-        // Check if seasonal achievement is active
-        if (achievement.seasonal) {
-            const canAward = await client.activityStreakService.achievementManager.canAward(achievementId);
-            if (!canAward) {
-                return interaction.editReply({
-                    embeds: [embeds.error(
-                        'Seasonal Achievement Inactive',
-                        `**${achievement.title}** is a seasonal achievement that is not currently active.\n\n` +
-                        `**Event:** ${achievement.seasonalEvent}\n` +
-                        `**Active:** ${achievement.startDate} to ${achievement.endDate}\n\n` +
-                        `This achievement can only be awarded during its active period.`
-                    )]
-                });
-            }
-        }
-
-        // Check if user already has the achievement
         const hasAchievement = await client.activityStreakService.hasAchievement(
             targetUser.id,
             interaction.guild.id,
@@ -536,7 +502,6 @@ async function handleAward(interaction, client) {
             });
         }
 
-        // Award the achievement (mark as manually awarded by admin)
         await client.activityStreakService.awardAchievement(
             targetUser.id,
             interaction.guild.id,
@@ -575,26 +540,10 @@ async function handleAward(interaction, client) {
 
 async function handleRemove(interaction, client) {
     try {
-        const targetUser = interaction.options.getUser('user');
-        const achievementId = interaction.options.getString('achievement');
+        const target = await loadAwardTarget(interaction, client);
+        if (!target) return;
+        const { targetUser, achievementId, achievement } = target;
 
-        await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
-
-        if (!client.activityStreakService) {
-            return interaction.editReply({
-                embeds: [embeds.error('Service Unavailable', 'Activity streak service is not initialized.')]
-            });
-        }
-
-        // Verify achievement exists
-        const achievement = await client.activityStreakService.achievementManager.getById(achievementId, interaction.guild.id);
-        if (!achievement) {
-            return interaction.editReply({
-                embeds: [embeds.error('Not Found', `Achievement \`${achievementId}\` does not exist.`)]
-            });
-        }
-
-        // Check if user has the achievement
         const hasAchievement = await client.activityStreakService.hasAchievement(
             targetUser.id,
             interaction.guild.id,
@@ -610,7 +559,6 @@ async function handleRemove(interaction, client) {
             });
         }
 
-        // Remove the achievement
         await client.activityStreakService.removeAchievement(
             targetUser.id,
             interaction.guild.id,
@@ -637,9 +585,6 @@ async function handleRemove(interaction, client) {
     }
 }
 
-/**
- * Handle enable and disable subcommands for this server
- */
 async function handleToggle(interaction, enabled) {
     const action = enabled ? 'enable' : 'disable';
     const status = enabled ? 'enabled' : 'disabled';
@@ -678,10 +623,7 @@ async function handleToggle(interaction, enabled) {
 
         const embed = embeds.success(
             `${enabled ? '✅' : '❌'} Achievement System ${label}`,
-            `The achievement system has been ${status} for this server.`
-        );
-
-        embed.setDescription('**What this means:**\n' + (enabled
+            '**What this means:**\n' + (enabled
             ? '• Achievement tracking is now active\n' +
             '• Users will earn achievements for activity\n' +
             '• Missed achievements will be backfilled on bot restart\n' +

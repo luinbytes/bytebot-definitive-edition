@@ -13,16 +13,6 @@ const GRACE_PERIOD = 7 * 24 * 60 * 60 * 1000;
 // Undeliverable reminders back off and then give up instead of retrying every minute forever.
 const RETRY_DELAYS = [60 * 1000, 5 * 60 * 1000, 15 * 60 * 1000, 60 * 60 * 1000, 6 * 60 * 60 * 1000];
 
-/**
- * ReminderService - Handles scheduled user notifications
- *
- * Features:
- * - Personal DM reminders
- * - Channel reminders
- * - Restart resilience (loads active reminders on startup)
- * - Long delay handling (> 24.8 days)
- * - Automatic cleanup on guild leave
- */
 class ReminderService {
     constructor(client) {
         this.client = client;
@@ -30,14 +20,10 @@ class ReminderService {
         this.deliveryAttempts = new Map(); // reminderId -> failed deliveries since this process started
     }
 
-    /**
-     * Load all active reminders on startup
-     */
     async loadReminders() {
         try {
             const now = Date.now();
 
-            // Get all active reminders
             const activeReminders = await dbLog.select('reminders',
                 () => db.select()
                     .from(reminders)
@@ -50,13 +36,10 @@ class ReminderService {
 
             for (const reminder of activeReminders) {
                 if (reminder.triggerAt <= now) {
-                    // Overdue reminder
                     if (now - reminder.triggerAt < GRACE_PERIOD) {
-                        // Within grace period, fire immediately
                         logger.info(`Firing overdue reminder ${reminder.id} (${Math.round((now - reminder.triggerAt) / 1000)}s late)`);
                         await this.fireReminder(reminder.id);
                     } else {
-                        // Too old, mark as missed
                         logger.warn(`Reminder ${reminder.id} missed by ${Math.round((now - reminder.triggerAt) / 60000)}min, marking inactive`);
                         await dbLog.update('reminders',
                             () => db.update(reminders)
@@ -66,7 +49,6 @@ class ReminderService {
                         );
                     }
                 } else {
-                    // Future reminder, schedule it
                     this.scheduleReminder(reminder);
                 }
             }
@@ -78,16 +60,11 @@ class ReminderService {
         }
     }
 
-    /**
-     * Schedule a reminder
-     */
     scheduleReminder(reminder) {
-        if (this.activeTimers.has(reminder.id)) clearTimeout(this.activeTimers.get(reminder.id));
-        this.activeTimers.delete(reminder.id);
+        this.clearReminderTimers(reminder.id);
         const delay = reminder.triggerAt - Date.now();
 
         if (delay <= 0) {
-            // Immediate fire
             this.fireReminder(reminder.id);
             return;
         }
@@ -107,9 +84,6 @@ class ReminderService {
         this.activeTimers.set(reminder.id, timeoutId);
     }
 
-    /**
-     * Fire a reminder (send to user/channel and mark as inactive)
-     */
     async fireReminder(reminderId) {
         try {
             // Atomic check-and-mark (prevents duplicate fires in sharded environments)
@@ -135,20 +109,13 @@ class ReminderService {
             const reminder = result[0];
             const lateMs = Date.now() - new Date(reminder.triggerAt).getTime();
 
-            // Build embed
             const embed = embeds.brand('⏰ Reminder', reminder.message);
             embed.setFooter({ text: `Set ${this.getRelativeTime(reminder.createdAt)}${lateMs > 5 * 60 * 1000 ? ' • Delivered late' : ''}` });
             embed.setTimestamp(reminder.createdAt);
 
-            // Determine where to send
-            let delivered;
-            if (reminder.channelId) {
-                // Channel reminder
-                delivered = await this.sendChannelReminder(reminder, embed);
-            } else {
-                // DM reminder
-                delivered = await this.sendDMReminder(reminder, embed);
-            }
+            const delivered = reminder.channelId
+                ? await this.sendChannelReminder(reminder, embed)
+                : await this.sendDMReminder(reminder, embed);
 
             if (!delivered) {
                 const attempt = this.deliveryAttempts.get(reminderId) || 0;
@@ -172,9 +139,7 @@ class ReminderService {
 
             logger.info(`Fired reminder ${reminderId} for user ${reminder.userId}`);
 
-            // Clear from active timers
             this.deliveryAttempts.delete(reminderId);
-            this.activeTimers.delete(reminderId);
             return true;
 
         } catch (error) {
@@ -182,35 +147,22 @@ class ReminderService {
         }
     }
 
-    /**
-     * Send a channel reminder
-     */
     async sendChannelReminder(reminder, embed) {
         try {
             const channel = await fetchChannel(this.client, reminder.channelId, { logContext: 'reminder-channel' });
 
             if (!channel) {
-                // Channel deleted, send DM instead
                 logger.warn(`Channel ${reminder.channelId} deleted, sending reminder to user DM`);
                 return this.sendDMReminder(reminder, embed);
             }
 
-            // Check if bot has permissions
             const botMember = await fetchMember(channel.guild, this.client.user.id, { logContext: 'reminder-bot-perms' });
             if (!botMember || !channel.permissionsFor(botMember).has('SendMessages')) {
-                // Lost permissions, send DM instead
                 logger.warn(`Lost permissions in channel ${reminder.channelId}, sending reminder to user DM`);
                 return this.sendDMReminder(reminder, embed);
             }
 
-            // Fetch user to mention
-            const user = await this.client.users.fetch(reminder.userId).catch(() => null);
-            const mention = user ? `${user}` : `<@${reminder.userId}>`;
-
-            await channel.send({
-                content: mention,
-                embeds: [embed]
-            });
+            await channel.send({ content: `<@${reminder.userId}>`, embeds: [embed] });
             return true;
 
         } catch (error) {
@@ -219,9 +171,6 @@ class ReminderService {
         }
     }
 
-    /**
-     * Send a DM reminder
-     */
     async sendDMReminder(reminder, embed) {
         try {
             const user = await this.client.users.fetch(reminder.userId);
@@ -231,16 +180,11 @@ class ReminderService {
                 const guild = await this.client.guilds.fetch(reminder.guildId).catch(() => null);
                 const guildName = guild ? guild.name : 'Unknown Server';
 
-                // Check if user is still in guild
                 const member = guild ? await fetchMember(guild, reminder.userId, { logContext: 'reminder-user-guild-check' }) : null;
-                if (!member) {
-                    embed.setDescription(`📍 From **${guildName}** (you are no longer a member)\n\n${reminder.message}`);
-                } else {
-                    embed.setDescription(`📍 From **${guildName}**\n\n${reminder.message}`);
-                }
+                embed.setDescription(`📍 From **${guildName}**${member ? '' : ' (you are no longer a member)'}\n\n${reminder.message}`);
             }
 
-            const dmResult = await safeDMUser(user, { embeds: [embed] }, { logError: true, logContext: 'reminder-dm' });
+            const dmResult = await safeDMUser(user, { embeds: [embed] }, { logContext: 'reminder-dm' });
 
             if (!dmResult) {
                 logger.warn(`Failed to send DM reminder to user ${reminder.userId} (DMs disabled or blocked)`);
@@ -253,39 +197,28 @@ class ReminderService {
         }
     }
 
-    /**
-     * Cancel a reminder
-     */
     async cancelReminder(reminderId, userId) {
-        try {
-            // Atomic check and update
-            const result = await dbLog.update('reminders',
-                () => db.update(reminders)
-                    .set({ active: false })
-                    .where(and(
-                        eq(reminders.id, reminderId),
-                        eq(reminders.userId, userId),
-                        eq(reminders.active, true)
-                    ))
-                    .returning()
-                    .all(),
-                { reminderId, userId, operation: 'cancel' }
-            );
+        const result = await dbLog.update('reminders',
+            () => db.update(reminders)
+                .set({ active: false })
+                .where(and(
+                    eq(reminders.id, reminderId),
+                    eq(reminders.userId, userId),
+                    eq(reminders.active, true)
+                ))
+                .returning()
+                .all(),
+            { reminderId, userId, operation: 'cancel' }
+        );
 
-            if (result.length === 0) {
-                throw new Error('Reminder not found or already inactive');
-            }
-
-            // Clear timeout/interval
-            this.clearReminderTimers(reminderId);
-
-            logger.debug(`Cancelled reminder ${reminderId}`);
-            return result[0];
-
-        } catch (error) {
-            logger.error(`Failed to cancel reminder ${reminderId}:`, error);
-            throw error;
+        if (result.length === 0) {
+            throw new Error('Reminder not found or already inactive');
         }
+
+        this.clearReminderTimers(reminderId);
+
+        logger.debug(`Cancelled reminder ${reminderId}`);
+        return result[0];
     }
 
     async snoozeReminder(reminderId, userId, triggerAt) {
@@ -302,7 +235,6 @@ class ReminderService {
             { reminderId, userId, operation: 'snooze' }
         );
         if (!result.length) throw new Error('Reminder not found or already inactive');
-        this.clearReminderTimers(reminderId);
         this.scheduleReminder(result[0]);
         return result[0];
     }
@@ -312,9 +244,6 @@ class ReminderService {
         this.activeTimers.delete(reminderId);
     }
 
-    /**
-     * Cleanup all timers
-     */
     cleanup() {
         logger.info('Cleaning up reminder service...');
 
@@ -322,9 +251,6 @@ class ReminderService {
         this.activeTimers.clear();
     }
 
-    /**
-     * Get relative time string
-     */
     getRelativeTime(timestamp) {
         const diff = Date.now() - timestamp;
         const seconds = Math.floor(diff / 1000);

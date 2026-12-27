@@ -37,7 +37,7 @@ test('posts the panel in the pod chat with the owner left out and the greeting k
 test('caps a large whitelist inside the embed field limit with a +N more count', () => {
     const { getControlPanel } = require('../src/components/bytepodControls');
     const whitelist = Array.from({ length: 998 }, (_, i) => `1${String(i).padStart(17, '0')}`);
-    const { embeds } = getControlPanel('pod-1', false, 0, whitelist, []);
+    const { embeds } = getControlPanel(false, 0, whitelist, []);
     const field = embeds[0].toJSON().fields.find(f => f.name === 'Whitelisted');
     expect(field.value.length).toBeLessThanOrEqual(1024);
     expect(field.value).toContain(`<@${whitelist[0]}>`);

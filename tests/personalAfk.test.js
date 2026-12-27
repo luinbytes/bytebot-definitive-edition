@@ -1,6 +1,3 @@
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
 const { Collection } = require('discord.js');
 
 jest.mock('../src/utils/honeypotUtil', () => ({ handleHoneypotMessage: jest.fn().mockResolvedValue(false) }));
@@ -9,15 +6,13 @@ jest.mock('../src/services/antiraidService', () => ({ handleMassMention: jest.fn
 jest.mock('../src/services/automodService', () => ({ handleMessage: jest.fn().mockResolvedValue(false) }));
 
 describe('AFK message behavior', () => {
-    let tempDir;
     let database;
     let service;
     let messageCreate;
 
     beforeEach(async () => {
         jest.resetModules();
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-afk-'));
-        process.env.DATABASE_URL = path.join(tempDir, 'sqlite.db');
+        process.env.DATABASE_URL = ':memory:';
         database = require('../src/database');
         await database.runMigrations();
         service = require('../src/services/personalUtilityService');
@@ -27,7 +22,6 @@ describe('AFK message behavior', () => {
     afterEach(() => {
         database.sqlite.close();
         delete process.env.DATABASE_URL;
-        fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
     test('welcomes back the author and reports distinct mentioned AFK users safely', async () => {

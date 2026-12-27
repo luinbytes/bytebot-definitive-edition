@@ -5,7 +5,26 @@ const { eq, and, desc } = require('drizzle-orm');
 const embeds = require('../../utils/embeds');
 const { dbLog } = require('../../utils/dbLogger');
 const { fetchChannel, safeMessageFetch } = require('../../utils/discordApiUtil');
-const { STATUS_EMOJIS, updateSuggestionVotes } = require('../../utils/moderation/suggestionVotes');
+const { STATUS_EMOJIS, suggestionEmbed, updateSuggestionVotes } = require('../../utils/moderation/suggestionVotes');
+
+function getSuggestionConfig(guildId) {
+    return db.select().from(suggestionConfig).where(eq(suggestionConfig.guildId, guildId)).get();
+}
+
+function findSuggestion(guildId, id) {
+    return db.select().from(suggestions).where(and(eq(suggestions.id, id), eq(suggestions.guildId, guildId))).get();
+}
+
+function suggestionNotFound(id) {
+    return { embeds: [embeds.error('Suggestion Not Found', `No suggestion with ID #${id} was found in this server.`)] };
+}
+
+function cannotPostIn(guild, channel) {
+    if (channel.permissionsFor(guild.members.me).has(['SendMessages', 'EmbedLinks', 'AddReactions'])) return null;
+    return {
+        embeds: [embeds.error('Missing Permissions', `I don't have permission to send messages, embeds, or add reactions in ${channel}.`)]
+    };
+}
 
 module.exports = {
     register: false,
@@ -109,9 +128,7 @@ module.exports = {
     async execute(interaction) {
         const subcommand = interaction.options.getSubcommand();
 
-        // Submit is user-facing (ephemeral confirmation), others are admin (ephemeral)
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-
 
         switch (subcommand) {
             case 'setup':
@@ -119,15 +136,15 @@ module.exports = {
                 break;
 
             case 'approve':
-                await this.handleApprove(interaction);
+                await this.handleReview(interaction, 'approved');
                 break;
 
             case 'deny':
-                await this.handleDeny(interaction);
+                await this.handleReview(interaction, 'denied');
                 break;
 
             case 'implement':
-                await this.handleImplement(interaction);
+                await this.handleReview(interaction, 'implemented');
                 break;
 
             case 'view':
@@ -149,7 +166,6 @@ module.exports = {
     },
 
     async handleSetup(interaction) {
-        // Check admin permission
         if (!interaction.member.permissions.has(PermissionFlagsBits.ManageGuild)) {
             return interaction.editReply({
                 embeds: [embeds.error(
@@ -163,27 +179,12 @@ module.exports = {
         const reviewRole = interaction.options.getRole('review_role');
         const allowAnonymous = interaction.options.getBoolean('allow_anonymous') ?? false;
 
-        // Verify bot permissions in channel
-        const permissions = channel.permissionsFor(interaction.guild.members.me);
-        if (!permissions.has(['SendMessages', 'EmbedLinks', 'AddReactions'])) {
-            return interaction.editReply({
-                embeds: [embeds.error(
-                    'Missing Permissions',
-                    `I don't have permission to send messages, embeds, or add reactions in ${channel}.`
-                )]
-            });
-        }
+        const denied = cannotPostIn(interaction.guild, channel);
+        if (denied) return interaction.editReply(denied);
 
-        // Check if already configured
-        const existing = await db
-            .select()
-            .from(suggestionConfig)
-            .where(eq(suggestionConfig.guildId, interaction.guild.id))
-            .limit(1)
-            .then(rows => rows[0]);
+        const existing = getSuggestionConfig(interaction.guild.id);
 
         if (existing) {
-            // Update existing config
             await dbLog.update('suggestionConfig',
                 () => db.update(suggestionConfig)
                     .set({
@@ -196,7 +197,6 @@ module.exports = {
                 { guildId: interaction.guild.id, channelId: channel.id }
             );
         } else {
-            // Create new config
             await dbLog.insert('suggestionConfig',
                 () => db.insert(suggestionConfig).values({
                     guildId: interaction.guild.id,
@@ -223,23 +223,10 @@ module.exports = {
         await interaction.editReply({ embeds: [setupEmbed] });
     },
 
-    async handleApprove(interaction) {
-        await this.handleReview(interaction, 'approved');
-    },
-
-    async handleDeny(interaction) {
-        await this.handleReview(interaction, 'denied');
-    },
-
-    async handleImplement(interaction) {
-        await this.handleReview(interaction, 'implemented');
-    },
-
     async handleReview(interaction, newStatus) {
         const id = interaction.options.getInteger('id');
         const reason = interaction.options.getString('reason') || interaction.options.getString('note');
 
-        // Check if user can review suggestions
         const canReview = await this.checkReviewPermission(interaction);
         if (!canReview) {
             return interaction.editReply({
@@ -250,25 +237,8 @@ module.exports = {
             });
         }
 
-        // Get suggestion
-        const suggestion = await db
-            .select()
-            .from(suggestions)
-            .where(and(
-                eq(suggestions.id, id),
-                eq(suggestions.guildId, interaction.guild.id)
-            ))
-            .limit(1)
-            .then(rows => rows[0]);
-
-        if (!suggestion) {
-            return interaction.editReply({
-                embeds: [embeds.error(
-                    'Suggestion Not Found',
-                    `No suggestion with ID #${id} was found in this server.`
-                )]
-            });
-        }
+        const suggestion = findSuggestion(interaction.guild.id, id);
+        if (!suggestion) return interaction.editReply(suggestionNotFound(id));
 
         if (suggestion.status !== 'pending') {
             return interaction.editReply({
@@ -279,7 +249,6 @@ module.exports = {
             });
         }
 
-        // Update suggestion status
         await dbLog.update('suggestions',
             () => db.update(suggestions)
                 .set({
@@ -292,10 +261,8 @@ module.exports = {
             { suggestionId: id, newStatus, reviewedBy: interaction.user.id }
         );
 
-        // Update the suggestion message
         await this.updateSuggestionMessage(interaction.guild, suggestion, newStatus, reason);
 
-        // Try to DM the suggester
         try {
             const suggester = await interaction.client.users.fetch(suggestion.userId);
             const statusColors = {
@@ -323,7 +290,6 @@ module.exports = {
             // User has DMs disabled or blocked the bot
         }
 
-        // Reply to command
         await interaction.editReply({
             embeds: [embeds.success(
                 `Suggestion ${newStatus.charAt(0).toUpperCase() + newStatus.slice(1)}`,
@@ -335,24 +301,8 @@ module.exports = {
     async handleView(interaction) {
         const id = interaction.options.getInteger('id');
 
-        const suggestion = await db
-            .select()
-            .from(suggestions)
-            .where(and(
-                eq(suggestions.id, id),
-                eq(suggestions.guildId, interaction.guild.id)
-            ))
-            .limit(1)
-            .then(rows => rows[0]);
-
-        if (!suggestion) {
-            return interaction.editReply({
-                embeds: [embeds.error(
-                    'Suggestion Not Found',
-                    `No suggestion with ID #${id} was found in this server.`
-                )]
-            });
-        }
+        const suggestion = findSuggestion(interaction.guild.id, id);
+        if (!suggestion) return interaction.editReply(suggestionNotFound(id));
 
         const suggester = suggestion.anonymous
             ? '🎭 Anonymous'
@@ -380,7 +330,6 @@ module.exports = {
             }
         }
 
-        // Add jump link to original message
         const jumpLink = `https://discord.com/channels/${suggestion.guildId}/${suggestion.channelId}/${suggestion.messageId}`;
         viewEmbed.addFields({ name: 'Original Message', value: `[Jump to Suggestion](${jumpLink})` });
 
@@ -391,26 +340,14 @@ module.exports = {
         const status = interaction.options.getString('status');
         const limit = interaction.options.getInteger('limit') ?? 10;
 
-        let query = db
-            .select()
+        const results = await db.select()
             .from(suggestions)
-            .where(eq(suggestions.guildId, interaction.guild.id))
+            .where(and(
+                eq(suggestions.guildId, interaction.guild.id),
+                status ? eq(suggestions.status, status) : undefined
+            ))
             .orderBy(desc(suggestions.createdAt))
             .limit(limit);
-
-        if (status) {
-            query = db
-                .select()
-                .from(suggestions)
-                .where(and(
-                    eq(suggestions.guildId, interaction.guild.id),
-                    eq(suggestions.status, status)
-                ))
-                .orderBy(desc(suggestions.createdAt))
-                .limit(limit);
-        }
-
-        const results = await query;
 
         if (results.length === 0) {
             return interaction.editReply({
@@ -470,24 +407,16 @@ module.exports = {
     },
 
     async checkReviewPermission(interaction) {
-        // Check if user has admin permission
         if (interaction.member.permissions.has(PermissionFlagsBits.ManageGuild)) {
             return true;
         }
 
-        // Check if review role is configured
-        const config = await db
-            .select()
-            .from(suggestionConfig)
-            .where(eq(suggestionConfig.guildId, interaction.guild.id))
-            .limit(1)
-            .then(rows => rows[0]);
+        const config = getSuggestionConfig(interaction.guild.id);
 
         if (!config || !config.reviewRoleId) {
             return false; // No review role set, admin only
         }
 
-        // Check if user has the review role
         return interaction.member.roles.cache.has(config.reviewRoleId);
     },
 
@@ -508,20 +437,11 @@ module.exports = {
         }
     },
 
-    /**
-     * Handle /suggestion submit - User-facing suggestion submission
-     */
     async handleSubmit(interaction) {
         const idea = interaction.options.getString('idea');
         const anonymous = interaction.options.getBoolean('anonymous') ?? false;
 
-        // Check if suggestion system is set up
-        const config = await db
-            .select()
-            .from(suggestionConfig)
-            .where(eq(suggestionConfig.guildId, interaction.guild.id))
-            .limit(1)
-            .then(rows => rows[0]);
+        const config = getSuggestionConfig(interaction.guild.id);
 
         if (!config) {
             return interaction.editReply({
@@ -541,7 +461,6 @@ module.exports = {
             });
         }
 
-        // Check if anonymous suggestions are allowed
         if (anonymous && !config.allowAnonymous) {
             return interaction.editReply({
                 embeds: [embeds.error(
@@ -551,7 +470,6 @@ module.exports = {
             });
         }
 
-        // Get suggestion channel
         const channel = await fetchChannel(interaction.guild, config.channelId, { logContext: 'suggestion-submit' });
         if (!channel) {
             return interaction.editReply({
@@ -562,16 +480,8 @@ module.exports = {
             });
         }
 
-        // Check if bot can send messages in channel
-        const permissions = channel.permissionsFor(interaction.guild.members.me);
-        if (!permissions.has(['SendMessages', 'EmbedLinks', 'AddReactions'])) {
-            return interaction.editReply({
-                embeds: [embeds.error(
-                    'Missing Permissions',
-                    `I don't have permission to send messages, embeds, or add reactions in ${channel}.`
-                )]
-            });
-        }
+        const denied = cannotPostIn(interaction.guild, channel);
+        if (denied) return interaction.editReply(denied);
 
         // Create suggestion in database first to get ID
         const [suggestion] = await db.insert(suggestions).values({
@@ -587,33 +497,11 @@ module.exports = {
             anonymous: anonymous
         }).returning();
 
-        // Create suggestion embed
-        const suggestionEmbed = embeds.base(
-            `Suggestion #${suggestion.id}`,
-            idea
-        )
-            .addFields([
-                {
-                    name: 'Author',
-                    value: anonymous ? '🎭 Anonymous' : `${interaction.user}`,
-                    inline: true
-                },
-                {
-                    name: 'Status',
-                    value: '⏳ Pending',
-                    inline: true
-                },
-                {
-                    name: 'Votes',
-                    value: '👍 0 | 👎 0',
-                    inline: true
-                }
-            ])
-            .setFooter({ text: `ID: ${suggestion.id} • React to vote!` });
+        const embed = suggestionEmbed(suggestion).setFooter({ text: `ID: ${suggestion.id} • React to vote!` });
 
         let message;
         try {
-            message = await channel.send({ embeds: [suggestionEmbed] });
+            message = await channel.send({ embeds: [embed] });
             await db.update(suggestions)
                 .set({ messageId: message.id })
                 .where(eq(suggestions.id, suggestion.id));
@@ -629,7 +517,6 @@ module.exports = {
         // Missing seed reactions should not orphan an otherwise valid suggestion.
         await Promise.allSettled([message.react('👍'), message.react('👎')]);
 
-        // Reply to user
         await interaction.editReply({
             embeds: [embeds.success(
                 'Suggestion Submitted',

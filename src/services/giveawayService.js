@@ -4,12 +4,29 @@ const {
 } = require('discord.js');
 const { sqlite } = require('../database');
 const logger = require('../utils/logger');
-const { renderScript } = require('./richContentService');
+const { httpUrl } = require('./lifecycleMessageService');
+const { SAFE_MENTIONS, renderScript } = require('./richContentService');
 
 const MIN_DURATION = 10000;
 const MAX_DURATION = 30 * 86400000;
 const DELIVERY_LEASE_MS = 15 * 60000;
-const SAFE_MENTIONS = { parse: [], repliedUser: false };
+
+function validateFields({ prize, winnerCount, minLevel, maxLevel }) {
+    if (!prize || prize.length > 256) throw new Error('Prize must be 1-256 characters.');
+    if (!Number.isInteger(winnerCount) || winnerCount < 1 || winnerCount > 50) throw new Error('Number of winners must be between 1 and 50.');
+    const validLevel = level => level === null || (Number.isInteger(level) && level >= 0 && level <= 1000);
+    if (!validLevel(minLevel)) throw new Error('Minimum level must be between 0 and 1000.');
+    if (!validLevel(maxLevel)) throw new Error('Maximum level must be between 0 and 1000.');
+    if (minLevel !== null && maxLevel !== null && minLevel > maxLevel) throw new Error('Minimum level cannot exceed maximum level.');
+}
+
+function requireChannelPermissions(guild, channel, place) {
+    const required = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages,
+        PermissionFlagsBits.EmbedLinks, PermissionFlagsBits.ReadMessageHistory];
+    if (!guild.members.me.permissionsIn(channel).has(required)) {
+        throw new Error(`I need View Channel, Send Messages, Embed Links, and Read Message History ${place}.`);
+    }
+}
 
 function parseDuration(value) {
     const match = /^\s*(\d+)\s*([smhdw])\s*$/i.exec(String(value || ''));
@@ -32,19 +49,15 @@ function rowToGiveaway(row) {
         hostId: row.host_id, prize: row.prize, description: row.description,
         requiredRoleId: row.required_role_id, imageUrl: row.image_url, thumbnailUrl: row.thumbnail_url,
         winnerCount: row.winner_count, minLevel: row.min_level, maxLevel: row.max_level,
-        templateSnapshot: row.template_snapshot, status: row.status, endsAt: row.ends_at,
-        createdAt: row.created_at, updatedAt: row.updated_at, endedAt: row.ended_at
+        templateSnapshot: row.template_snapshot, status: row.status, endsAt: row.ends_at
     };
 }
 
 function rowToRound(row) {
     if (!row) return null;
     return {
-        id: row.id, giveawayId: row.giveaway_id, roundNumber: row.round_number,
-        candidates: parseJson(row.candidates_snapshot, []), exclusions: parseJson(row.exclusions_snapshot, []),
-        winnerIds: parseJson(row.winners_snapshot, []), actorId: row.actor_id,
-        createdAt: row.created_at, deliveryToken: row.delivery_token,
-        deliveryLeaseUntil: row.delivery_lease_until, announcedAt: row.announced_at
+        id: row.id, actorId: row.actor_id,
+        winnerIds: parseJson(row.winners_snapshot, []), deliveryToken: row.delivery_token
     };
 }
 
@@ -95,11 +108,9 @@ class GiveawayService {
     updateConfig(guildId, values) {
         const allowed = { dmCreator: 'dm_creator', dmWinners: 'dm_winners', template: 'template' };
         const entries = Object.entries(values).filter(([key]) => allowed[key]);
-        if (!entries.length) return this.ensureConfig(guildId);
         this.ensureConfig(guildId);
         this.sqlite.prepare(`UPDATE giveaway_configs SET ${entries.map(([key]) => `${allowed[key]} = ?`).join(', ')}, updated_at = ? WHERE guild_id = ?`)
             .run(...entries.map(([, value]) => typeof value === 'boolean' ? Number(value) : value), this.now(), guildId);
-        return this.ensureConfig(guildId);
     }
 
     savePreset(guildId, name, script, actorId) {
@@ -110,7 +121,6 @@ class GiveawayService {
         this.sqlite.prepare(`INSERT INTO giveaway_presets (guild_id, name, script, created_by, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (guild_id, name) DO UPDATE SET script = excluded.script, updated_at = excluded.updated_at`)
             .run(guildId, key, script.trim(), actorId, now, now);
-        return this.sqlite.prepare('SELECT * FROM giveaway_presets WHERE guild_id = ? AND name = ?').get(guildId, key);
     }
 
     listPresets(guildId) {
@@ -136,26 +146,13 @@ class GiveawayService {
             created_by = excluded.created_by, updated_at = excluded.updated_at`).run(guildId, roleId, maximum, actorId, this.now());
     }
 
-    setMemberLevel(guildId, userId, level, xp = 0) {
-        if (!Number.isInteger(level) || level < 0 || level > 1000) throw new Error('Level must be between 0 and 1000.');
-        this.sqlite.prepare(`INSERT INTO member_levels (guild_id, user_id, xp, level, updated_at) VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT (guild_id, user_id) DO UPDATE SET xp = excluded.xp, level = excluded.level, updated_at = excluded.updated_at`)
-            .run(guildId, userId, xp, level, this.now());
-    }
-
     reserveGiveaway(values) {
         const prize = String(values.prize || '').trim();
-        if (!prize || prize.length > 256) throw new Error('Prize must be 1-256 characters.');
-        if (!Number.isInteger(values.winnerCount) || values.winnerCount < 1 || values.winnerCount > 50) {
-            throw new Error('Number of winners must be between 1 and 50.');
-        }
         const durationMs = typeof values.duration === 'number' ? values.duration : parseDuration(values.duration);
         if (durationMs < MIN_DURATION || durationMs > MAX_DURATION) throw new Error('Duration must be between 10 seconds and 30 days.');
-        const min = values.minLevel ?? null;
-        const max = values.maxLevel ?? null;
-        if (min !== null && (!Number.isInteger(min) || min < 0 || min > 1000)) throw new Error('Minimum level must be between 0 and 1000.');
-        if (max !== null && (!Number.isInteger(max) || max < 0 || max > 1000)) throw new Error('Maximum level must be between 0 and 1000.');
-        if (min !== null && max !== null && min > max) throw new Error('Minimum level cannot exceed maximum level.');
+        const minLevel = values.minLevel ?? null;
+        const maxLevel = values.maxLevel ?? null;
+        validateFields({ prize, winnerCount: values.winnerCount, minLevel, maxLevel });
         const now = this.now();
         const row = this.sqlite.prepare(`INSERT INTO giveaways
             (guild_id, channel_id, host_id, prize, description, required_role_id, image_url, thumbnail_url,
@@ -163,7 +160,7 @@ class GiveawayService {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`).get(
             values.guildId, values.channelId, values.hostId, prize, values.description || null,
             values.requiredRoleId || null, values.imageUrl || null, values.thumbnailUrl || null,
-            values.winnerCount, min, max, values.templateSnapshot || null, now + durationMs, now, now
+            values.winnerCount, minLevel, maxLevel, values.templateSnapshot || null, now + durationMs, now, now
         );
         this.recordAction(row.id, values.hostId, 'reserved');
         return rowToGiveaway(row);
@@ -275,15 +272,29 @@ class GiveawayService {
             if (!claimed) throw new Error('That giveaway is already ending.');
             const { candidates, exclusions } = this.candidates(giveaway, members);
             const winners = this.draw(candidates, giveaway.winnerCount);
-            const token = crypto.randomUUID();
-            const round = this.sqlite.prepare(`INSERT INTO giveaway_rounds
-                (giveaway_id, round_number, candidates_snapshot, exclusions_snapshot, winners_snapshot, actor_id, created_at,
-                 delivery_token, delivery_lease_until)
-                VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?) RETURNING *`).get(id, JSON.stringify(candidates), JSON.stringify(exclusions),
-                JSON.stringify(winners), actorId, this.now(), token, this.now() + DELIVERY_LEASE_MS);
+            const round = this.insertRound(id, 1, { candidates, exclusions, winners }, actorId);
             this.recordAction(id, actorId, 'ending', JSON.stringify(winners));
             return { giveaway: rowToGiveaway(claimed), round: rowToRound(round), created: true, claimed: true };
         }).immediate();
+    }
+
+    insertRound(id, roundNumber, { candidates, exclusions, winners }, actorId) {
+        return this.sqlite.prepare(`INSERT INTO giveaway_rounds
+            (giveaway_id, round_number, candidates_snapshot, exclusions_snapshot, winners_snapshot, actor_id, created_at,
+             delivery_token, delivery_lease_until)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`).get(id, roundNumber, JSON.stringify(candidates), JSON.stringify(exclusions),
+            JSON.stringify(winners), actorId, this.now(), crypto.randomUUID(), this.now() + DELIVERY_LEASE_MS);
+    }
+
+    /** The giveaway's Discord message. When it is gone for good, a giveaway still in the expected status is marked lost. */
+    async requireMessage(giveaway, expectedStatus, actorId) {
+        const resource = await this.resourceFor(giveaway);
+        if (resource.message) return resource;
+        if (resource.transient) throw new Error('Discord could not be reached for the giveaway message; try again shortly.');
+        this.sqlite.prepare("UPDATE giveaways SET status = 'lost', updated_at = ? WHERE id = ? AND status = ?")
+            .run(this.now(), giveaway.id, expectedStatus);
+        this.recordAction(giveaway.id, actorId, 'message_lost');
+        throw new Error('The exact giveaway message is no longer available.');
     }
 
     claimRoundDelivery(roundId) {
@@ -294,10 +305,7 @@ class GiveawayService {
     }
 
     validateUrl(value) {
-        if (!value) return null;
-        const url = new URL(value);
-        if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Giveaway images must use HTTP or HTTPS.');
-        return url.toString();
+        return value ? httpUrl(value, 'Giveaway images must use HTTP or HTTPS.') : null;
     }
 
     templatePayload(giveaway, context = {}) {
@@ -355,16 +363,11 @@ class GiveawayService {
         const row = this.sqlite.prepare(`UPDATE giveaways SET status = 'lost', updated_at = ? WHERE id = ? AND status = 'pending' RETURNING *`)
             .get(this.now(), id);
         if (row) this.recordAction(id, actorId, 'start_failed', detail);
-        return rowToGiveaway(row);
     }
 
     async startDiscordGiveaway(interaction, values) {
         const channel = interaction.channel;
-        const required = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages,
-            PermissionFlagsBits.EmbedLinks, PermissionFlagsBits.ReadMessageHistory];
-        if (!interaction.guild.members.me.permissionsIn(channel).has(required)) {
-            throw new Error('I need View Channel, Send Messages, Embed Links, and Read Message History here.');
-        }
+        requireChannelPermissions(interaction.guild, channel, 'here');
         const config = this.ensureConfig(interaction.guild.id);
         const preset = values.preset && this.sqlite.prepare('SELECT * FROM giveaway_presets WHERE guild_id = ? AND name = ? COLLATE NOCASE')
             .get(interaction.guild.id, values.preset);
@@ -457,13 +460,7 @@ class GiveawayService {
         if (!claimed) return null;
         if (!claimed.claimed) throw new Error('That giveaway is already being finalized.');
         const giveaway = this.getGiveaway(id);
-        const { guild, channel, message, transient } = await this.resourceFor(giveaway);
-        if (!message && transient) throw new Error('Discord could not be reached for the giveaway message; try again shortly.');
-        if (!message) {
-            this.sqlite.prepare("UPDATE giveaways SET status = 'lost', updated_at = ? WHERE id = ? AND status = 'ending'").run(this.now(), id);
-            this.recordAction(id, actorId, 'message_lost');
-            throw new Error('The exact giveaway message is no longer available.');
-        }
+        const { guild, channel, message } = await this.requireMessage(giveaway, 'ending', actorId);
         await message.edit(this.messagePayload(giveaway, { guild, channel }, claimed.round));
         const ended = this.completeEnd(id, actorId, claimed.round.deliveryToken);
         await this.notifyResult(giveaway, claimed.round, guild);
@@ -498,13 +495,7 @@ class GiveawayService {
             const { candidates, exclusions } = this.candidates(giveaway, members, prior);
             const winners = this.draw(candidates, giveaway.winnerCount);
             if (!winners.length) throw new Error('There are no unused eligible entries to reroll from.');
-            const roundNumber = rounds.length + 1;
-            const token = crypto.randomUUID();
-            const row = this.sqlite.prepare(`INSERT INTO giveaway_rounds
-                (giveaway_id, round_number, candidates_snapshot, exclusions_snapshot, winners_snapshot, actor_id, created_at,
-                 delivery_token, delivery_lease_until)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`).get(id, roundNumber, JSON.stringify(candidates), JSON.stringify(exclusions),
-                JSON.stringify(winners), actorId, this.now(), token, this.now() + DELIVERY_LEASE_MS);
+            const row = this.insertRound(id, rounds.length + 1, { candidates, exclusions, winners }, actorId);
             this.recordAction(id, actorId, 'rerolled', JSON.stringify(winners));
             return { round: rowToRound(row), created: true, claimed: true };
         }).immediate();
@@ -518,13 +509,7 @@ class GiveawayService {
         const delivery = this.createReroll(id, actorId, members);
         if (!delivery.claimed) throw new Error('That reroll is already being announced.');
         const { round } = delivery;
-        const { guild, channel, message, transient } = await this.resourceFor(giveaway);
-        if (!message && transient) throw new Error('Discord could not be reached for the giveaway message; try again shortly.');
-        if (!message) {
-            this.sqlite.prepare("UPDATE giveaways SET status = 'lost', updated_at = ? WHERE id = ? AND status = 'ended'").run(this.now(), id);
-            this.recordAction(id, actorId, 'message_lost');
-            throw new Error('The exact giveaway message is no longer available.');
-        }
+        const { guild, channel, message } = await this.requireMessage(giveaway, 'ended', actorId);
         await message.edit(this.messagePayload(giveaway, { guild, channel }, round));
         const announced = this.sqlite.prepare(`UPDATE giveaway_rounds SET announced_at = ?, delivery_token = NULL,
             delivery_lease_until = NULL WHERE id = ? AND announced_at IS NULL AND delivery_token = ?`)
@@ -544,11 +529,7 @@ class GiveawayService {
             const current = this.getGiveaway(id);
             if (!current || current.status !== 'active') throw new Error('Only active giveaways can be edited.');
             const next = { ...current, ...changes };
-            if (!next.prize || next.prize.length > 256) throw new Error('Prize must be 1-256 characters.');
-            if (!Number.isInteger(next.winnerCount) || next.winnerCount < 1 || next.winnerCount > 50) throw new Error('Number of winners must be between 1 and 50.');
-            if (next.minLevel !== null && (next.minLevel < 0 || next.minLevel > 1000)) throw new Error('Minimum level must be between 0 and 1000.');
-            if (next.maxLevel !== null && (next.maxLevel < 0 || next.maxLevel > 1000)) throw new Error('Maximum level must be between 0 and 1000.');
-            if (next.minLevel !== null && next.maxLevel !== null && next.minLevel > next.maxLevel) throw new Error('Minimum level cannot exceed maximum level.');
+            validateFields(next);
             const row = this.sqlite.prepare(`UPDATE giveaways SET ${entries.map(([key]) => `${columns[key]} = ?`).join(', ')}, updated_at = ?
                 WHERE id = ? AND status = 'active' RETURNING *`).get(...entries.map(([, value]) => value), this.now(), id);
             this.recordAction(id, actorId, 'edited', JSON.stringify(changes));
@@ -559,18 +540,8 @@ class GiveawayService {
     async editDiscordGiveaway(giveaway, changes, actorId) {
         if (changes.imageUrl !== undefined) changes.imageUrl = this.validateUrl(changes.imageUrl);
         if (changes.thumbnailUrl !== undefined) changes.thumbnailUrl = this.validateUrl(changes.thumbnailUrl);
-        const { guild, channel, message, transient } = await this.resourceFor(giveaway);
-        if (!message && transient) throw new Error('Discord could not be reached for the giveaway message; try again shortly.');
-        if (!message) {
-            this.sqlite.prepare("UPDATE giveaways SET status = 'lost', updated_at = ? WHERE id = ? AND status = 'active'").run(this.now(), giveaway.id);
-            this.recordAction(giveaway.id, actorId, 'message_lost');
-            throw new Error('The exact giveaway message is no longer available.');
-        }
-        const required = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages,
-            PermissionFlagsBits.EmbedLinks, PermissionFlagsBits.ReadMessageHistory];
-        if (!guild.members.me.permissionsIn(channel).has(required)) {
-            throw new Error('I need View Channel, Send Messages, Embed Links, and Read Message History there.');
-        }
+        const { guild, channel, message } = await this.requireMessage(giveaway, 'active', actorId);
+        requireChannelPermissions(guild, channel, 'there');
         const updated = this.updateGiveaway(giveaway.id, changes, actorId);
         await message.edit(this.messagePayload(updated, { guild, channel }));
         return updated;
@@ -582,10 +553,6 @@ class GiveawayService {
             imageUrl: null, thumbnailUrl: null, templateSnapshot: script }, { guild: interaction.guild, channel: interaction.channel });
     }
 
-    option(interaction, method, name) {
-        try { return interaction.options[method](name); } catch { return null; }
-    }
-
     async handleCommand(interaction) {
         try {
             const group = interaction.options.getSubcommandGroup(false);
@@ -593,40 +560,40 @@ class GiveawayService {
             const guildId = interaction.guild.id;
             if (action === 'start' && !group) {
                 const giveaway = await this.startDiscordGiveaway(interaction, {
-                    duration: this.option(interaction, 'getString', 'duration'), winnerCount: this.option(interaction, 'getInteger', 'winners'),
-                    prize: this.option(interaction, 'getString', 'prize'), requiredRoleId: this.option(interaction, 'getRole', 'role')?.id,
-                    description: this.option(interaction, 'getString', 'description'), preset: this.option(interaction, 'getString', 'preset'),
-                    imageUrl: this.option(interaction, 'getString', 'image'), thumbnailUrl: this.option(interaction, 'getString', 'thumbnail')
+                    duration: interaction.options.getString('duration'), winnerCount: interaction.options.getInteger('winners'),
+                    prize: interaction.options.getString('prize'), requiredRoleId: interaction.options.getRole('role')?.id,
+                    description: interaction.options.getString('description'), preset: interaction.options.getString('preset'),
+                    imageUrl: interaction.options.getString('image'), thumbnailUrl: interaction.options.getString('thumbnail')
                 });
                 return interaction.editReply({ content: `Giveaway started: ${giveaway.messageId}`, allowedMentions: SAFE_MENTIONS });
             }
             if (action === 'blacklist' && !group) {
-                const role = this.option(interaction, 'getRole', 'role');
+                const role = interaction.options.getRole('role');
                 const enabled = this.toggleBlacklist(guildId, role.id, interaction.user.id);
                 return interaction.editReply({ content: `${role} ${enabled ? 'added to' : 'removed from'} the giveaway blacklist.`, allowedMentions: SAFE_MENTIONS });
             }
             if (action === 'setmax' && !group) {
-                const role = this.option(interaction, 'getRole', 'role');
-                const maximum = this.option(interaction, 'getInteger', 'entries');
+                const role = interaction.options.getRole('role');
+                const maximum = interaction.options.getInteger('entries');
                 this.setRoleLimit(guildId, role.id, maximum, interaction.user.id);
                 return interaction.editReply({ content: `${role} can now enter up to **${maximum}** times.`, allowedMentions: SAFE_MENTIONS });
             }
             if (['dmcreator', 'dmwinners'].includes(action) && !group) {
-                const enabled = this.option(interaction, 'getBoolean', 'enabled');
+                const enabled = interaction.options.getBoolean('enabled');
                 this.updateConfig(guildId, { [action === 'dmcreator' ? 'dmCreator' : 'dmWinners']: enabled });
                 return interaction.editReply({ content: `${action === 'dmcreator' ? 'Host' : 'Winner'} DMs ${enabled ? 'enabled' : 'disabled'}.` });
             }
             if (action === 'template' && !group) {
-                const script = this.option(interaction, 'getString', 'script');
+                const script = interaction.options.getString('script');
                 if (script) this.validateTemplate(guildId, script, interaction);
                 this.updateConfig(guildId, { template: script || null });
                 return interaction.editReply({ content: script ? 'Giveaway template updated.' : 'Giveaway template cleared.' });
             }
             if (action === 'variables' && !group) return interaction.editReply({ content: '`{giveaway.prize}` `{giveaway.ends_at}` `{giveaway.role}` `{giveaway.winners}` `{giveaway.description}` `{giveaway.entries}` `{giveaway.host}`' });
             if (group === 'preset') {
-                const name = this.option(interaction, 'getString', 'name');
+                const name = interaction.options.getString('name');
                 if (action === 'save') {
-                    const script = this.option(interaction, 'getString', 'script');
+                    const script = interaction.options.getString('script');
                     this.validateTemplate(guildId, script, interaction);
                     this.savePreset(guildId, name, script, interaction.user.id);
                     return interaction.editReply({ content: `Preset **${name.toLowerCase()}** saved.` });
@@ -637,7 +604,7 @@ class GiveawayService {
                 }
                 return interaction.editReply({ content: this.deletePreset(guildId, name) ? `Preset **${name}** deleted.` : 'Preset not found.' });
             }
-            const messageId = this.option(interaction, 'getString', 'message_id');
+            const messageId = interaction.options.getString('message_id');
             const giveaway = this.getByMessage(guildId, messageId);
             if (!giveaway) throw new Error('Giveaway not found in this server.');
             if (action === 'end' && !group) {
@@ -649,14 +616,14 @@ class GiveawayService {
                 return interaction.editReply({ content: `Rerolled ${round.winnerIds.length} winner(s).` });
             }
             let changes;
-            if (action === 'prize') changes = { prize: this.option(interaction, 'getString', 'prize') };
-            if (action === 'duration') changes = { endsAt: this.now() + parseDuration(this.option(interaction, 'getString', 'duration')) };
-            if (action === 'winners') changes = { winnerCount: this.option(interaction, 'getInteger', 'winners') };
-            if (action === 'description') changes = { description: this.option(interaction, 'getString', 'description') };
-            if (action === 'image') changes = { imageUrl: this.option(interaction, 'getString', 'image') };
-            if (action === 'thumbnail') changes = { thumbnailUrl: this.option(interaction, 'getString', 'thumbnail') };
-            if (action === 'minlevel') changes = { minLevel: this.option(interaction, 'getInteger', 'level') };
-            if (action === 'maxlevel') changes = { maxLevel: this.option(interaction, 'getInteger', 'level') };
+            if (action === 'prize') changes = { prize: interaction.options.getString('prize') };
+            if (action === 'duration') changes = { endsAt: this.now() + parseDuration(interaction.options.getString('duration')) };
+            if (action === 'winners') changes = { winnerCount: interaction.options.getInteger('winners') };
+            if (action === 'description') changes = { description: interaction.options.getString('description') };
+            if (action === 'image') changes = { imageUrl: interaction.options.getString('image') };
+            if (action === 'thumbnail') changes = { thumbnailUrl: interaction.options.getString('thumbnail') };
+            if (action === 'minlevel') changes = { minLevel: interaction.options.getInteger('level') };
+            if (action === 'maxlevel') changes = { maxLevel: interaction.options.getInteger('level') };
             if (!changes) throw new Error('Unknown giveaway action.');
             await this.editDiscordGiveaway(giveaway, changes, interaction.user.id);
             return interaction.editReply({ content: `Giveaway ${action} updated.` });

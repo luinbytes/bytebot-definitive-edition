@@ -4,7 +4,7 @@ const { db, sqlite } = require('../database');
 const { bytepodActiveSessions, bytepods } = require('../database/schema');
 const { eq, and, isNull } = require('drizzle-orm');
 const { dbLog } = require('../utils/dbLogger');
-const { resumeOwnershipTransfer } = require('./voiceStateUpdate');
+const { settleOwnerPresence } = require('./voiceStateUpdate');
 const { finalizeVoiceSession, touchActiveSessions, recoveredSessionEnd, SESSION_SEEN_INTERVAL_MS } = require('../utils/voice/voiceSessionFinalize');
 const {
     reclaimReservationsSinceBoot, endReclaimRecovery, scheduleOwnerReconcile, withPodLock
@@ -71,7 +71,6 @@ module.exports = {
     name: Events.ClientReady,
     once: true,
     async execute(client) {
-        client.stopReadyTasks?.();
         const state = { closed: false, timers: new Set() };
         readyTasks.set(client, state);
         client.stopReadyTasks = () => {
@@ -128,11 +127,7 @@ module.exports = {
             logger.success('Activity streak service initialized');
 
             await client.activityStreakService.cleanupOrphanedRoles();
-            scheduleReadyTask(client, () => {
-                client.activityStreakService.cleanupOrphanedRoles().catch((error) => {
-                    logger.error('Scheduled role cleanup failed:', error);
-                });
-            }, 86400000, true);
+            scheduleReadyTask(client, () => client.activityStreakService.cleanupOrphanedRoles(), 86400000, true);
             logger.success('Achievement role cleanup scheduled');
         } catch (e) {
             logger.error(`Failed to initialize activity streak service: ${e}`);
@@ -148,14 +143,14 @@ module.exports = {
             recovery.failures.forEach(failure => logger.error(
                 `Level analytics baseline failed for ${failure.guildId}: ${failure.error}`
             ));
-            const boards = await analytics.refreshLiveBoards();
-            boards.failures.forEach(failure => logger.error(
-                `Live level board recovery failed for ${failure.guildId}/${failure.channelId}/${failure.metric}: ${failure.error}`
-            ));
-            analytics.scheduleInterval(() => analytics.refreshLiveBoards()
-                .then(result => result.failures.forEach(failure => logger.error(
-                    `Live level board refresh failed for ${failure.guildId}/${failure.channelId}/${failure.metric}: ${failure.error}`
-                )))
+            const refreshBoards = async verb => {
+                const boards = await analytics.refreshLiveBoards();
+                boards.failures.forEach(failure => logger.error(
+                    `Live level board ${verb} failed for ${failure.guildId}/${failure.channelId}/${failure.metric}: ${failure.error}`
+                ));
+            };
+            await refreshBoards('recovery');
+            analytics.scheduleInterval(() => refreshBoards('refresh')
                 .catch(error => logger.error(`Live level board refresh failed: ${error.message}`)), 5 * 60 * 1000);
             await analytics.processRoleJobs();
             analytics.scheduleInterval(() => analytics.processRoleJobs()
@@ -183,7 +178,6 @@ module.exports = {
             logger.error(`Failed to initialize event logging service: ${e}`);
         }
 
-        // --- Validate Active BytePod Sessions (Restart Resilience) ---
         try {
             const activeSessions = await dbLog.select('bytepodActiveSessions',
                 () => db.select().from(bytepodActiveSessions),
@@ -194,38 +188,18 @@ module.exports = {
 
             for (const session of activeSessions) {
                 try {
-                    const guildResult = await fetchDiscordResource(
+                    const { resource: guild } = await fetchDiscordResource(
                         () => client.guilds.fetch(session.guildId),
                         10004
                     );
-                    if (guildResult.missing) {
-                        // Guild no longer accessible, cleanup session
-                        await finalizeVoiceSession(session, client, recoveredSessionEnd(session));
-                        finalized++;
-                        continue;
-                    }
-                    const guild = guildResult.resource;
-
-                    const channelResult = await fetchDiscordResource(
-                        () => guild.channels.fetch(session.podId),
-                        10003
-                    );
-                    if (channelResult.missing) {
-                        // Channel deleted while bot was offline, finalize session
-                        await finalizeVoiceSession(session, client, recoveredSessionEnd(session));
-                        finalized++;
-                        continue;
-                    }
-                    const channel = channelResult.resource;
-
-                    const member = channel.members.get(session.userId);
-                    if (!member) {
-                        // User left while bot was offline, finalize session
-                        await finalizeVoiceSession(session, client, recoveredSessionEnd(session));
-                        finalized++;
-                    } else {
-                        // User is still in channel, session continues
+                    const { resource: channel } = guild
+                        ? await fetchDiscordResource(() => guild.channels.fetch(session.podId), 10003)
+                        : { resource: null };
+                    if (channel?.members.get(session.userId)) {
                         continued++;
+                    } else {
+                        await finalizeVoiceSession(session, client, recoveredSessionEnd(session));
+                        finalized++;
                     }
                 } catch (e) {
                     logger.error(`Session validation error for session ${session.id}: ${e}`);
@@ -251,11 +225,14 @@ module.exports = {
         markSessionsSeen();
         scheduleReadyTask(client, markSessionsSeen, SESSION_SEEN_INTERVAL_MS, true);
 
-        // --- Validate BytePod Channels (Cleanup orphans & empty pods) ---
         try {
             const allPods = await dbLog.select('bytepods',
                 () => db.select().from(bytepods).where(isNull(bytepods.sourceChannelId)),
                 { operation: 'startupCleanup' }
+            );
+            const removePod = (pod, operation) => dbLog.delete('bytepods',
+                () => db.delete(bytepods).where(eq(bytepods.channelId, pod.channelId)),
+                { podId: pod.channelId, guildId: pod.guildId, operation }
             );
             let deleted = 0;
             let orphaned = 0;
@@ -268,11 +245,7 @@ module.exports = {
                         10004
                     );
                     if (guildResult.missing) {
-                        // Guild no longer accessible, remove DB record
-                        await dbLog.delete('bytepods',
-                            () => db.delete(bytepods).where(eq(bytepods.channelId, pod.channelId)),
-                            { podId: pod.channelId, guildId: pod.guildId, operation: 'orphanedGuild' }
-                        );
+                        await removePod(pod, 'orphanedGuild');
                         orphaned++;
                         continue;
                     }
@@ -283,27 +256,17 @@ module.exports = {
                         10003
                     );
                     if (channelResult.missing) {
-                        // Channel was deleted while bot was offline, cleanup DB
-                        await dbLog.delete('bytepods',
-                            () => db.delete(bytepods).where(eq(bytepods.channelId, pod.channelId)),
-                            { podId: pod.channelId, guildId: pod.guildId, operation: 'orphanedChannel' }
-                        );
+                        await removePod(pod, 'orphanedChannel');
                         orphaned++;
                         continue;
                     }
                     const channel = channelResult.resource;
 
-                    // Channel exists - check if empty
                     if (channel.members.size === 0) {
-                        // Empty pod, delete it
                         await channel.delete('BytePod cleanup: Empty on bot restart');
-                        await dbLog.delete('bytepods',
-                            () => db.delete(bytepods).where(eq(bytepods.channelId, pod.channelId)),
-                            { podId: pod.channelId, guildId: pod.guildId, operation: 'emptyPod' }
-                        );
+                        await removePod(pod, 'emptyPod');
                         deleted++;
                     } else {
-                        // Pod has members, keep it
                         active++;
                         // A reservation survives a restart even if its prompt never reached Discord.
                         // Release it unless a reclaim prompt from this bot is still in the channel.
@@ -336,7 +299,7 @@ module.exports = {
                         // ownership or the departure while this loop awaited Discord.
                         try {
                             await withPodLock(pod.channelId, async () => {
-                                await resumeOwnershipTransfer(guild, channel);
+                                await settleOwnerPresence(guild, channel);
                                 const current = db.select().from(bytepods).where(eq(bytepods.channelId, pod.channelId)).get();
                                 if (!current) return;
                                 // The DB owner must hold the owner grant; a crash or given-up reconcile may have left it missing.
@@ -364,7 +327,6 @@ module.exports = {
             endReclaimRecovery();
         }
 
-        // --- Initialize Birthday Service ---
         try {
             const BirthdayService = require('../services/birthdayService');
             client.birthdayService = new BirthdayService(client);
@@ -374,7 +336,6 @@ module.exports = {
             logger.error(`Failed to initialize birthday service: ${e}`);
         }
 
-        // --- Initialize Auto-Responder Service ---
         try {
             const AutoResponderService = require('../services/autoResponderService');
             client.autoResponderService = new AutoResponderService(client);
@@ -383,7 +344,6 @@ module.exports = {
             logger.error(`Failed to initialize auto-responder service: ${e}`);
         }
 
-        // --- Initialize message/member automation ---
         try {
             const AutomationService = require('../services/automationService');
             client.automationService = new AutomationService(client);
@@ -469,7 +429,6 @@ module.exports = {
         await ticketReady;
         if (state.closed) return;
 
-        // --- Initialize Starboard Service ---
         try {
             const StarboardService = require('../services/starboardService');
             client.starboardService = new StarboardService(client);
@@ -478,7 +437,6 @@ module.exports = {
             logger.error(`Failed to initialize starboard service: ${e}`);
         }
 
-        // --- Initialize Reminder Service ---
         try {
             const ReminderService = require('../services/reminderService');
             client.reminderService = new ReminderService(client);
@@ -488,7 +446,6 @@ module.exports = {
             logger.error(`Failed to initialize reminder service: ${e}`);
         }
 
-        // --- Rich Presence Rotation ---
         let i = 0;
         scheduleReadyTask(client, () => {
             const activities = [

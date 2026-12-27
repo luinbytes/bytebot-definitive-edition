@@ -1,5 +1,6 @@
 const { SlashCommandBuilder } = require('discord.js');
 const { deployCommands, checkExistingRegistrations } = require('../../utils/commandDeployer');
+const { confirmThen } = require('../../utils/confirmPrompt');
 const embeds = require('../../utils/embeds');
 
 module.exports = {
@@ -23,7 +24,6 @@ module.exports = {
     async execute(interaction) {
         const scope = interaction.options.getString('scope');
 
-        // Check for existing registrations to detect duplicates
         const existing = await checkExistingRegistrations(interaction.guild.id);
 
         if (existing.timedOut) {
@@ -40,7 +40,6 @@ module.exports = {
             return;
         }
 
-        // Warn about potential duplicates
         if (existing.hasDuplicates) {
             const duplicateWarning = embeds.warn(
                 'Duplicate Commands Detected',
@@ -60,22 +59,6 @@ module.exports = {
             return;
         }
 
-        // Warn if deploying to scope where commands already exist
-        if (scope === 'global' && existing.global > 0) {
-            const warningMsg = embeds.info(
-                'Updating Global Commands',
-                `Found ${existing.global} existing global commands. They will be updated.`
-            );
-            await interaction.editReply({ embeds: [warningMsg] });
-        } else if (scope === 'guild' && existing.guild > 0) {
-            const warningMsg = embeds.info(
-                'Updating Guild Commands',
-                `Found ${existing.guild} existing guild commands. They will be updated.`
-            );
-            await interaction.editReply({ embeds: [warningMsg] });
-        }
-
-        // Additional safety check for global deployment
         if (scope === 'global') {
             const confirmEmbed = embeds.warn(
                 'Global Deployment',
@@ -86,77 +69,37 @@ module.exports = {
                 'Are you sure you want to proceed?'
             );
 
-            await interaction.editReply({
-                embeds: [confirmEmbed],
-                components: [{
-                    type: 1, // Action Row
-                    components: [{
-                        type: 2, // Button
-                        style: 4, // Danger
-                        label: 'Deploy Globally',
-                        custom_id: 'deploy_global_confirm'
-                    }, {
-                        type: 2, // Button
-                        style: 2, // Secondary
-                        label: 'Cancel',
-                        custom_id: 'deploy_global_cancel'
-                    }]
-                }]
-            });
-
-            // Wait for button interaction
-            const filter = i => i.user.id === interaction.user.id && i.customId.startsWith('deploy_global_');
-            const collector = interaction.channel.createMessageComponentCollector({ filter, time: 30000, max: 1 });
-
-            collector.on('collect', async i => {
-                if (i.customId === 'deploy_global_cancel') {
-                    await i.update({
-                        embeds: [embeds.info('Deployment Cancelled', 'Global deployment was cancelled.')],
+            await confirmThen(interaction, {
+                prefix: 'deploy_global',
+                embed: confirmEmbed,
+                confirmLabel: 'Deploy Globally',
+                cancelled: embeds.info('Deployment Cancelled', 'Global deployment was cancelled.'),
+                timedOut: embeds.warn('Deployment Timed Out', 'Global deployment confirmation timed out after 30 seconds.'),
+                onConfirm: async button => {
+                    await button.update({
+                        embeds: [embeds.info('Deploying...', 'Deploying commands globally. This may take a moment...')],
                         components: []
                     });
-                    return;
-                }
 
-                // Proceed with global deployment
-                await i.update({
-                    embeds: [embeds.info('Deploying...', 'Deploying commands globally. This may take a moment...')],
-                    components: []
-                });
-
-                const result = await deployCommands('global');
-
-                if (result.success) {
-                    await i.editReply({
-                        embeds: [embeds.success(
-                            'Global Deployment Complete',
-                            `Successfully deployed **${result.count}** commands globally.\n\n` +
-                            '⏱️ Commands will propagate to all guilds within **1 hour**.\n' +
-                            '✅ Commands are now registered worldwide.'
-                        )]
-                    });
-                } else {
-                    await i.editReply({
-                        embeds: [embeds.error(
-                            'Deployment Failed',
-                            `Failed to deploy commands globally.\n\n**Error:** ${result.error || 'Unknown error'}`
-                        )]
+                    const result = await deployCommands('global');
+                    await button.editReply({
+                        embeds: [result.success
+                            ? embeds.success(
+                                'Global Deployment Complete',
+                                `Successfully deployed **${result.count}** commands globally.\n\n` +
+                                '⏱️ Commands will propagate to all guilds within **1 hour**.\n' +
+                                '✅ Commands are now registered worldwide.'
+                            )
+                            : embeds.error(
+                                'Deployment Failed',
+                                `Failed to deploy commands globally.\n\n**Error:** ${result.error || 'Unknown error'}`
+                            )]
                     });
                 }
             });
-
-            collector.on('end', collected => {
-                if (collected.size === 0) {
-                    interaction.editReply({
-                        embeds: [embeds.warn('Deployment Timed Out', 'Global deployment confirmation timed out after 30 seconds.')],
-                        components: []
-                    }).catch(() => {});
-                }
-            });
-
             return;
         }
 
-        // Guild deployment
         const guildId = interaction.guild.id;
         const deployingEmbed = embeds.info(
             'Deploying Commands',

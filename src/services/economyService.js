@@ -38,7 +38,6 @@ function bombsReturn(revealed) {
     }
     return Math.min(BOMBS_MAX_RETURN, Math.floor(97 / survival) / 100);
 }
-const GAME_STATUS = new Set(['won', 'lost', 'cashed_out', 'refunded', 'forfeited']);
 const DEFINITIVE_ROLE_ERRORS = new Set([
     RESTJSONErrorCodes.UnknownMember,
     RESTJSONErrorCodes.UnknownRole,
@@ -382,17 +381,6 @@ class EconomyService {
         return this.burn({ ...values, kind: 'remove' });
     }
 
-    history({ guildId, userId, scope: requestedScope, limit = 50 }) {
-        const { scopeType, scopeId } = this.scope(guildId, userId, requestedScope);
-        return this.#prepare(`SELECT * FROM economy_ledger WHERE scope_type = ? AND scope_id = ? AND user_id = ?
-            ORDER BY id ASC LIMIT ?`).all(scopeType, scopeId, userId, Math.min(100, Math.max(1, limit))).map(row => ({
-            id: row.id, transactionId: row.transaction_id, scopeType: row.scope_type, scopeId: row.scope_id,
-            userId: row.user_id, walletDelta: row.wallet_delta, bankDelta: row.bank_delta,
-            walletBalance: row.wallet_balance, bankBalance: row.bank_balance, kind: row.kind,
-            actorId: row.actor_id, counterpartyId: row.counterparty_id, reason: row.reason, createdAt: row.created_at
-        }));
-    }
-
     guildAccount(guildId, userId) {
         if (this.mode(userId) !== 'guild') throw new Error('This action is only available in guild mode.');
         this.requireEnabled(guildId);
@@ -584,7 +572,7 @@ class EconomyService {
             const row = this.#prepare('SELECT * FROM economy_game_sessions WHERE id = ?').get(sessionId);
             if (!row || row.guild_id !== guildId || row.nonce !== nonce) throw new Error('That game session is invalid.');
             if (row.user_id !== userId) throw new Error('That game session does not belong to you.');
-            if (GAME_STATUS.has(row.status)) return this.gameSession(row);
+            if (row.status !== 'active') return this.gameSession(row);
             if (row.expires_at <= this.now()) {
                 this.reconcileGameSessions();
                 return this.gameSession(this.#prepare('SELECT * FROM economy_game_sessions WHERE id = ?').get(sessionId));
@@ -965,14 +953,6 @@ class EconomyService {
         }).immediate();
     }
 
-    upgradeLab(values) {
-        return this.updateLabPurchase({ ...values, kind: 'upgrade' });
-    }
-
-    buyAmpoules(values) {
-        return this.updateLabPurchase({ ...values, kind: 'ampoules' });
-    }
-
     collectLab({ guildId, userId, operationId }) {
         return this.sqlite.transaction(() => {
             const replay = this.labOperation(operationId, guildId, userId, 'collect');
@@ -1090,14 +1070,14 @@ class EconomyService {
             amount = amount + excluded.amount, updated_at = excluded.updated_at`).run(userId, this.utcDay(), amount, this.now());
     }
 
-    earn({ guildId, userId, action, subjectId, cooldownSubjectId = subjectId, baseAmount, cooldownMs, guildCreatedAt, memberJoinedAt }) {
+    earn({ guildId, userId, action, subjectId, baseAmount, cooldownMs, guildCreatedAt, memberJoinedAt }) {
         return this.sqlite.transaction(() => {
             this.checkAges(guildCreatedAt, memberJoinedAt);
             const scope = this.scope(guildId, userId);
             const config = this.scopeConfig(guildId, scope);
             const account = this.account(scope, userId);
             const cooldownScope = action === 'daily' ? { scopeType: 'global', scopeId: GLOBAL_SCOPE } : scope;
-            const cooldownSubject = String(cooldownSubjectId);
+            const cooldownSubject = String(subjectId);
             const cooldown = this.#cooldown(cooldownScope, userId, action, cooldownSubject);
             if (cooldown?.available_at > this.now()) throw new Error(`${action === 'daily' ? 'Your daily reward' : 'This job'} is on cooldown.`);
             const day = this.utcDay();
@@ -1322,7 +1302,6 @@ class EconomyService {
     }
 
     actionPlan({ action, guildId, actorId, targetId, amount, reason }) {
-        if (!['destroy', 'reset', 'disable'].includes(action)) throw new Error('Unknown destructive economy action.');
         const auditReason = this.validateReason(reason);
         const config = this.config(guildId);
         if (!config) throw new Error('Economy has not been set up in this server.');
@@ -1368,9 +1347,6 @@ class EconomyService {
     issueConfirmation(values) {
         const plan = this.actionPlan(values);
         const code = this.randomBytes(5).toString('hex');
-        for (const [key, confirmation] of this.confirmations) {
-            if (confirmation.expiresAt <= this.now()) this.confirmations.delete(key);
-        }
         const key = this.confirmationKey(values);
         this.confirmations.set(key, { code, expiresAt: this.now() + CONFIRMATION_TTL, fingerprint: digest(plan) });
         const timer = this.setTimeout(() => {
@@ -1478,12 +1454,8 @@ class EconomyService {
         }).immediate();
     }
 
-    canManage(interaction) {
-        return Boolean(interaction.member?.permissions?.has(PermissionFlagsBits.ManageGuild));
-    }
-
     requireManage(interaction) {
-        if (!this.canManage(interaction)) throw new Error('You need Manage Server to use this economy action.');
+        if (!interaction.member?.permissions?.has(PermissionFlagsBits.ManageGuild)) throw new Error('You need Manage Server to use this economy action.');
     }
 
     async respond(interaction, content, ephemeral = false, components = []) {
@@ -1567,9 +1539,6 @@ class EconomyService {
             ? board.rows.map((row, index) => `**${offset + index + 1}.** <@${row.userId}> — **${row.total}**`).join('\n')
             : 'No economy accounts are on this page.';
         if (!board.hasPrevious && !board.hasNext) return { content, components: [] };
-        for (const [key, page] of this.pageTokens) {
-            if (page.expiresAt <= this.now()) this.pageTokens.delete(key);
-        }
         const pageToken = token || this.randomBytes(12).toString('hex').slice(0, 24);
         this.pageTokens.set(pageToken, { guildId, userId, expiresAt: this.now() + GAME_SESSION_TTL });
         const timer = this.setTimeout(() => {
@@ -1694,12 +1663,12 @@ class EconomyService {
                     return this.respond(interaction, `Level: **${result.level}/10**\nAmpoules: **${result.ampoules}/5**\nEarnings/hour: **${result.hourly}**\nStored: **${result.stored}/${result.storage}**\nNext upgrade: **${result.nextUpgrade ?? 'max'}**\nByteBot-owned rules.`);
                 }
                 if (subcommand === 'upgrade') {
-                    const result = this.upgradeLab({ guildId, userId, operationId });
+                    const result = this.updateLabPurchase({ guildId, userId, operationId, kind: 'upgrade' });
                     return this.respond(interaction, `✅ Upgraded laboratory to level **${result.level}**. Wallet: **${result.wallet}**.`);
                 }
                 if (subcommand === 'ampoules') {
-                    const result = this.buyAmpoules({
-                        guildId, userId, operationId, amount: interaction.options.getInteger('amount')
+                    const result = this.updateLabPurchase({
+                        guildId, userId, operationId, kind: 'ampoules', amount: interaction.options.getInteger('amount')
                     });
                     return this.respond(interaction, `✅ Laboratory now has **${result.ampoules}/5** ampoules. Wallet: **${result.wallet}**.`);
                 }

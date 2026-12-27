@@ -49,10 +49,7 @@ function trustedUrl(value, artwork = false) {
 }
 
 function imageUrl(images) {
-    const values = list(images).map(image => image?.['#text']).filter(Boolean);
-    const value = values.at(-1);
-    if (!value) return null;
-    return trustedUrl(value, true);
+    return trustedUrl(list(images).map(image => image?.['#text']).filter(Boolean).at(-1), true);
 }
 
 function period(value) {
@@ -79,28 +76,12 @@ function normalizeItem(item, kind) {
 async function boundedText(response) {
     const length = Number(response.headers?.get?.('content-length') || 0);
     if (!Number.isFinite(length) || length < 0 || length > MAX_RESPONSE_BYTES) throw new Error('Last.fm response is too large.');
-    if (!response.body?.getReader && !response.body?.[Symbol.asyncIterator]) {
-        throw new Error('Last.fm response cannot be read safely.');
-    }
+    if (!response.body) throw new Error('Last.fm response cannot be read safely.');
     const chunks = [];
     let total = 0;
-    if (response.body[Symbol.asyncIterator]) {
-        for await (const value of response.body) {
-            total += value.length;
-            if (total > MAX_RESPONSE_BYTES) throw new Error('Last.fm response is too large.');
-            chunks.push(Buffer.from(value));
-        }
-        return Buffer.concat(chunks, total).toString('utf8');
-    }
-    const reader = response.body.getReader();
-    while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
+    for await (const value of response.body) {
         total += value.length;
-        if (total > MAX_RESPONSE_BYTES) {
-            await reader.cancel();
-            throw new Error('Last.fm response is too large.');
-        }
+        if (total > MAX_RESPONSE_BYTES) throw new Error('Last.fm response is too large.');
         chunks.push(Buffer.from(value));
     }
     return Buffer.concat(chunks, total).toString('utf8');

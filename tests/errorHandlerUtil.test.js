@@ -1,26 +1,27 @@
-/**
- * Error Handler Utility Tests
- * Tests standardized error handling functions
- */
-
 const {
     UserFacingError, handleCommandError, handleDMError, generateErrorId, publicErrorMessage, safeReply
 } = require('../src/utils/errorHandlerUtil');
 const logger = require('../src/utils/logger');
 
-// Mock logger
 jest.mock('../src/utils/logger', () => ({
     error: jest.fn(),
     debug: jest.fn()
 }));
 
-// Mock embeds
 jest.mock('../src/utils/embeds', () => ({
     error: jest.fn((title, description) => ({
         setFooter: jest.fn().mockReturnThis(),
         data: { title, description }
     }))
 }));
+
+const interaction = overrides => ({
+    reply: jest.fn().mockResolvedValue({}),
+    editReply: jest.fn().mockResolvedValue({}),
+    replied: false,
+    deferred: false,
+    ...overrides
+});
 
 describe('Error Handler Utility', () => {
     beforeEach(() => {
@@ -33,12 +34,6 @@ describe('Error Handler Utility', () => {
     });
 
     describe('generateErrorId', () => {
-        test('should generate 8-character hex ID', () => {
-            const id = generateErrorId();
-            expect(id).toMatch(/^[0-9a-f]{8}$/);
-            expect(id.length).toBe(8);
-        });
-
         test('should generate unique IDs', () => {
             const id1 = generateErrorId();
             const id2 = generateErrorId();
@@ -48,11 +43,7 @@ describe('Error Handler Utility', () => {
 
     describe('handleCommandError', () => {
         test('should log error with unique ID', async () => {
-            const mockInteraction = {
-                reply: jest.fn().mockResolvedValue({}),
-                replied: false,
-                deferred: false
-            };
+            const mockInteraction = interaction();
 
             const error = new Error('Test error');
             await handleCommandError(error, mockInteraction, 'testing command');
@@ -70,49 +61,22 @@ describe('Error Handler Utility', () => {
             [50013, 'Missing Permissions'],
             [50035, 'Invalid Form Body']
         ])('should handle Discord API error %i with a specific message', async (code, message) => {
-            const mockInteraction = {
-                reply: jest.fn().mockResolvedValue({}),
-                replied: false,
-                deferred: false
-            };
+            const mockInteraction = interaction();
 
             await handleCommandError(Object.assign(new Error('raw'), { code }), mockInteraction, 'deleting channel');
 
             expect(mockInteraction.reply.mock.calls[0][0].embeds[0].data.description).toContain(message);
         });
 
-        test('should use ephemeral by default', async () => {
-            const mockInteraction = {
-                reply: jest.fn().mockResolvedValue({}),
-                replied: false,
-                deferred: false
-            };
+        test.each([
+            [true, 'by default', undefined],
+            [false, 'when asked', { ephemeral: false }]
+        ])('should reply with ephemeral %s %s', async (ephemeral, _when, options) => {
+            const mockInteraction = interaction();
 
-            const error = new Error('Test error');
-            await handleCommandError(error, mockInteraction, 'testing');
+            await handleCommandError(new Error('Test error'), mockInteraction, 'testing', options);
 
-            expect(mockInteraction.reply).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    ephemeral: true
-                })
-            );
-        });
-
-        test('should respect ephemeral option', async () => {
-            const mockInteraction = {
-                reply: jest.fn().mockResolvedValue({}),
-                replied: false,
-                deferred: false
-            };
-
-            const error = new Error('Test error');
-            await handleCommandError(error, mockInteraction, 'testing', { ephemeral: false });
-
-            expect(mockInteraction.reply).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    ephemeral: false
-                })
-            );
+            expect(mockInteraction.reply).toHaveBeenCalledWith(expect.objectContaining({ ephemeral }));
         });
     });
 
@@ -141,12 +105,7 @@ describe('Error Handler Utility', () => {
 
     describe('safeReply', () => {
         test('should reply when interaction not replied/deferred', async () => {
-            const mockInteraction = {
-                reply: jest.fn().mockResolvedValue({}),
-                editReply: jest.fn().mockResolvedValue({}),
-                replied: false,
-                deferred: false
-            };
+            const mockInteraction = interaction();
 
             const options = { content: 'test' };
             await safeReply(mockInteraction, options);
@@ -155,28 +114,8 @@ describe('Error Handler Utility', () => {
             expect(mockInteraction.editReply).not.toHaveBeenCalled();
         });
 
-        test('should editReply when interaction already replied', async () => {
-            const mockInteraction = {
-                reply: jest.fn().mockResolvedValue({}),
-                editReply: jest.fn().mockResolvedValue({}),
-                replied: true,
-                deferred: false
-            };
-
-            const options = { content: 'test' };
-            await safeReply(mockInteraction, options);
-
-            expect(mockInteraction.editReply).toHaveBeenCalledWith(options);
-            expect(mockInteraction.reply).not.toHaveBeenCalled();
-        });
-
-        test('should editReply when interaction deferred', async () => {
-            const mockInteraction = {
-                reply: jest.fn().mockResolvedValue({}),
-                editReply: jest.fn().mockResolvedValue({}),
-                replied: false,
-                deferred: true
-            };
+        test.each(['replied', 'deferred'])('should editReply when interaction already %s', async state => {
+            const mockInteraction = interaction({ [state]: true });
 
             const options = { content: 'test' };
             await safeReply(mockInteraction, options);
@@ -186,15 +125,7 @@ describe('Error Handler Utility', () => {
         });
 
         test('should catch and log errors from failed replies', async () => {
-            const mockInteraction = {
-                reply: jest.fn().mockRejectedValue(new Error('Failed to reply')),
-                editReply: jest.fn(),
-                replied: false,
-                deferred: false
-            };
-
-            const options = { content: 'test' };
-            await safeReply(mockInteraction, options);
+            await safeReply(interaction({ reply: jest.fn().mockRejectedValue(new Error('Failed to reply')) }), { content: 'test' });
 
             expect(logger.error).toHaveBeenCalled();
         });

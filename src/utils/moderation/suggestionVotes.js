@@ -16,19 +16,7 @@ function getSuggestionByMessage(message) {
     }, { messageId: message.id, guildId: message.guild.id });
 }
 
-async function updateSuggestionVotes(message, suggestion, operation) {
-    const { id, status, content, anonymous, userId, reviewedBy, reviewReason } = suggestion;
-    const thumbsUp = message.reactions.cache.get('👍');
-    const thumbsDown = message.reactions.cache.get('👎');
-    const upvotes = thumbsUp ? thumbsUp.count - 1 : 0; // -1 for bot's reaction
-    const downvotes = thumbsDown ? thumbsDown.count - 1 : 0;
-    const context = { suggestionId: id, upvotes, downvotes };
-    if (operation) context.operation = operation;
-    await dbLog.update('suggestions',
-        () => db.update(suggestions).set({ upvotes, downvotes }).where(eq(suggestions.id, id)),
-        context
-    );
-
+function suggestionEmbed({ id, status, content, anonymous, userId, reviewedBy, reviewReason, upvotes, downvotes }) {
     const embed = embeds.base(`Suggestion #${id}`, content).addFields(
         { name: 'Author', value: anonymous ? '🎭 Anonymous' : `<@${userId}>`, inline: true },
         { name: 'Status', value: `${STATUS_EMOJIS[status]} ${STATUS_NAMES[status]}`, inline: true },
@@ -39,4 +27,18 @@ async function updateSuggestionVotes(message, suggestion, operation) {
     return embed.setFooter({ text: `ID: ${id} • ${STATUS_NAMES[status]}` });
 }
 
-module.exports = { STATUS_EMOJIS, getSuggestionByMessage, updateSuggestionVotes };
+async function updateSuggestionVotes(message, suggestion) {
+    const { id } = suggestion;
+    const thumbsUp = message.reactions.cache.get('👍');
+    const thumbsDown = message.reactions.cache.get('👎');
+    const upvotes = thumbsUp ? thumbsUp.count - 1 : 0; // -1 for bot's reaction
+    const downvotes = thumbsDown ? thumbsDown.count - 1 : 0;
+    await dbLog.update('suggestions',
+        () => db.update(suggestions).set({ upvotes, downvotes }).where(eq(suggestions.id, id)),
+        { suggestionId: id, upvotes, downvotes }
+    );
+
+    return suggestionEmbed({ ...suggestion, upvotes, downvotes });
+}
+
+module.exports = { STATUS_EMOJIS, getSuggestionByMessage, suggestionEmbed, updateSuggestionVotes };

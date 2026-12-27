@@ -1,7 +1,5 @@
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
 const { PermissionFlagsBits } = require('discord.js');
+const interaction = require('./helpers/modInteraction');
 
 function actor(granted) {
     const permissions = new Set([PermissionFlagsBits.ViewChannel, ...granted]);
@@ -11,27 +9,6 @@ function actor(granted) {
         permissions: { has: jest.fn(permission => Array.isArray(permission)
             ? permission.every(value => permissions.has(value))
             : permissions.has(permission)) }
-    };
-}
-
-function interaction({ guild, member, group, subcommand, values = {}, channel = guild.channels.cache.get('channel1') }) {
-    return {
-        id: 'interaction1', commandName: 'mod', guild, channel, channelId: channel.id,
-        member, user: member.user, deferred: false, replied: false,
-        options: {
-            getSubcommandGroup: jest.fn().mockReturnValue(group),
-            getSubcommand: jest.fn().mockReturnValue(subcommand),
-            getString: jest.fn(name => values[name] ?? null),
-            getInteger: jest.fn(name => values[name] ?? null),
-            getBoolean: jest.fn(name => values[name] ?? null),
-            getMember: jest.fn(name => values[name] ?? null),
-            getUser: jest.fn(name => values[name]?.user || values[name] || null),
-            getRole: jest.fn(name => values[name] ?? null),
-            getChannel: jest.fn(name => values[name] ?? null),
-            getAttachment: jest.fn(name => values[name] ?? null)
-        },
-        deferReply: jest.fn(function defer() { this.deferred = true; }),
-        editReply: jest.fn(), reply: jest.fn()
     };
 }
 
@@ -59,7 +36,6 @@ function member(guild, id = 'user1', bot = false) {
 }
 
 describe('channel and role moderation parity', () => {
-    let tempDir;
     let database;
     let mod;
     let guild;
@@ -67,8 +43,7 @@ describe('channel and role moderation parity', () => {
 
     beforeEach(async () => {
         jest.resetModules();
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-channel-role-'));
-        process.env.DATABASE_URL = path.join(tempDir, 'sqlite.db');
+        process.env.DATABASE_URL = ':memory:';
         database = require('../src/database');
         await database.runMigrations();
         mod = require('../src/commands/moderation/mod');
@@ -97,7 +72,6 @@ describe('channel and role moderation parity', () => {
         jest.restoreAllMocks();
         database.sqlite.close();
         delete process.env.DATABASE_URL;
-        fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
     test('Manage Messages alone can run a filtered purge through the public hub', async () => {

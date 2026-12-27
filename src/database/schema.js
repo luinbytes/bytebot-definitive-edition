@@ -140,7 +140,7 @@ const moderationLogs = sqliteTable('moderation_logs', {
     guildId: text('guild_id').notNull(),
     targetId: text('target_id').notNull(),
     executorId: text('executor_id').notNull(),
-    action: text('action').notNull(), // 'KICK', 'BAN', 'CLEAR', etc.
+    action: text('action').notNull(), // CONFESSION_REPORT or AUTHOR_VIEWED
     reason: text('reason'),
     timestamp: integer('timestamp', { mode: 'timestamp' }).default(sql`(unixepoch())`),
 });
@@ -549,7 +549,6 @@ const bytepodUserSettings = sqliteTable('bytepod_user_settings', {
     summaryEnabled: integer('summary_enabled', { mode: 'boolean' }).default(false), // Receive BytePod session summaries via DM
     podNameStyle: text('pod_name_style').default('username'), // 'username' | 'random'
 }, (table) => ({
-    // Composite primary key: one setting per user per guild
     pk: primaryKey({ columns: [table.userId, table.guildId] }),
 }));
 
@@ -587,7 +586,6 @@ const bytepodTemplates = sqliteTable('bytepod_templates', {
     autoLock: integer('auto_lock', { mode: 'boolean' }).default(false),
     whitelistUserIds: text('whitelist_user_ids'), // JSON stringified array
 }, (table) => ({
-    // Composite unique constraint: one template name per user per guild
     userGuildNameUnique: unique().on(table.userId, table.guildId, table.name),
 }));
 
@@ -620,11 +618,9 @@ const birthdays = sqliteTable('birthdays', {
     day: integer('day').notNull(),     // 1-31
     createdAt: integer('created_at', { mode: 'timestamp' }).default(sql`(unixepoch())`),
 }, (table) => ({
-    // Composite unique constraint: one birthday per user per guild
     userGuildUnique: unique().on(table.userId, table.guildId),
     // Index for daily birthday queries
     guildMonthDayIdx: index('birthdays_guild_month_day_idx').on(table.guildId, table.month, table.day),
-    // Index for user lookups
     userGuildIdx: index('birthdays_user_guild_idx').on(table.userId, table.guildId),
 }));
 
@@ -695,9 +691,7 @@ const autoResponses = sqliteTable('auto_responses', {
     createdAt: integer('created_at', { mode: 'timestamp' }).default(sql`(unixepoch())`),
     lastUsed: integer('last_used', { mode: 'timestamp' })
 }, (table) => ({
-    // Index for active response lookups
     guildEnabledIdx: index('autoresponse_guild_enabled_idx').on(table.guildId, table.enabled),
-    // Index for channel-specific responses
     guildChannelIdx: index('autoresponse_guild_channel_idx').on(table.guildId, table.channelId),
 }));
 
@@ -883,9 +877,7 @@ const suggestions = sqliteTable('suggestions', {
     createdAt: integer('created_at', { mode: 'timestamp' }).default(sql`(unixepoch())`),
     anonymous: integer('anonymous', { mode: 'boolean' }).default(false).notNull() // Hide suggester name
 }, (table) => ({
-    // Index for guild suggestion list queries
     guildStatusIdx: index('suggestions_guild_status_idx').on(table.guildId, table.status),
-    // Index for user suggestion list queries
     userGuildIdx: index('suggestions_user_guild_idx').on(table.userId, table.guildId),
     // Index for leaderboard queries (top voted)
     guildUpvotesIdx: index('suggestions_guild_upvotes_idx').on(table.guildId, table.upvotes)
@@ -906,13 +898,11 @@ const activityStreaks = sqliteTable('activity_streaks', {
     createdAt: integer('created_at', { mode: 'timestamp' }).default(sql`(unixepoch())`),
     updatedAt: integer('updated_at', { mode: 'timestamp' }).default(sql`(unixepoch())`)
 }, (table) => ({
-    // Composite unique constraint: one streak record per user per guild
     userGuildUnique: unique().on(table.userId, table.guildId),
     // Index for guild leaderboard queries (current streak)
     guildCurrentStreakIdx: index('streaks_guild_current_idx').on(table.guildId, table.currentStreak),
     // Index for longest streak leaderboard
     guildLongestStreakIdx: index('streaks_guild_longest_idx').on(table.guildId, table.longestStreak),
-    // Index for user lookups
     userGuildIdx: index('streaks_user_guild_idx').on(table.userId, table.guildId)
 }));
 
@@ -927,11 +917,8 @@ const activityAchievements = sqliteTable('activity_achievements', {
     awardedBy: text('awarded_by'), // null = auto-tracked, userId = manually awarded by admin
     earnedAt: integer('earned_at', { mode: 'timestamp' }).default(sql`(unixepoch())`)
 }, (table) => ({
-    // Composite unique constraint: one achievement per user per guild
     userGuildAchievementUnique: unique().on(table.userId, table.guildId, table.achievementId),
-    // Index for user achievement list
     userGuildIdx: index('achievements_user_guild_idx').on(table.userId, table.guildId),
-    // Index for achievement type queries
     achievementIdx: index('achievements_type_idx').on(table.achievementId)
 }));
 
@@ -955,9 +942,7 @@ const activityLogs = sqliteTable('activity_logs', {
     lastActivityTime: integer('last_activity_time'), // Unix timestamp of last activity this day
     updatedAt: integer('updated_at', { mode: 'timestamp' }).default(sql`(unixepoch())`)
 }, (table) => ({
-    // Composite unique constraint: one log per user per guild per day
     userGuildDateUnique: unique().on(table.userId, table.guildId, table.activityDate),
-    // Index for user activity history
     userGuildDateIdx: index('activity_user_guild_date_idx').on(table.userId, table.guildId, table.activityDate),
     // Index for daily cleanup queries
     dateIdx: index('activity_date_idx').on(table.activityDate)
@@ -981,11 +966,8 @@ const achievementDefinitions = sqliteTable('achievement_definitions', {
     seasonalEvent: text('seasonal_event'), // halloween, christmas, anniversary, etc.
     createdAt: integer('created_at', { mode: 'timestamp' }).default(sql`(unixepoch())`)
 }, (table) => ({
-    // Index for category-based queries
     categoryIdx: index('achievement_defs_category_idx').on(table.category),
-    // Index for rarity filtering
     rarityIdx: index('achievement_defs_rarity_idx').on(table.rarity),
-    // Index for seasonal achievement queries
     seasonalIdx: index('achievement_defs_seasonal_idx').on(table.seasonal, table.startDate, table.endDate)
 }));
 
@@ -1009,11 +991,8 @@ const achievementRoles = sqliteTable('achievement_roles', {
     roleId: text('role_id').notNull(), // Discord role ID
     createdAt: integer('created_at', { mode: 'timestamp' }).default(sql`(unixepoch())`)
 }, (table) => ({
-    // Composite unique constraint: one role per achievement per guild
     achievementGuildUnique: unique().on(table.achievementId, table.guildId),
-    // Index for guild role queries
     guildIdx: index('achievement_roles_guild_idx').on(table.guildId),
-    // Index for achievement lookups
     achievementIdx: index('achievement_roles_achievement_idx').on(table.achievementId)
 }));
 
@@ -1035,11 +1014,8 @@ const customAchievements = sqliteTable('custom_achievements', {
     createdAt: integer('created_at', { mode: 'timestamp' }).default(sql`(unixepoch())`),
     enabled: integer('enabled', { mode: 'boolean' }).default(true).notNull()
 }, (table) => ({
-    // Composite unique constraint: unique achievement ID per guild
     guildAchievementUnique: unique().on(table.guildId, table.achievementId),
-    // Index for guild custom achievement queries
     guildIdx: index('custom_achievements_guild_idx').on(table.guildId),
-    // Index for enabled achievements
     guildEnabledIdx: index('custom_achievements_guild_enabled_idx').on(table.guildId, table.enabled)
 }));
 

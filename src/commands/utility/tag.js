@@ -1,7 +1,8 @@
 const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
 const crypto = require('crypto');
 const { sendRichMessage } = require('../../utils/richMessageSend');
-const { boundedList, configOf } = require('../../services/roleAutomationService');
+const { configOf } = require('../../services/roleAutomationService');
+const boundedList = require('../../utils/boundedList');
 
 const named = option => option.setName('name').setDescription('Tag name').setRequired(true).setMaxLength(32);
 const content = option => option.setName('content').setDescription('Tag message or script').setRequired(true).setMaxLength(6000);
@@ -75,6 +76,5 @@ module.exports = {
             await service.renameTag(interaction.user.id, name, next);
             return interaction.editReply(`Renamed **${name}** to **${next.toLowerCase()}**.`);
         }
-        return interaction.editReply('Unknown tag action.');
     }
 };

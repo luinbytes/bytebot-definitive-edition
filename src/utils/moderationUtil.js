@@ -1,29 +1,14 @@
-/**
- * Moderation Utilities
- * Centralized moderation logging, notifications, and validation
- */
-
 const { PermissionFlagsBits } = require('discord.js');
 const { sqlite } = require('../database');
 const logger = require('./logger');
 const embeds = require('./embeds');
 const { handleDMError } = require('./errorHandlerUtil');
 
-/**
- * Log a moderation action to the database
- * @param {string} guildId - Guild ID where action occurred
- * @param {string} targetId - User ID of the target
- * @param {string} executorId - User ID of the moderator
- * @param {string} action - Action type (WARN, KICK, BAN, CLEAR)
- * @param {string} reason - Reason for the action
- * @returns {Promise<void>}
- */
-async function logModerationAction(guildId, targetId, executorId, action, reason) {
-    // Lazy require avoids the service/util cycle while keeping one case allocator.
-    require('../services/moderationService').recordCompletedCase({ guildId, targetId, executorId, action, reason });
-
-    logger.info(`Moderation action logged: ${action} on ${targetId} by ${executorId} in ${guildId} - Reason: ${reason}`);
-}
+const DM_TEMPLATES = {
+    warn: ['warn', 'Warning', 'warned'],
+    kick: ['error', 'Kicked', 'kicked'],
+    ban: ['error', 'Banned', 'banned']
+};
 
 /**
  * Notify a user of a moderation action via DM
@@ -35,29 +20,18 @@ async function logModerationAction(guildId, targetId, executorId, action, reason
  * @returns {Promise<boolean>} - true if DM sent successfully, false otherwise
  */
 async function notifyUser(user, action, guildName, reason, executorTag) {
-    const embedMap = {
-        warn: () => embeds.warn(
-            `Warning from ${guildName}`,
-            `You have been warned${executorTag ? ` by ${executorTag}` : ''}.\n\n**Reason:** ${reason}`
-        ),
-        kick: () => embeds.error(
-            `Kicked from ${guildName}`,
-            `You have been kicked${executorTag ? ` by ${executorTag}` : ''}.\n\n**Reason:** ${reason}`
-        ),
-        ban: () => embeds.error(
-            `Banned from ${guildName}`,
-            `You have been banned${executorTag ? ` by ${executorTag}` : ''}.\n\n**Reason:** ${reason}`
-        )
-    };
-
-    const embedBuilder = embedMap[action.toLowerCase()];
-    if (!embedBuilder) {
+    const template = DM_TEMPLATES[action.toLowerCase()];
+    if (!template) {
         logger.error(`Unknown action type for DM notification: ${action}`);
         return false;
     }
 
+    const [style, title, verb] = template;
     try {
-        await user.send({ embeds: [embedBuilder()] });
+        await user.send({ embeds: [embeds[style](
+            `${title} from ${guildName}`,
+            `You have been ${verb}${executorTag ? ` by ${executorTag}` : ''}.\n\n**Reason:** ${reason}`
+        )] });
         logger.debug(`DM sent to ${user.tag} for ${action} in ${guildName}`);
         return true;
     } catch (error) {
@@ -75,8 +49,6 @@ async function notifyUser(user, action, guildName, reason, executorTag) {
  */
 function validateProtectedTarget(guildId, targetId, roleIds = []) {
     try {
-        if (!sqlite?.prepare) throw new Error('Database connection unavailable');
-
         const memberProtected = sqlite.prepare(`
             SELECT 1 FROM protected_targets
             WHERE guild_id = ? AND target_type = 'member' AND target_id = ?
@@ -125,7 +97,6 @@ function validateManageableRole(executor, guild, role, { adding = false } = {}) 
  * @returns {Object} - { valid: boolean, error?: string }
  */
 function validateHierarchy(executor, target, { allowBots = false } = {}) {
-    // Can't moderate self
     if (executor.id === target.id) {
         return {
             valid: false,
@@ -133,7 +104,6 @@ function validateHierarchy(executor, target, { allowBots = false } = {}) {
         };
     }
 
-    // Can't moderate bots unless admin
     if (target.user.bot && !allowBots && !executor.permissions.has(PermissionFlagsBits.Administrator)) {
         return {
             valid: false,
@@ -141,7 +111,6 @@ function validateHierarchy(executor, target, { allowBots = false } = {}) {
         };
     }
 
-    // Can't moderate guild owner
     if (target.id === target.guild.ownerId) {
         return {
             valid: false,
@@ -171,39 +140,10 @@ function validateHierarchy(executor, target, { allowBots = false } = {}) {
     return { valid: true };
 }
 
-/**
- * Execute a complete moderation action (log + notify + log to console)
- * Convenience function that combines logging and notification
- * @param {Object} options - Moderation action options
- * @param {string} options.guildId - Guild ID
- * @param {string} options.guildName - Guild name (for DM)
- * @param {User} options.target - Target user
- * @param {GuildMember} options.executor - Executor member
- * @param {string} options.action - Action type (WARN, KICK, BAN)
- * @param {string} options.reason - Reason for action
- * @param {boolean} options.notify - Whether to send DM notification (default: true)
- * @param {Function|null} options.perform - Discord action to complete before logging
- * @returns {Promise<void>}
- */
-async function executeModerationAction({ guildId, guildName, target, executor, action, reason, notify = true, perform = null }) {
-    if (perform) {
-        await perform();
-    }
-
-    // Log to database
-    await logModerationAction(guildId, target.id, executor.id, action, reason);
-
-    // Send DM notification if requested
-    if (notify) {
-        await notifyUser(target, action, guildName, reason, executor.user.tag);
-    }
-}
-
 module.exports = {
-    logModerationAction,
+    DANGEROUS_ROLE_PERMISSIONS,
     notifyUser,
     validateProtectedTarget,
     validateHierarchy,
-    validateManageableRole,
-    executeModerationAction
+    validateManageableRole
 };

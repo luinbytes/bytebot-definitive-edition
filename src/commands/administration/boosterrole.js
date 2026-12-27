@@ -1,6 +1,8 @@
 const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
 const { RoleManager } = require('../../utils/discordApiUtil');
-const { boundedList, configOf } = require('../../services/roleAutomationService');
+const { fetchDiscordRoleIcon } = require('../../services/roleModerationService');
+const { configOf } = require('../../services/roleAutomationService');
+const boundedList = require('../../utils/boundedList');
 
 const color = option => option.setName('color').setDescription('Hex color, such as #ff0000').setRequired(true);
 const member = option => option.setName('member').setDescription('Target member').setRequired(true);
@@ -61,9 +63,7 @@ async function setColors(role, interaction) {
     const secondary = secondaryValue ? parseColor(secondaryValue) : null;
     const tertiary = tertiaryValue ? parseColor(tertiaryValue) : null;
     if (primary === null || (secondaryValue && secondary === null) || (tertiaryValue && tertiary === null)) throw new Error('Use six-digit hex colors such as `#ff0000`.');
-    if ((secondary !== null || tertiary !== null) && role.setColors) {
-        await role.setColors({ primaryColor: primary, secondaryColor: secondary, tertiaryColor: tertiary }, 'Booster role color');
-    } else await role.setColor(primary, 'Booster role color');
+    await role.setColors({ primaryColor: primary, secondaryColor: secondary, tertiaryColor: tertiary }, 'Booster role color');
 }
 
 async function discordIcon(input) {
@@ -74,19 +74,7 @@ async function discordIcon(input) {
     if (!/^https:\/\//i.test(input)) throw new Error('Icon URLs must use HTTPS.');
     const url = new URL(input);
     if (!['cdn.discordapp.com', 'media.discordapp.net'].includes(url.hostname)) throw new Error('Icon URLs must use Discord CDN.');
-    const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
-    const finalUrl = new URL(response.url);
-    if (finalUrl.protocol !== 'https:' || !['cdn.discordapp.com', 'media.discordapp.net'].includes(finalUrl.hostname)) throw new Error('Icon redirects must stay on Discord CDN.');
-    if (!response.ok || !response.headers.get('content-type')?.startsWith('image/')
-        || Number(response.headers.get('content-length') || 0) > 262144) throw new Error('The icon could not be downloaded as an image within 256 KiB.');
-    const chunks = [];
-    let size = 0;
-    for await (const chunk of response.body) {
-        size += chunk.length;
-        if (size > 262144) throw new Error('The icon must be 256 KiB or smaller.');
-        chunks.push(chunk);
-    }
-    return Buffer.concat(chunks);
+    return fetchDiscordRoleIcon(url);
 }
 
 module.exports = {

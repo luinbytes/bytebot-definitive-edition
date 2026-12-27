@@ -10,47 +10,13 @@ describe('Activity Streak Service', () => {
     });
 
     afterEach(() => {
-        if (service && service.checkInterval) {
-            clearInterval(service.checkInterval);
-            service.checkInterval = null;
-        }
-    });
-
-    describe('Service Structure', () => {
-        test('should initialize with client and null checkInterval', () => {
-            expect(service.client).toBe(mockClient);
-            expect(service.checkInterval).toBeNull();
-        });
-
-        test('should have all required methods', () => {
-            expect(typeof service.startDailyCheck).toBe('function');
-            expect(typeof service.checkMissedDays).toBe('function');
-            expect(typeof service.processDailyStreaks).toBe('function');
-            expect(typeof service.recordActivity).toBe('function');
-            expect(typeof service.breakStreak).toBe('function');
-            expect(typeof service.getTodayDateString).toBe('function');
-            expect(typeof service.getYesterdayDateString).toBe('function');
-            expect(typeof service.getDaysBetween).toBe('function');
-            expect(typeof service.resetMonthlyFreezes).toBe('function');
-            expect(typeof service.cleanup).toBe('function');
-        });
+        service?.cleanup();
     });
 
     describe('Date Utilities', () => {
         test('getTodayDateString should return YYYY-MM-DD format', () => {
             const today = service.getTodayDateString();
             expect(today).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-        });
-
-        test('getYesterdayDateString should return date one day before today', () => {
-            const today = new Date();
-            const yesterday = new Date(today);
-            yesterday.setUTCDate(yesterday.getUTCDate() - 1);
-
-            const expectedDate = yesterday.toISOString().split('T')[0];
-            const actualDate = service.getYesterdayDateString();
-
-            expect(actualDate).toBe(expectedDate);
         });
 
         test('getDaysBetween should calculate correct day difference', () => {
@@ -67,31 +33,22 @@ describe('Activity Streak Service', () => {
     });
 
     describe('Cleanup', () => {
-        test('should have cleanup method', () => {
-            expect(typeof service.cleanup).toBe('function');
-        });
+        test('cleanup stops the daily check', () => {
+            jest.useFakeTimers({ now: new Date('2026-01-01T23:00:00Z') });
+            try {
+                service.checkMissedDays = jest.fn();
+                service.processDailyStreaks = jest.fn();
+                service.startDailyCheck();
+                jest.advanceTimersByTime(60 * 60 * 1000);
+                expect(service.processDailyStreaks).toHaveBeenCalledTimes(1);
+                jest.advanceTimersByTime(24 * 60 * 60 * 1000);
+                expect(service.processDailyStreaks).toHaveBeenCalledTimes(2);
 
-        test('cleanup should call clearInterval', () => {
-            const originalClearInterval = global.clearInterval;
-            const mockClearInterval = jest.fn();
-            global.clearInterval = mockClearInterval;
-
-            service.checkInterval = setInterval(() => {}, 10000);
-            service.cleanup();
-
-            expect(mockClearInterval).toHaveBeenCalled();
-
-            global.clearInterval = originalClearInterval;
-        });
-    });
-
-    describe('Activity Tracking Methods', () => {
-        test('recordActivity should have correct signature', () => {
-            expect(service.recordActivity.length).toBeGreaterThanOrEqual(3);
-        });
-
-        test('breakStreak should have correct signature', () => {
-            expect(service.breakStreak.length).toBe(2); // userId, guildId
+                service.cleanup();
+                expect(jest.getTimerCount()).toBe(0);
+            } finally {
+                jest.useRealTimers();
+            }
         });
     });
 });

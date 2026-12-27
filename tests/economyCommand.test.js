@@ -1,7 +1,4 @@
 const { PermissionFlagsBits } = require('discord.js');
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
 
 describe('economy command', () => {
     test('registers the complete core surface while keeping member paths public', () => {
@@ -26,14 +23,11 @@ describe('economy command', () => {
             gang: ['create', 'disband', 'info', 'invite', 'leave', 'promote', 'transfer', 'setbanner'],
             lab: ['buy', 'status', 'upgrade', 'ampoules', 'collect']
         });
-        expect(json.options).toHaveLength(25);
-        expect(PermissionFlagsBits.ManageGuild).toBeDefined();
     });
 
     test('shop setup rejects roles outside the configuring actors authority', async () => {
         jest.resetModules();
-        const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-shop-auth-'));
-        process.env.DATABASE_URL = path.join(tempDir, 'sqlite.db');
+        process.env.DATABASE_URL = ':memory:';
         const database = require('../src/database');
         try {
             await database.runMigrations();
@@ -61,14 +55,12 @@ describe('economy command', () => {
         } finally {
             database.sqlite.close();
             delete process.env.DATABASE_URL;
-            fs.rmSync(tempDir, { recursive: true, force: true });
         }
     });
 
     test('keeps balance public while requiring real Manage Server for config mutation', async () => {
         jest.resetModules();
-        const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-economy-command-'));
-        process.env.DATABASE_URL = path.join(tempDir, 'sqlite.db');
+        process.env.DATABASE_URL = ':memory:';
         const database = require('../src/database');
         await database.runMigrations();
         const { EconomyService } = require('../src/services/economyService');
@@ -142,6 +134,5 @@ describe('economy command', () => {
 
         database.sqlite.close();
         delete process.env.DATABASE_URL;
-        fs.rmSync(tempDir, { recursive: true, force: true });
     });
 });

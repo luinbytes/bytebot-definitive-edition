@@ -1,6 +1,3 @@
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
 const { Collection, PermissionFlagsBits } = require('discord.js');
 
 function interaction({ subcommand, action = null, member, percentage = null, hasManageGuild = true, roleIds = [] }) {
@@ -21,22 +18,21 @@ function interaction({ subcommand, action = null, member, percentage = null, has
             getSubcommand: jest.fn().mockReturnValue(subcommand),
             getString: jest.fn(name => name === 'action' ? action : null),
             getInteger: jest.fn(name => name === 'percentage' ? percentage : null),
-            getUser: jest.fn(name => name === 'member' ? member : null)
+            getUser: jest.fn(name => name === 'member' ? member : null),
+            getChannel: jest.fn().mockReturnValue(null)
         },
         reply: jest.fn()
     };
 }
 
 describe('UwU Lock commands', () => {
-    let tempDir;
     let database;
     let fun;
     let server;
 
     beforeEach(async () => {
         jest.resetModules();
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-uwulock-'));
-        process.env.DATABASE_URL = path.join(tempDir, 'sqlite.db');
+        process.env.DATABASE_URL = ':memory:';
         database = require('../src/database');
         await database.runMigrations();
         fun = require('../src/commands/fun/fun');
@@ -46,7 +42,6 @@ describe('UwU Lock commands', () => {
     afterEach(() => {
         database.sqlite.close();
         delete process.env.DATABASE_URL;
-        fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
     test('target and protection actions persist one mutually exclusive state', async () => {
@@ -105,9 +100,6 @@ describe('UwU Lock commands', () => {
     });
 
     test('roulette uses the documented percentage setting and zero disables it', async () => {
-        expect(fun.data.toJSON().options.find(option => option.name === 'uwulock').options.map(option => option.name))
-            .toEqual(['add', 'remove', 'list', 'protect', 'roulette']);
-
         await fun.execute(interaction({ subcommand: 'roulette', percentage: 25 }));
         expect(database.sqlite.prepare('SELECT percentage FROM uwu_roulette_configs WHERE guild_id = ?').get('guild1'))
             .toEqual({ percentage: 25 });
@@ -191,7 +183,9 @@ describe('UwU Lock commands', () => {
                 getSubcommandGroup: jest.fn().mockReturnValue('permissions'),
                 getSubcommand: jest.fn().mockReturnValue('add'),
                 getString: jest.fn().mockReturnValue('fun uwulock add'),
-                getRole: jest.fn().mockReturnValue(role)
+                getRole: jest.fn().mockReturnValue(role),
+                getUser: jest.fn(),
+                getChannel: jest.fn()
             },
             deferReply: jest.fn(),
             editReply: permissionReply,
@@ -199,7 +193,7 @@ describe('UwU Lock commands', () => {
             deferred: false,
             replied: false
         }, {
-            commands: new Collection([['fun', fun]])
+            commands: new Collection([['fun', fun], ['perm', require('../src/commands/administration/perm')]])
         });
 
         expect(database.sqlite.prepare(`

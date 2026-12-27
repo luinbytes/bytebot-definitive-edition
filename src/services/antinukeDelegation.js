@@ -20,8 +20,4 @@ function delegatedExecutor(guildId, module, targetId, now = Date.now()) {
     return entry.executorId;
 }
 
-function clearDelegations() {
-    delegations.clear();
-}
-
-module.exports = { DELEGATION_TTL_MS, recordDelegatedAction, delegatedExecutor, clearDelegations };
+module.exports = { DELEGATION_TTL_MS, recordDelegatedAction, delegatedExecutor };

@@ -1,6 +1,21 @@
 const { InformationLookupService, evaluateExpression } = require('../src/services/informationLookupService');
 const Database = require('better-sqlite3');
 
+const response = (value, status = 200) => new Response(JSON.stringify(value), {
+    status, headers: { 'content-type': 'application/json' }
+});
+const robloxRoutes = {
+    'users.roblox.com/v1/usernames/users': { data: [{ id: 156, name: 'builderman', displayName: 'builderman', requestedUsername: 'Builderman' }] },
+    'users.roblox.com/v1/users/156': { id: 156, name: 'builderman', displayName: 'builderman', description: 'Roblox founder', created: '2006-02-27T21:06:40Z', isBanned: false, hasVerifiedBadge: true },
+    'friends.roblox.com/v1/users/156/followers/count': { count: 1000 },
+    'friends.roblox.com/v1/users/156/followings/count': { count: 10 },
+    'friends.roblox.com/v1/users/156/friends/count': { count: 200 },
+    'presence.roblox.com/v1/presence/users': { userPresences: [{ userId: 156, userPresenceType: 2, lastLocation: 'Example game', lastOnline: '2026-08-25T00:00:00Z' }] },
+    'accountinformation.roblox.com/v1/users/156/roblox-badges': [{ id: 1, name: 'Administrator' }],
+    'users.roblox.com/v1/users/156/username-history': { data: [{ name: 'Builderman' }] },
+    'thumbnails.roblox.com/v1/users/avatar-headshot': { data: [{ targetId: 156, state: 'Completed', imageUrl: 'https://tr.rbxcdn.com/avatar.png' }] }
+};
+
 test('calculator evaluates bounded arithmetic without executing code', () => {
     expect(evaluateExpression('2 + 3 * (4 - 1) ** 2')).toBe(29);
     expect(() => evaluateExpression('process.exit()')).toThrow('Invalid expression');
@@ -29,12 +44,9 @@ test('web lookup DNS validation has a bounded wait', async () => {
 });
 
 test('weather returns only validated current provider fields', async () => {
-    const json = value => new Response(JSON.stringify(value), {
-        headers: { 'content-type': 'application/json' }
-    });
     const fetch = jest.fn()
-        .mockResolvedValueOnce(json({ results: [{ name: 'London', country: 'United Kingdom', latitude: 51.5, longitude: -0.12 }] }))
-        .mockResolvedValueOnce(json({
+        .mockResolvedValueOnce(response({ results: [{ name: 'London', country: 'United Kingdom', latitude: 51.5, longitude: -0.12 }] }))
+        .mockResolvedValueOnce(response({
             current: { temperature_2m: 18.5, relative_humidity_2m: 70, wind_speed_10m: 12, visibility: 9000 },
             daily: { sunrise: ['2026-08-24T05:58'], sunset: ['2026-08-24T20:02'] }
         }));
@@ -71,7 +83,6 @@ test('translation uses an explicitly configured provider and validates its resul
 });
 
 test('translation resolves a published language name through the provider', async () => {
-    const response = value => new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } });
     const fetch = jest.fn()
         .mockResolvedValueOnce(response([{ code: 'es', name: 'Spanish' }]))
         .mockResolvedValueOnce(response({ translatedText: 'hola' }));
@@ -225,22 +236,10 @@ test('successful provider responses are cached briefly with a bounded lifetime',
 });
 
 test('Roblox profile lookup resolves a username and returns bounded public profile fields', async () => {
-    const response = value => new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } });
     const fetch = jest.fn(async input => {
         const url = new URL(input);
         const route = `${url.hostname}${url.pathname}`;
-        const payloads = {
-            'users.roblox.com/v1/usernames/users': { data: [{ id: 156, name: 'builderman', displayName: 'builderman', requestedUsername: 'Builderman' }] },
-            'users.roblox.com/v1/users/156': { id: 156, name: 'builderman', displayName: 'builderman', description: 'Roblox founder', created: '2006-02-27T21:06:40Z', isBanned: false, hasVerifiedBadge: true },
-            'friends.roblox.com/v1/users/156/followers/count': { count: 1000 },
-            'friends.roblox.com/v1/users/156/followings/count': { count: 10 },
-            'friends.roblox.com/v1/users/156/friends/count': { count: 200 },
-            'presence.roblox.com/v1/presence/users': { userPresences: [{ userId: 156, userPresenceType: 2, lastLocation: 'Example game', lastOnline: '2026-08-25T00:00:00Z' }] },
-            'accountinformation.roblox.com/v1/users/156/roblox-badges': [{ id: 1, name: 'Administrator' }],
-            'users.roblox.com/v1/users/156/username-history': { data: [{ name: 'Builderman' }] },
-            'thumbnails.roblox.com/v1/users/avatar-headshot': { data: [{ targetId: 156, state: 'Completed', imageUrl: 'https://tr.rbxcdn.com/avatar.png' }] }
-        };
-        return response(payloads[route]);
+        return response(robloxRoutes[route]);
     });
     const service = new InformationLookupService({ fetch });
 
@@ -255,7 +254,6 @@ test('Roblox profile lookup resolves a username and returns bounded public profi
 });
 
 test('Roblox collection lookups resolve once and cap games, groups, and outfits', async () => {
-    const response = value => new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } });
     const fetch = jest.fn(async input => {
         const url = new URL(input);
         if (url.pathname === '/v1/usernames/users') {
@@ -289,9 +287,6 @@ test('Roblox collection lookups resolve once and cap games, groups, and outfits'
 });
 
 test('Roblox lookups distinguish not found, inaccessible, rate-limited, and malformed responses', async () => {
-    const response = (value, status = 200) => new Response(JSON.stringify(value), {
-        status, headers: { 'content-type': 'application/json' }
-    });
     const resolvedUser = () => response({ data: [{ id: 156, name: 'builderman', displayName: 'builderman' }] });
     const missing = new InformationLookupService({ fetch: jest.fn().mockResolvedValue(response({ data: [] })) });
     const inaccessible = new InformationLookupService({ fetch: jest.fn()
@@ -320,24 +315,11 @@ test('Roblox lookups distinguish not found, inaccessible, rate-limited, and malf
 });
 
 test('Roblox profile reports name-history failure without discarding the profile', async () => {
-    const response = (value, status = 200) => new Response(JSON.stringify(value), {
-        status, headers: { 'content-type': 'application/json' }
-    });
     const profileFetch = (historyStatus, historyPayload = {}) => jest.fn(async input => {
         const url = new URL(input);
         const route = `${url.hostname}${url.pathname}`;
         if (route.endsWith('/username-history')) return response(historyPayload, historyStatus);
-        const payloads = {
-            'users.roblox.com/v1/usernames/users': { data: [{ id: 156, name: 'builderman', displayName: 'builderman' }] },
-            'users.roblox.com/v1/users/156': { id: 156, description: '', created: '2006-02-27T21:06:40Z', isBanned: false, hasVerifiedBadge: true },
-            'friends.roblox.com/v1/users/156/followers/count': { count: 1 },
-            'friends.roblox.com/v1/users/156/followings/count': { count: 2 },
-            'friends.roblox.com/v1/users/156/friends/count': { count: 3 },
-            'presence.roblox.com/v1/presence/users': { userPresences: [{ userId: 156, userPresenceType: 0 }] },
-            'accountinformation.roblox.com/v1/users/156/roblox-badges': [],
-            'thumbnails.roblox.com/v1/users/avatar-headshot': { data: [{ targetId: 156, state: 'Completed', imageUrl: 'https://tr.rbxcdn.com/avatar.png' }] }
-        };
-        return response(payloads[route]);
+        return response(robloxRoutes[route]);
     });
 
     await expect(new InformationLookupService({ fetch: profileFetch(404) }).robloxProfile('Builderman'))

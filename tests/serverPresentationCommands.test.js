@@ -1,9 +1,4 @@
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
-
 describe('server presentation commands', () => {
-    let tempDir;
     let database;
     let executeBackup;
     let executeCustomize;
@@ -11,8 +6,7 @@ describe('server presentation commands', () => {
 
     beforeEach(async () => {
         jest.resetModules();
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-presentation-commands-'));
-        process.env.DATABASE_URL = path.join(tempDir, 'sqlite.db');
+        process.env.DATABASE_URL = ':memory:';
         database = require('../src/database');
         await database.runMigrations();
         ({ executeBackup } = require('../src/utils/serverBackupCommand'));
@@ -22,7 +16,6 @@ describe('server presentation commands', () => {
     afterEach(() => {
         database?.sqlite.close();
         delete process.env.DATABASE_URL;
-        fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
     test('enforces real management and owner boundaries while leaving discovery browsing public', async () => {

@@ -6,5 +6,4 @@ test('uwuification is deterministic and preserves functional tokens', () => {
     expect(uwuifyText(input)).toBe(
         'Weawwy wove https://example.com/role(role) <@123> `return role` <:roll:456>'
     );
-    expect(uwuifyText(input)).toBe(uwuifyText(input));
 });

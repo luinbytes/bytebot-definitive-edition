@@ -7,8 +7,9 @@ const { entries: migrationJournal } = require('../drizzle/legacy/meta/_journal.j
 const { entries: baselineJournal } = require('../drizzle/meta/_journal.json');
 
 // Make a database look like an install whose history stopped just before cutoff.
-function rewindToLegacy(sqlite, cutoff) {
-    sqlite.exec('DELETE FROM __drizzle_migrations');
+function rewindToLegacy(sqlite, cutoff = Infinity) {
+    sqlite.exec(`CREATE TABLE IF NOT EXISTS __drizzle_migrations (id INTEGER PRIMARY KEY, hash TEXT NOT NULL, created_at NUMERIC);
+        DELETE FROM __drizzle_migrations`);
     const record = sqlite.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)');
     for (const migration of readMigrationFiles({ migrationsFolder: './drizzle/legacy' })) {
         if (migration.folderMillis < cutoff) record.run(migration.hash, migration.folderMillis);
@@ -38,14 +39,9 @@ describe('database migrations', () => {
             let previousRow;
             if (mode !== 'fresh') {
                 const seed = new Database(process.env.DATABASE_URL);
-                seed.exec(`CREATE TABLE __drizzle_migrations (id INTEGER PRIMARY KEY,
-                    hash TEXT NOT NULL, created_at NUMERIC);
-                    CREATE TABLE legacy_sentinel (value TEXT NOT NULL);
+                seed.exec(`CREATE TABLE legacy_sentinel (value TEXT NOT NULL);
                     INSERT INTO legacy_sentinel VALUES ('keep me');`);
-                const record = seed.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)');
-                for (const migration of migrations.filter(entry => entry.folderMillis < 1787745600000)) {
-                    record.run(migration.hash, migration.folderMillis);
-                }
+                rewindToLegacy(seed, 1787745600000);
                 if (mode === 'legacy') {
                     seed.exec(`CREATE TABLE activity_streaks (
                         id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, user_id TEXT NOT NULL, guild_id TEXT NOT NULL,
@@ -163,14 +159,7 @@ describe('database migrations', () => {
                     user_id TEXT NOT NULL, guild_id TEXT NOT NULL, month INTEGER NOT NULL,
                     day INTEGER NOT NULL, created_at INTEGER);
                     INSERT INTO birthdays (user_id, guild_id, month, day) VALUES ('legacy-user', 'guild1', 7, 31);`);
-                if (mode === 'journalled') {
-                    seed.exec(`CREATE TABLE __drizzle_migrations (id INTEGER PRIMARY KEY,
-                        hash TEXT NOT NULL, created_at NUMERIC);`);
-                    const record = seed.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)');
-                    for (const migration of readMigrationFiles({ migrationsFolder: './drizzle/legacy' }).slice(0, -1)) {
-                        record.run(migration.hash, migration.folderMillis);
-                    }
-                }
+                if (mode === 'journalled') rewindToLegacy(seed, migrationJournal.at(-1).when);
                 seed.close();
             }
             database = require('../src/database');
@@ -238,8 +227,7 @@ describe('database migrations', () => {
         seed.exec('ALTER TABLE bytepods ADD original_owner_id text');
         seed.prepare('INSERT INTO bytepods (channel_id, guild_id, owner_id, original_owner_id) VALUES (?, ?, ?, ?)')
             .run('c1', 'g1', 'owner', 'original');
-        seed.exec('CREATE TABLE __drizzle_migrations (id INTEGER PRIMARY KEY, hash text NOT NULL, created_at numeric)');
-        seed.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)').run(first.hash, first.folderMillis);
+        rewindToLegacy(seed, rebuild.folderMillis);
         seed.close();
 
         database = require('../src/database');
@@ -323,7 +311,7 @@ describe('database migrations', () => {
     test('an install at the end of history gains tables it is missing with their constraints', async () => {
         database = require('../src/database');
         await database.runMigrations();
-        rewindToLegacy(database.sqlite, Infinity);
+        rewindToLegacy(database.sqlite);
         database.sqlite.exec('DROP TABLE economy_gang_invites');
 
         await database.runMigrations();
@@ -388,10 +376,8 @@ describe('database migrations', () => {
         database = require('../src/database');
         await database.runMigrations();
         if (mode === 'upgraded') {
-            const leaderboardMigration = migrationJournal.find(entry => entry.tag === '0045_member_level_leaderboards');
             database.sqlite.exec(`DROP INDEX member_levels_guild_xp_idx; DROP INDEX member_levels_guild_text_xp_idx;
                 DROP INDEX member_levels_guild_voice_xp_idx;`);
-            database.sqlite.prepare('DELETE FROM __drizzle_migrations WHERE created_at = ?').run(leaderboardMigration.when);
             await database.runMigrations();
         }
 
@@ -409,16 +395,8 @@ describe('database migrations', () => {
         seed.exec(`
             CREATE TABLE legacy_sentinel (value TEXT NOT NULL);
             INSERT INTO legacy_sentinel (value) VALUES ('keep me');
-            CREATE TABLE __drizzle_migrations (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                hash TEXT NOT NULL,
-                created_at NUMERIC
-            );
         `);
-        const appliedMigration = seed.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)');
-        readMigrationFiles({ migrationsFolder: './drizzle/legacy' })
-            .filter(migration => migration.folderMillis < 1787605200000)
-            .forEach(migration => appliedMigration.run(migration.hash, migration.folderMillis));
+        rewindToLegacy(seed, 1787605200000);
         seed.close();
 
         database = require('../src/database');
@@ -464,20 +442,9 @@ describe('database migrations', () => {
                 reason TEXT,
                 timestamp INTEGER
             );
-            CREATE TABLE __drizzle_migrations (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                hash TEXT NOT NULL,
-                created_at NUMERIC
-            );
         `);
         seed.prepare('INSERT INTO legacy_sentinel (value) VALUES (?)').run('keep me');
-        const appliedMigration = seed.prepare(
-            'INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)'
-        );
-        const migrations = readMigrationFiles({ migrationsFolder: './drizzle/legacy' });
-        migrations.filter(migration => migration.folderMillis < 1787445064215).forEach(migration => {
-            appliedMigration.run(migration.hash, migration.folderMillis);
-        });
+        rewindToLegacy(seed, 1787445064215);
         seed.close();
 
         database = require('../src/database');
@@ -550,10 +517,8 @@ describe('database migrations', () => {
         'Kept the legacy bytepod_user_settings table unchanged (duplicate (user_id, guild_id) rows)']
     ])('duplicate %s rows keep startup running, keep every row and warn', async (table, setup, warning) => {
         const seed = new Database(process.env.DATABASE_URL);
-        seed.exec(`${setup}
-            CREATE TABLE __drizzle_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, hash TEXT NOT NULL, created_at NUMERIC);`);
-        const record = seed.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)');
-        for (const migration of readMigrationFiles({ migrationsFolder: './drizzle/legacy' })) record.run(migration.hash, migration.folderMillis);
+        seed.exec(setup);
+        rewindToLegacy(seed);
         const columns = seed.prepare(`PRAGMA table_info(${table})`).all().map(column => column.name).join(', ');
         const existing = seed.prepare(`SELECT ${columns} FROM ${table} ORDER BY rowid`).all();
         seed.close();
@@ -571,21 +536,11 @@ describe('database migrations', () => {
 
     test('compatibility-created moderation state keeps composite uniqueness', async () => {
         const seed = new Database(process.env.DATABASE_URL);
-        seed.exec(`
-            CREATE TABLE legacy_sentinel (value TEXT NOT NULL);
-            CREATE TABLE __drizzle_migrations (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                hash TEXT NOT NULL,
-                created_at NUMERIC
-            );
-        `);
-        const appliedMigration = seed.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)');
+        seed.exec('CREATE TABLE legacy_sentinel (value TEXT NOT NULL)');
         // With every migration on record, only the compatibility repair can create the missing tables.
-        for (const migrationsFolder of ['./drizzle/legacy', './drizzle']) {
-            for (const migration of readMigrationFiles({ migrationsFolder })) {
-                appliedMigration.run(migration.hash, migration.folderMillis);
-            }
-        }
+        rewindToLegacy(seed);
+        const appliedMigration = seed.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)');
+        for (const { hash, folderMillis } of readMigrationFiles({ migrationsFolder: './drizzle' })) appliedMigration.run(hash, folderMillis);
         seed.close();
 
         database = require('../src/database');
@@ -660,19 +615,11 @@ describe('database migrations', () => {
                 audit_entry_id TEXT NOT NULL,
                 occurred_at INTEGER NOT NULL
             );
-            CREATE TABLE __drizzle_migrations (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                hash TEXT NOT NULL,
-                created_at NUMERIC
-            );
             INSERT INTO antinuke_actions
                 (guild_id, actor_id, module, audit_entry_id, occurred_at)
             VALUES ('guild1', 'actor1', 'ban', 'audit1', 1);
         `);
-        const appliedMigration = seed.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)');
-        readMigrationFiles({ migrationsFolder: './drizzle/legacy' }).forEach(migration => {
-            appliedMigration.run(migration.hash, migration.folderMillis);
-        });
+        rewindToLegacy(seed);
         seed.close();
 
         database = require('../src/database');

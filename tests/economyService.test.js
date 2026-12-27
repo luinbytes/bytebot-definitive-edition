@@ -1,17 +1,11 @@
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
-
 describe('economy service', () => {
-    let tempDir;
     let database;
     let service;
     let now;
 
     beforeEach(async () => {
         jest.resetModules();
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-economy-'));
-        process.env.DATABASE_URL = path.join(tempDir, 'sqlite.db');
+        process.env.DATABASE_URL = ':memory:';
         database = require('../src/database');
         await database.runMigrations();
         const { EconomyService } = require('../src/services/economyService');
@@ -27,8 +21,22 @@ describe('economy service', () => {
     afterEach(() => {
         database?.sqlite.close();
         delete process.env.DATABASE_URL;
-        fs.rmSync(tempDir, { recursive: true, force: true });
     });
+
+    // user1 has 100 coins and the shop sells role1 for 40.
+    function shopFixture() {
+        service.enable('guild1', 'admin1');
+        service.configure('guild1', 'admin1', { startingBalance: 100 });
+        service.open({ guildId: 'guild1', userId: 'user1' });
+        const item = service.addShopItem({ guildId: 'guild1', actorId: 'admin1', roleId: 'role1', roleName: 'VIP', price: 40 });
+        const role = { id: 'role1', editable: true, managed: false, permissions: { has: () => false } };
+        const member = { roles: { cache: new Map(), add: jest.fn() } };
+        const guild = {
+            id: 'guild1', roles: { everyone: { id: 'guild1' }, cache: new Map([[role.id, role]]) },
+            members: { me: { permissions: { has: () => true } }, fetch: jest.fn().mockResolvedValue(member) }
+        };
+        return { guild, item, member, role };
+    }
 
     test('opens one account in the selected guild without leaking it to another guild', () => {
         service.enable('guild1', 'admin1');
@@ -78,11 +86,12 @@ describe('economy service', () => {
         expect(service.withdraw({ guildId: 'guild1', userId: 'user1', amount: 10 })).toMatchObject({ wallet: 50, bank: 50 });
         const transfer = service.transfer({ guildId: 'guild1', userId: 'user1', targetId: 'user2', amount: 25 });
         expect(transfer).toMatchObject({ sender: { wallet: 25 }, target: { wallet: 125 } });
-        expect(service.history({ guildId: 'guild1', userId: 'user1' }).slice(-1)[0]).toMatchObject({
-            transactionId: transfer.transactionId, walletDelta: -25, kind: 'transfer'
+        const lastEntry = userId => database.sqlite.prepare('SELECT * FROM economy_ledger WHERE user_id = ? ORDER BY id DESC').get(userId);
+        expect(lastEntry('user1')).toMatchObject({
+            transaction_id: transfer.transactionId, wallet_delta: -25, kind: 'transfer'
         });
-        expect(service.history({ guildId: 'guild1', userId: 'user2' }).slice(-1)[0]).toMatchObject({
-            transactionId: transfer.transactionId, walletDelta: 25, kind: 'transfer'
+        expect(lastEntry('user2')).toMatchObject({
+            transaction_id: transfer.transactionId, wallet_delta: 25, kind: 'transfer'
         });
 
         service.grant({ guildId: 'guild1', actorId: 'admin1', targetId: 'user1', amount: 100, reason: 'Event prize' });
@@ -229,25 +238,11 @@ describe('economy service', () => {
     });
 
     test('keeps a shop debit when Discord times out after assigning the role', async () => {
-        service.enable('guild1', 'admin1');
-        service.configure('guild1', 'admin1', { startingBalance: 100 });
-        service.open({ guildId: 'guild1', userId: 'user1' });
-        const item = service.addShopItem({ guildId: 'guild1', actorId: 'admin1', roleId: 'role1', roleName: 'VIP', price: 40 });
-        const role = { id: 'role1', editable: true, managed: false, permissions: { has: () => false } };
-        const roles = new Map();
-        const member = {
-            roles: {
-                cache: roles,
-                add: jest.fn(async assigned => {
-                    roles.set(assigned.id, assigned);
-                    throw new Error('Discord timed out');
-                })
-            }
-        };
-        const guild = {
-            id: 'guild1', roles: { everyone: { id: 'guild1' }, cache: new Map([[role.id, role]]) },
-            members: { me: { permissions: { has: () => true } }, fetch: jest.fn(async () => member) }
-        };
+        const { guild, item, member } = shopFixture();
+        member.roles.add.mockImplementation(async assigned => {
+            member.roles.cache.set(assigned.id, assigned);
+            throw new Error('Discord timed out');
+        });
 
         await expect(service.buyShopItem({ guild, userId: 'user1', itemId: item.id, member }))
             .resolves.toMatchObject({ status: 'delivered', price: 40 });
@@ -255,25 +250,11 @@ describe('economy service', () => {
     });
 
     test('reconciles an uncertain role purchase before allowing another debit', async () => {
-        service.enable('guild1', 'admin1');
-        service.configure('guild1', 'admin1', { startingBalance: 100 });
-        service.open({ guildId: 'guild1', userId: 'user1' });
-        const item = service.addShopItem({ guildId: 'guild1', actorId: 'admin1', roleId: 'role1', roleName: 'VIP', price: 40 });
-        const role = { id: 'role1', editable: true, managed: false, permissions: { has: () => false } };
-        const roles = new Map();
-        const member = {
-            roles: {
-                cache: roles,
-                add: jest.fn(async assigned => {
-                    roles.set(assigned.id, assigned);
-                    throw new Error('Discord timed out');
-                })
-            }
-        };
-        const guild = {
-            id: 'guild1', roles: { everyone: { id: 'guild1' }, cache: new Map([[role.id, role]]) },
-            members: { me: { permissions: { has: () => true } }, fetch: jest.fn() }
-        };
+        const { guild, item, member } = shopFixture();
+        member.roles.add.mockImplementation(async assigned => {
+            member.roles.cache.set(assigned.id, assigned);
+            throw new Error('Discord timed out');
+        });
         guild.members.fetch
             .mockResolvedValueOnce(member)
             .mockRejectedValueOnce(new Error('Discord unavailable'))
@@ -291,23 +272,14 @@ describe('economy service', () => {
     });
 
     test('keeps a timed-out role assignment pending until delayed Discord state is visible', async () => {
-        service.enable('guild1', 'admin1');
-        service.configure('guild1', 'admin1', { startingBalance: 100 });
-        service.open({ guildId: 'guild1', userId: 'user1' });
-        const item = service.addShopItem({ guildId: 'guild1', actorId: 'admin1', roleId: 'role1', roleName: 'VIP', price: 40 });
-        const role = { id: 'role1', editable: true, managed: false, permissions: { has: () => false } };
-        const roles = new Map();
-        const member = { roles: { cache: roles, add: jest.fn().mockRejectedValue(new Error('Request timed out')) } };
-        const guild = {
-            id: 'guild1', roles: { everyone: { id: 'guild1' }, cache: new Map([[role.id, role]]) },
-            members: { me: { permissions: { has: () => true } }, fetch: jest.fn().mockResolvedValue(member) }
-        };
+        const { guild, item, member, role } = shopFixture();
+        member.roles.add.mockRejectedValue(new Error('Request timed out'));
 
         await expect(service.buyShopItem({ guild, userId: 'user1', itemId: item.id, member }))
             .rejects.toThrow('pending');
         expect(service.balance({ guildId: 'guild1', userId: 'user1' }).wallet).toBe(60);
 
-        roles.set(role.id, role);
+        member.roles.cache.set(role.id, role);
         await expect(service.buyShopItem({ guild, userId: 'user1', itemId: item.id, member }))
             .resolves.toMatchObject({ status: 'delivered', price: 40 });
         expect(service.balance({ guildId: 'guild1', userId: 'user1' }).wallet).toBe(60);

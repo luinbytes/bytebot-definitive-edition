@@ -1,4 +1,4 @@
-const { execFile, spawnSync } = require('node:child_process');
+const { execFile } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -11,32 +11,30 @@ function executableHealth(result) {
         : { ready: false, detail: result.error?.code || result.error?.message || `exit ${result.status}` };
 }
 
-function helperCommands(paths = {
-    tesseract: process.env.TESSERACT_PATH || 'tesseract',
-    espeak: process.env.ESPEAK_NG_PATH || 'espeak-ng',
-    ffmpeg: process.env.FFMPEG_PATH || 'ffmpeg',
-    ffprobe: process.env.FFPROBE_PATH || 'ffprobe',
-}) {
+function helperCommands() {
+    const paths = {
+        tesseract: process.env.TESSERACT_PATH || 'tesseract',
+        espeak: process.env.ESPEAK_NG_PATH || 'espeak-ng',
+        ffmpeg: process.env.FFMPEG_PATH || 'ffmpeg',
+        ffprobe: process.env.FFPROBE_PATH || 'ffprobe',
+    };
     return Object.entries(paths).map(([name, executable]) => [
         name, executable, [name === 'tesseract' || name === 'espeak' ? '--version' : '-version'],
     ]);
 }
 
-function helperDetails(helpers, options) {
-    const resolve = options.resolve || require.resolve;
+function helperDetails(helpers) {
     let sharp;
     try {
-        const version = options.sharpVersion
-            ? options.sharpVersion()
-            : JSON.parse(fs.readFileSync(path.join(path.dirname(resolve('sharp')), '..', 'package.json'))).version;
+        const { version } = JSON.parse(fs.readFileSync(path.join(path.dirname(require.resolve('sharp')), '..', 'package.json')));
         sharp = { ready: true, detail: version };
     } catch (error) {
         sharp = { ready: false, detail: error.code || error.message };
     }
     let voiceReady = true;
     try {
-        resolve('@discordjs/voice');
-        resolve('opusscript');
+        require.resolve('@discordjs/voice');
+        require.resolve('opusscript');
     } catch {
         voiceReady = false;
     }
@@ -49,14 +47,6 @@ function helperDetails(helpers, options) {
     };
 }
 
-function inspectHelpers(options = {}) {
-    const run = options.spawnSync || spawnSync;
-    const checks = helperCommands(options.paths).map(([name, executable, args]) => [
-        name, executableHealth(run(executable, args, execOptions)),
-    ]);
-    return helperDetails(Object.fromEntries(checks), options);
-}
-
 async function inspectHelpersAsync() {
     const checks = await Promise.all(helperCommands().map(([name, executable, args]) =>
         new Promise(resolve => execFile(executable, args, execOptions, (error, stdout, stderr) => {
@@ -67,7 +57,7 @@ async function inspectHelpersAsync() {
             resolve([name, executableHealth({ status, error: executionError, stdout, stderr })]);
         }))
     ));
-    return helperDetails(Object.fromEntries(checks), {});
+    return helperDetails(Object.fromEntries(checks));
 }
 
-module.exports = { inspectHelpers, inspectHelpersAsync };
+module.exports = { inspectHelpersAsync };

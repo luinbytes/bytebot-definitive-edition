@@ -100,15 +100,12 @@ async function addRegex(guildId, name, pattern) {
     return addRule(guildId, 'regex', normalized, name);
 }
 
-function createRegexWorker() {
-    const worker = new Worker(path.join(__dirname, '../workers/regexWorker.js'));
-    worker.unref();
-    return worker;
-}
-
 function evaluateRegex(patterns, text, timeoutMs) {
     return new Promise(resolve => {
-        if (!regexWorker) regexWorker = createRegexWorker();
+        if (!regexWorker) {
+            regexWorker = new Worker(path.join(__dirname, '../workers/regexWorker.js'));
+            regexWorker.unref();
+        }
         const worker = regexWorker;
         const id = ++regexRequestId;
         const finish = result => {
@@ -170,17 +167,13 @@ function testRegexRules(patterns, text, timeoutMs = 50, guildId = null) {
     return queueRegex(() => evaluateRegex(patterns, text, timeoutMs), guildId);
 }
 
-function memberRoleIds(member) {
-    return [...(member.roles?.cache?.keys?.() || [])];
-}
-
 function isExempt(member) {
     if (!member?.guild || member.user?.bot || member.id === member.guild.ownerId) return true;
     if ([PermissionFlagsBits.Administrator, PermissionFlagsBits.ManageMessages, PermissionFlagsBits.ModerateMembers]
         .some(permission => member.permissions?.has(permission))) return true;
     if (sqlite.prepare("SELECT 1 FROM automod_exemptions WHERE guild_id = ? AND target_type = 'user' AND target_id = ?")
         .get(member.guild.id, member.id)) return true;
-    const roles = memberRoleIds(member);
+    const roles = [...(member.roles?.cache?.keys?.() || [])];
     return Boolean(roles.length && sqlite.prepare(`
         SELECT 1 FROM automod_exemptions WHERE guild_id = ? AND target_type = 'role'
         AND target_id IN (${roles.map(() => '?').join(',')}) LIMIT 1
@@ -358,7 +351,7 @@ async function handleMessage(message, now = Date.now()) {
     return { filter: matched.filter, action, status, error };
 }
 
-async function handleMemberUpdate(oldMember, newMember, now = Date.now()) {
+async function handleMemberUpdate(oldMember, newMember) {
     if ((oldMember.displayName || oldMember.nickname) === (newMember.displayName || newMember.nickname) || isExempt(newMember)) return null;
     const config = sqlite.prepare('SELECT * FROM automod_config WHERE guild_id = ? AND enabled = 1').get(newMember.guild.id);
     const filter = sqlite.prepare("SELECT * FROM automod_filters WHERE guild_id = ? AND filter = 'nicknames' AND enabled = 1")
@@ -377,11 +370,7 @@ async function handleMemberUpdate(oldMember, newMember, now = Date.now()) {
             perform: () => newMember.setNickname(null, 'AutoMod nickname filter')
         });
     } else if (filter.action !== 'delete') {
-        const fakeMessage = {
-            id: `member-${newMember.id}-${now}`, guild: newMember.guild, author: newMember.user,
-            member: newMember, channel: {}, delete: async () => {}
-        };
-        await applyAction(fakeMessage, filter.action, config.timeout_ms, 'AutoMod nickname filter');
+        await applyAction({ guild: newMember.guild, member: newMember }, filter.action, config.timeout_ms, 'AutoMod nickname filter');
     }
     return { filter: 'nicknames', action: filter.action };
 }
@@ -398,9 +387,8 @@ async function handleNativeActionExecution(execution, now = Date.now()) {
     if (!filterName) return null;
     const member = execution.member || await guild.members.fetch(execution.userId);
     if (isExempt(member)) return null;
-    const filter = sqlite.prepare('SELECT * FROM automod_filters WHERE guild_id = ? AND filter = ?').get(guild.id, filterName)
-        || { action: 'delete' };
-    if (!filter.enabled) return null;
+    const filter = sqlite.prepare('SELECT * FROM automod_filters WHERE guild_id = ? AND filter = ?').get(guild.id, filterName);
+    if (!filter?.enabled) return null;
     const inserted = sqlite.prepare(`
         INSERT INTO automod_incidents (guild_id, user_id, message_id, filter, action, status, created_at)
         VALUES (?, ?, ?, ?, ?, 'pending', ?) ON CONFLICT (guild_id, message_id) DO NOTHING

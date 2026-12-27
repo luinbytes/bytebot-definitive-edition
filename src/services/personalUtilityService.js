@@ -96,15 +96,8 @@ async function clearAfk(userId) {
     return cleared;
 }
 
-function validDiaryDate(value) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-    const date = new Date(`${value}T00:00:00.000Z`);
-    return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(value);
-}
-
 async function createDiaryEntry(userId, entryDate, content, createdAt = Date.now()) {
     const text = String(content || '').trim();
-    if (!validDiaryDate(entryDate)) throw new Error('Diary date must be a valid UTC date.');
     if (!text || text.length > 2000) throw new Error('Diary entries must contain 1-2,000 characters.');
     try {
         return db.insert(diaryEntries).values({ userId, entryDate, content: text, createdAt }).returning().get();
@@ -124,8 +117,7 @@ async function deleteDiaryEntry(userId, id) {
         .returning().get() !== undefined;
 }
 
-async function handleAfkMessage(message, clearedStatus) {
-    const cleared = clearedStatus === undefined ? await clearAfk(message.author.id) : clearedStatus;
+async function handleAfkMessage(message, cleared) {
     if (cleared) {
         await message.reply({
             content: `Welcome back, **${message.author.username}** — I cleared your AFK status.`,
@@ -143,12 +135,11 @@ async function handleAfkMessage(message, clearedStatus) {
     const active = await db.select().from(afkStatuses)
         .where(inArray(afkStatuses.userId, users.map(user => user.id))).all();
     if (!active.length) return;
-    const byUser = new Map(users.map(user => [user.id, user]));
     const visible = active.slice(0, 10);
 
     if (active.length === 1) {
         const afk = active[0];
-        const user = byUser.get(afk.userId);
+        const user = mentioned.get(afk.userId);
         const settings = await getSettings(user.id);
         const fallback = `<@${user.id}> is AFK: **${afk.status}** — since <t:${Math.floor(afk.setAt / 1000)}:R>.`;
         let payload = { content: fallback, allowedMentions: SAFE_MENTIONS };

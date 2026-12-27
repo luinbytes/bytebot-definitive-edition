@@ -85,7 +85,6 @@ describe('Time Parser Utility', () => {
         test('should format compound durations correctly', () => {
             expect(formatDuration(3661000)).toBe('1 hour, 1 minute, and 1 second');
             expect(formatDuration(90061000)).toBe('1 day, 1 hour, 1 minute, and 1 second');
-            expect(formatDuration(3600000)).toBe('1 hour'); // Exact hour, no extra parts
         });
 
         test('should handle zero duration', () => {

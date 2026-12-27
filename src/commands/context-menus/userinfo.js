@@ -14,7 +14,6 @@ module.exports = {
     cooldown: 3,
 
     async execute(interaction, client) {
-        // Manual defer with user preference support
         const isEphemeral = await shouldBeEphemeral(interaction, {
             commandDefault: true // Context menu defaults to ephemeral for privacy
         });
@@ -30,7 +29,6 @@ module.exports = {
 
         embed.setThumbnail(user.displayAvatarURL({ size: 256 }));
 
-        // Account creation
         const createdAt = Math.floor(user.createdTimestamp / 1000);
         embed.addFields({
             name: 'Account Created',
@@ -38,7 +36,6 @@ module.exports = {
             inline: true
         });
 
-        // Guild-specific info (only if in guild)
         if (member) {
             const joinedAt = Math.floor(member.joinedTimestamp / 1000);
             embed.addFields({
@@ -47,7 +44,6 @@ module.exports = {
                 inline: true
             });
 
-            // Nickname
             if (member.nickname) {
                 embed.addFields({
                     name: 'Nickname',
@@ -56,7 +52,6 @@ module.exports = {
                 });
             }
 
-            // Roles (top 20)
             const roles = member.roles.cache
                 .filter(role => role.id !== interaction.guild.id) // Exclude @everyone
                 .sort((a, b) => b.position - a.position)
@@ -73,13 +68,11 @@ module.exports = {
                 });
             }
 
-            // Highest role color
             if (member.roles.highest.color !== 0) {
                 embed.setColor(member.roles.highest.color);
             }
         }
 
-        // Bot stats from DB
         try {
             const userData = await db.select()
                 .from(users)
@@ -101,7 +94,6 @@ module.exports = {
             // Skip bot activity if DB query fails
         }
 
-        // User badges
         const flags = user.flags?.toArray() || [];
         if (flags.length > 0) {
             const badgeEmojis = {
@@ -127,16 +119,10 @@ module.exports = {
             });
         }
 
-        // Bot/System indicators
-        let footerText = '';
         if (user.bot) {
-            footerText = '🤖 Bot Account';
+            embed.setFooter({ text: '🤖 Bot Account' });
         } else if (user.system) {
-            footerText = '⚙️ System Account';
-        }
-
-        if (footerText) {
-            embed.setFooter({ text: footerText });
+            embed.setFooter({ text: '⚙️ System Account' });
         }
 
         return interaction.editReply({

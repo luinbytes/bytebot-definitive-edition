@@ -1,5 +1,25 @@
 const { ChannelType, PermissionFlagsBits, PermissionsBitField } = require('discord.js');
 
+test('script, message and lookup options keep the limits their handlers rely on', () => {
+    const limits = path => {
+        const found = {};
+        const walk = (options, prefix) => options.forEach(option => option.options
+            ? walk(option.options, `${prefix}${option.name} `)
+            : option.max_length && (found[prefix + option.name] = [option.required, option.max_length]));
+        walk(require(`../src/commands/${path}`).data.toJSON().options, '');
+        return found;
+    };
+
+    expect(limits('utility/embed')).toMatchObject({
+        'create script': [true, 6000], 'save name': [true, 32], 'save script': [true, 6000],
+        'rename new_name': [true, 32], 'publish category': [true, 32], 'publish description': [false, 200]
+    });
+    expect(limits('administration/pagination')).toEqual({ 'add script': [true, 6000], 'update script': [true, 6000] });
+    expect(limits('utility/lookup')).toMatchObject({
+        'qr url': [true, 2048], 'screenshot url': [true, 2048], 'weather location': [true, 100], 'translate text': [true, 2000]
+    });
+});
+
 test.each([
     ['../src/commands/utility/copyembed', null],
     ['../src/commands/utility/embed', 'copy'],

@@ -8,7 +8,6 @@ const logger = require('../../utils/logger');
 
 module.exports = {
     register: false,
-    category: 'Utility',
     data: new SlashCommandBuilder()
         .setName('settings')
         .setDescription('Manage your personal ByteBot settings')
@@ -74,9 +73,6 @@ module.exports = {
     }
 };
 
-/**
- * Handle /settings privacy subcommand
- */
 async function handlePrivacy(interaction) {
     const preference = interaction.options.getString('preference');
 
@@ -95,27 +91,17 @@ async function handlePrivacy(interaction) {
         });
     }
 
-    let description = '';
-    switch (preference) {
-        case 'always':
-            description = '🔒 All personal command responses will now be **visible only to you** (across all servers).';
-            break;
-        case 'public':
-            description = '🌐 All personal command responses will now be **public** (across all servers).';
-            break;
-        case 'default':
-            description = '🤖 Command responses will use **smart defaults** (across all servers).';
-            break;
-    }
+    const description = {
+        always: '🔒 All personal command responses will now be **visible only to you** (across all servers).',
+        public: '🌐 All personal command responses will now be **public** (across all servers).',
+        default: '🤖 Command responses will use **smart defaults** (across all servers).'
+    }[preference];
 
     return await interaction.editReply({
         embeds: [embeds.success('Privacy Settings Updated', description)]
     });
 }
 
-/**
- * Handle /settings achievements subcommand
- */
 async function handleAchievements(interaction) {
     const enabled = interaction.options.getBoolean('enabled');
     const optedOut = !enabled; // Inverted: enabled=true means optedOut=false
@@ -148,14 +134,10 @@ async function handleAchievements(interaction) {
     }
 }
 
-/**
- * Handle /settings summaries subcommand
- */
 async function handleSummaries(interaction) {
     const enabled = interaction.options.getBoolean('enabled');
 
     try {
-        // Upsert user settings (composite key: userId + guildId)
         await db.insert(bytepodUserSettings).values({
             userId: interaction.user.id,
             guildId: interaction.guildId,
@@ -182,22 +164,16 @@ async function handleSummaries(interaction) {
     }
 }
 
-/**
- * Handle /settings view subcommand
- */
 async function handleView(interaction) {
     try {
-        // Get privacy preference
         const privacyPref = await getUserPreference(interaction.user.id);
 
-        // Get achievement opt-out status
         const userData = await db.select()
             .from(users)
             .where(eq(users.id, interaction.user.id))
             .get();
         const achievementsEnabled = !userData?.achievementsOptedOut;
 
-        // Get BytePod settings (per-guild)
         const bytepodSettings = await db.select()
             .from(bytepodUserSettings)
             .where(and(
@@ -258,18 +234,10 @@ async function handleView(interaction) {
     }
 }
 
-/**
- * Get human-readable preference label
- */
 function getPreferenceLabel(preference) {
-    switch (preference) {
-        case 'always':
-            return '🔒 **Always Private** - All responses visible only to you';
-        case 'public':
-            return '🌐 **Always Public** - All responses visible to everyone';
-        case 'default':
-            return '🤖 **Default (Smart)** - Context-aware visibility';
-        default:
-            return '❓ Unknown';
-    }
+    return {
+        always: '🔒 **Always Private** - All responses visible only to you',
+        public: '🌐 **Always Public** - All responses visible to everyone',
+        default: '🤖 **Default (Smart)** - Context-aware visibility'
+    }[preference] || '❓ Unknown';
 }

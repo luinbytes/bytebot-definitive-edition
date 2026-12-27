@@ -464,9 +464,9 @@ describe('December 2026 audit regressions', () => {
         const axios = require('axios');
         jest.spyOn(axios, 'get').mockRejectedValue(new Error('offline'));
         jest.spyOn(global, 'fetch').mockRejectedValue(new Error('offline'));
-        const command = require('../src/commands/games/game');
+        const commands = ['game', 'f1', 'warthunder'].map(name => require(`../src/commands/games/${name}`));
         const interaction = makeInteraction('game', { group, subcommand, values: { circuit: 'Monza', nickname: 'Ace', username: 'Builderman' } });
-        const client = makeClient([command]);
+        const client = makeClient(commands);
         client.informationLookupService = { robloxProfile: async () => { throw new Error('offline'); } };
         await dispatch(interaction, client);
         expect(interaction.deferReply).toHaveBeenCalledTimes(1);

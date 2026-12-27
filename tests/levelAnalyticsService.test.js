@@ -30,6 +30,44 @@ describe('LevelAnalyticsService', () => {
         fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
+    function createMessage(id, roles = []) {
+        return {
+            id, content: 'eligible', webhookId: null, guild: { id: 'guild1' }, channelId: 'channel1',
+            author: { id: 'user1', bot: false }, member: { roles: { cache: new Map(roles.map(role => [role, {}])) } }
+        };
+    }
+
+    function seedMember(values) {
+        const columns = Object.keys(values);
+        database.sqlite.prepare(`INSERT INTO member_levels (guild_id, user_id, updated_at, ${columns})
+            VALUES ('guild1', 'user1', 1, ${columns.map(name => `@${name}`)})`).run(values);
+    }
+
+    // Queues a reconcile for a member who has earned reward1 but does not have it yet.
+    function queueRewardJob(add) {
+        database.sqlite.prepare(`INSERT INTO level_configs (guild_id, updated_at) VALUES ('guild1', 1)`).run();
+        database.sqlite.prepare(`
+            INSERT INTO level_role_rewards (guild_id, level, role_id, created_at)
+            VALUES ('guild1', 1, 'reward1', 1)
+        `).run();
+        seedMember({ xp: 100, level: 1, text_xp: 100 });
+        const highest = { comparePositionTo: () => 1 };
+        const member = {
+            id: 'user1', user: { bot: false },
+            roles: { cache: new Map(), add, remove: jest.fn() }
+        };
+        const guild = {
+            id: 'guild1', roles: { cache: new Map([['reward1', { id: 'reward1', managed: false }]]) },
+            members: {
+                me: { permissions: { has: () => true }, roles: { highest } },
+                cache: new Map([['user1', member]]), fetch: jest.fn()
+            }
+        };
+        member.guild = guild;
+        service.client = { guilds: { cache: new Map([['guild1', guild]]) } };
+        service.enqueueRoleReconcile('guild1', 'user1');
+    }
+
     test('a role-heavy message uses one boost query and awards only the largest guild-scoped typed boost', () => {
         database.sqlite.prepare(`
             INSERT INTO level_configs (guild_id, base_multiplier, updated_at) VALUES ('guild1', 1.5, 1)
@@ -60,7 +98,6 @@ describe('LevelAnalyticsService', () => {
             expect(traced.prepare(`SELECT xp, text_xp FROM member_levels WHERE guild_id = 'guild1'`).get())
                 .toEqual({ xp: 90, text_xp: 90 });
             const boostQueries = messageStatements.filter(sql => /SELECT[\s\S]*FROM level_boosts/i.test(sql));
-            console.info(`Role-heavy SQL: ${messageStatements.length} statements, ${boostQueries.length} boost SELECTs, 90 XP`);
             expect(boostQueries).toHaveLength(1);
         } finally {
             service.sqlite = database.sqlite;
@@ -69,15 +106,7 @@ describe('LevelAnalyticsService', () => {
     });
 
     test('a message is counted and awarded once even when Discord replays the event', () => {
-        const message = {
-            id: 'message1',
-            content: 'hello there',
-            webhookId: null,
-            guild: { id: 'guild1' },
-            channelId: 'channel1',
-            author: { id: 'user1', bot: false },
-            member: { roles: { cache: new Map() } }
-        };
+        const message = createMessage('message1');
 
         expect(service.recordMessage(message)).toEqual(expect.objectContaining({
             accepted: true,
@@ -104,10 +133,7 @@ describe('LevelAnalyticsService', () => {
     });
 
     test('cooldown messages reuse warmed statements and skip XP eligibility reads', () => {
-        const message = {
-            id: 'start', content: 'eligible', guild: { id: 'guild1' }, channelId: 'channel1',
-            author: { id: 'user1' }, member: { roles: { cache: new Map([['role1', {}]]) } }
-        };
+        const message = createMessage('start', ['role1']);
         const statements = [];
         const traced = new (require('better-sqlite3'))(database.sqlite.name, { verbose: sql => statements.push(sql) });
         service.sqlite = traced;
@@ -137,10 +163,7 @@ describe('LevelAnalyticsService', () => {
         ['ignored role blocks boosted XP', 4, 3, 1, 'role', 0],
         ['daily cap limits boosted XP', 4, 3, 1, 'daily-cap', 7]
     ])('boost accounting preserves the existing rules when %s', (_label, channelBoost, roleBoost, base, restriction, xp) => {
-        service.recordMessage({
-            id: 'seed', content: 'seed', guild: { id: 'guild1' }, channelId: 'channel1',
-            author: { id: 'user1', bot: false }, member: { roles: { cache: new Map() } }
-        });
+        service.recordMessage(createMessage('seed'));
         database.sqlite.prepare(`UPDATE level_configs SET base_multiplier = ? WHERE guild_id = 'guild1'`).run(base);
         database.sqlite.prepare(`
             INSERT INTO level_boosts (guild_id, target_type, target_id, multiplier, created_at)
@@ -156,10 +179,7 @@ describe('LevelAnalyticsService', () => {
         }
         if (restriction !== 'cooldown') now += 60_000;
 
-        expect(service.recordMessage({
-            id: 'boosted', content: 'eligible', guild: { id: 'guild1' }, channelId: 'channel1',
-            author: { id: 'user1', bot: false }, member: { roles: { cache: new Map([['role1', {}]]) } }
-        }).xpAwarded).toBe(xp);
+        expect(service.recordMessage(createMessage('boosted', ['role1'])).xpAwarded).toBe(xp);
         expect(database.sqlite.prepare(`SELECT xp, message_count FROM member_levels WHERE guild_id = 'guild1'`).get())
             .toEqual({ xp: 20 + xp, message_count: 2 });
     });
@@ -171,15 +191,7 @@ describe('LevelAnalyticsService', () => {
         `).run();
         let result;
         for (let index = 0; index < 101; index += 1) {
-            result = service.recordMessage({
-                id: `message${index}`,
-                content: 'eligible',
-                webhookId: null,
-                guild: { id: 'guild1' },
-                channelId: 'channel1',
-                author: { id: 'user1', bot: false },
-                member: { roles: { cache: new Map() } }
-            });
+            result = service.recordMessage(createMessage(`message${index}`));
             now += 61_000;
         }
 
@@ -423,14 +435,10 @@ describe('LevelAnalyticsService', () => {
     });
 
     test('/levels admin setxp explicitly replaces a legacy floor without corrupting tracks', async () => {
-        database.sqlite.prepare(`
-            INSERT INTO member_levels
-                (guild_id, user_id, xp, level, text_xp, voice_xp, manual_adjustment,
-                 level_floor, message_count, voice_seconds, updated_at)
-            VALUES ('guild1', 'user1', 4321, 17, 0, 0, 4321, 17, 0, 0, 1)
-        `).run();
+        seedMember({ xp: 4321, level: 17, manual_adjustment: 4321, level_floor: 17 });
         const interaction = {
             guildId: 'guild1',
+            guild: { members: { fetch: jest.fn().mockResolvedValue(null) } },
             member: { permissions: { has: permission => permission === PermissionFlagsBits.ManageGuild } },
             options: {
                 getSubcommandGroup: () => 'admin',
@@ -483,11 +491,7 @@ describe('LevelAnalyticsService', () => {
             reply: jest.fn()
         };
         await service.execute(interaction);
-        const result = service.recordMessage({
-            id: 'ignored-message', content: 'still activity', webhookId: null,
-            guild: { id: 'guild1' }, channelId: 'channel1',
-            author: { id: 'user1', bot: false }, member: { roles: { cache: new Map() } }
-        });
+        const result = service.recordMessage(createMessage('ignored-message'));
 
         expect(result).toEqual(expect.objectContaining({ accepted: true, xpAwarded: 0 }));
         expect(database.sqlite.prepare(`
@@ -496,12 +500,7 @@ describe('LevelAnalyticsService', () => {
     });
 
     test('/levels rank and leaderboard read the canonical lossless totals', async () => {
-        database.sqlite.prepare(`
-            INSERT INTO member_levels
-                (guild_id, user_id, xp, level, text_xp, voice_xp, manual_adjustment,
-                 level_floor, message_count, voice_seconds, updated_at)
-            VALUES ('guild1', 'user1', 400, 2, 300, 50, 50, 0, 7, 125, 1)
-        `).run();
+        seedMember({ xp: 400, level: 2, text_xp: 300, voice_xp: 50, manual_adjustment: 50, message_count: 7, voice_seconds: 125 });
         const reply = jest.fn();
         const options = {
             getSubcommandGroup: () => null,
@@ -541,12 +540,7 @@ describe('LevelAnalyticsService', () => {
         expect(database.sqlite.prepare(`SELECT level, role_id FROM level_role_rewards WHERE guild_id = 'guild1'`).get())
             .toEqual({ level: 2, role_id: 'reward1' });
 
-        database.sqlite.prepare(`
-            INSERT INTO member_levels
-                (guild_id, user_id, xp, level, text_xp, voice_xp, manual_adjustment,
-                 level_floor, message_count, voice_seconds, updated_at)
-            VALUES ('guild1', 'user1', 400, 2, 400, 0, 0, 0, 0, 0, 1)
-        `).run();
+        seedMember({ xp: 400, level: 2, text_xp: 400 });
         const add = jest.fn();
         const member = {
             id: 'user1', user: { bot: false }, guild: interaction.guild,
@@ -575,9 +569,7 @@ describe('LevelAnalyticsService', () => {
         }
         database.sqlite.prepare(`INSERT INTO level_configs (guild_id, stack_roles, updated_at)
             VALUES ('guild1', 1, 1)`).run();
-        database.sqlite.prepare(`INSERT INTO member_levels
-            (guild_id, user_id, xp, level, text_xp, updated_at)
-            VALUES ('guild1', 'user1', 400, 2, 400, 1)`).run();
+        seedMember({ xp: 400, level: 2, text_xp: 400 });
         database.sqlite.prepare(`INSERT INTO denied_role_permissions (guild_id, permission)
             VALUES ('guild1', 'ManageRoles')`).run();
         const member = {
@@ -633,33 +625,8 @@ describe('LevelAnalyticsService', () => {
     });
 
     test('role reconciliation survives a Discord failure and service restart', async () => {
-        database.sqlite.prepare(`INSERT INTO level_configs (guild_id, updated_at) VALUES ('guild1', 1)`).run();
-        database.sqlite.prepare(`
-            INSERT INTO level_role_rewards (guild_id, level, role_id, created_at)
-            VALUES ('guild1', 1, 'reward1', 1)
-        `).run();
-        database.sqlite.prepare(`
-            INSERT INTO member_levels
-                (guild_id, user_id, xp, level, text_xp, voice_xp, manual_adjustment,
-                 level_floor, message_count, voice_seconds, updated_at)
-            VALUES ('guild1', 'user1', 100, 1, 100, 0, 0, 0, 0, 0, 1)
-        `).run();
         const add = jest.fn().mockRejectedValueOnce(new Error('Discord unavailable')).mockResolvedValue(undefined);
-        const highest = { comparePositionTo: () => 1 };
-        const member = {
-            id: 'user1', user: { bot: false },
-            roles: { cache: new Map(), add, remove: jest.fn() }
-        };
-        const guild = {
-            id: 'guild1', roles: { cache: new Map([['reward1', { id: 'reward1', managed: false }]]) },
-            members: {
-                me: { permissions: { has: () => true }, roles: { highest } },
-                cache: new Map([['user1', member]]), fetch: jest.fn()
-            }
-        };
-        member.guild = guild;
-        service.client = { guilds: { cache: new Map([['guild1', guild]]) } };
-        service.enqueueRoleReconcile('guild1', 'user1');
+        queueRewardJob(add);
 
         expect((await service.processRoleJobs()).failures).toHaveLength(1);
         now += 3000;
@@ -672,33 +639,11 @@ describe('LevelAnalyticsService', () => {
     });
 
     test('a finishing role worker cannot delete a newer reconciliation request', async () => {
-        database.sqlite.prepare(`INSERT INTO level_configs (guild_id, updated_at) VALUES ('guild1', 1)`).run();
-        database.sqlite.prepare(`
-            INSERT INTO level_role_rewards (guild_id, level, role_id, created_at)
-            VALUES ('guild1', 1, 'reward1', 1)
-        `).run();
-        database.sqlite.prepare(`
-            INSERT INTO member_levels
-                (guild_id, user_id, xp, level, text_xp, voice_xp, manual_adjustment,
-                 level_floor, message_count, voice_seconds, updated_at)
-            VALUES ('guild1', 'user1', 100, 1, 100, 0, 0, 0, 0, 0, 1)
-        `).run();
         let finishAdd;
         let addStarted;
         const started = new Promise(resolve => { addStarted = resolve; });
         const add = jest.fn(() => new Promise(resolve => { finishAdd = resolve; addStarted(); }));
-        const highest = { comparePositionTo: () => 1 };
-        const member = { id: 'user1', user: { bot: false }, roles: { cache: new Map(), add, remove: jest.fn() } };
-        const guild = {
-            id: 'guild1', roles: { cache: new Map([['reward1', { id: 'reward1', managed: false }]]) },
-            members: {
-                me: { permissions: { has: () => true }, roles: { highest } },
-                cache: new Map([['user1', member]]), fetch: jest.fn()
-            }
-        };
-        member.guild = guild;
-        service.client = { guilds: { cache: new Map([['guild1', guild]]) } };
-        service.enqueueRoleReconcile('guild1', 'user1');
+        queueRewardJob(add);
 
         const processing = service.processRoleJobs();
         await started;
@@ -763,12 +708,7 @@ describe('LevelAnalyticsService', () => {
         };
         await service.execute(interaction);
         database.sqlite.prepare(`UPDATE level_configs SET award_channel_id = 'awards' WHERE guild_id = 'guild1'`).run();
-        database.sqlite.prepare(`
-            INSERT INTO member_levels
-                (guild_id, user_id, xp, level, text_xp, voice_xp, manual_adjustment,
-                 level_floor, message_count, voice_seconds, updated_at)
-            VALUES ('guild1', 'user1', 100, 1, 100, 0, 0, 0, 5, 0, 1)
-        `).run();
+        seedMember({ xp: 100, level: 1, text_xp: 100, message_count: 5 });
         const message = {
             author: { id: 'user1' }, member: { id: 'user1' },
             guild: {
@@ -784,12 +724,7 @@ describe('LevelAnalyticsService', () => {
     });
 
     test('setup is actor-bound and reset-all consumes one confirmation', async () => {
-        database.sqlite.prepare(`
-            INSERT INTO member_levels
-                (guild_id, user_id, xp, level, text_xp, voice_xp, manual_adjustment,
-                 level_floor, message_count, voice_seconds, updated_at)
-            VALUES ('guild1', 'user1', 100, 1, 100, 0, 0, 0, 1, 0, 1)
-        `).run();
+        seedMember({ xp: 100, level: 1, text_xp: 100, message_count: 1 });
         const permissions = { has: permission => permission === PermissionFlagsBits.ManageGuild };
         const reply = jest.fn();
         const guild = { id: 'guild1', members: { fetch: jest.fn(async () => new Map()) } };
@@ -1012,11 +947,7 @@ describe('LevelAnalyticsService', () => {
     });
 
     test('analytics retention prunes history without deleting XP balances', () => {
-        service.recordMessage({
-            id: 'old-message', content: 'old', webhookId: null,
-            guild: { id: 'guild1' }, channelId: 'channel1',
-            author: { id: 'user1', bot: false }, member: { roles: { cache: new Map() } }
-        });
+        service.recordMessage(createMessage('old-message'));
         database.sqlite.prepare(`UPDATE server_daily_metrics SET activity_date = '2020-01-01'`).run();
         database.sqlite.prepare(`UPDATE activity_logs SET activity_date = '2020-01-01'`).run();
         database.sqlite.prepare(`UPDATE analytics_events SET occurred_at = 1`).run();

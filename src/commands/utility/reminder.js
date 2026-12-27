@@ -62,14 +62,6 @@ async function handleCreate(interaction, client, inChannel) {
     const message = interaction.options.getString('message');
 
     if (inChannel) {
-        // Check if in guild
-        if (!interaction.guild) {
-            return interaction.editReply({
-                embeds: [embeds.error('Guild Only', 'Channel reminders can only be set in servers. Use `/me reminder add delivery:dm` in a server for DM reminders.')]
-            });
-        }
-
-        // Check bot permissions in channel
         const botMember = await interaction.guild.members.fetch(client.user.id);
         const permissions = interaction.channel.permissionsFor(botMember);
 
@@ -83,7 +75,6 @@ async function handleCreate(interaction, client, inChannel) {
         }
     }
 
-    // Parse time
     const parsedTime = parseTime(timeInput);
     if (!parsedTime.success) {
         return interaction.editReply({
@@ -91,7 +82,6 @@ async function handleCreate(interaction, client, inChannel) {
         });
     }
 
-    // Check user reminder count
     const countResult = await db.select({ count: count() })
         .from(reminders)
         .where(and(
@@ -110,7 +100,6 @@ async function handleCreate(interaction, client, inChannel) {
     }
 
     try {
-        // Insert reminder
         const result = await db.insert(reminders).values({
             userId: interaction.user.id,
             guildId: inChannel ? interaction.guild.id : null,
@@ -121,7 +110,6 @@ async function handleCreate(interaction, client, inChannel) {
             active: true
         }).returning().get();
 
-        // Schedule reminder
         if (client.reminderService) {
             client.reminderService.scheduleReminder(result);
         }
@@ -187,9 +175,6 @@ async function handleList(interaction, client) {
     }
 }
 
-/**
- * Handle /reminder cancel
- */
 async function handleCancel(interaction, client) {
     const reminderId = interaction.options.getInteger('id');
 

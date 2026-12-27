@@ -4,6 +4,8 @@ const { guilds, lifecycleMessages, birthdayConfig, starboardConfig, suggestionCo
 const { eq } = require('drizzle-orm');
 const embeds = require('../../utils/embeds');
 const { getPermissionNames } = require('../../utils/permissions');
+const { POD_PERMISSIONS } = require('../../utils/permissionCheck');
+const boundedList = require('../../utils/boundedList');
 
 const CHANNEL_REQUIREMENTS = {
     welcome: [PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks],
@@ -11,8 +13,6 @@ const CHANNEL_REQUIREMENTS = {
     starboard: [PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks],
     suggestions: [PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks, PermissionFlagsBits.AddReactions]
 };
-
-const EMBED_FIELD_VALUE_LIMIT = 1024;
 
 async function getGuildConfiguration(guildId) {
     const [guildRows, lifecycleRows, birthdayRows, starboardRows, suggestionRows, achievementRoleRows, achievementRoleResourceRows] = await Promise.all([
@@ -39,10 +39,7 @@ async function getGuildConfiguration(guildId) {
     };
 }
 
-async function inspectChannelPermissions(guild, featureName, channelId, requiredPermissions) {
-    const channel = await guild.channels.fetch(channelId).catch(() => null);
-    if (!channel) return `${featureName}: configured channel is unavailable`;
-
+function permissionGap(guild, featureName, channel, requiredPermissions) {
     const botMember = guild.members.me || guild.members.cache?.get(guild.client?.user?.id);
     const permissions = botMember && channel.permissionsFor(botMember);
     if (!permissions) return `${featureName}: unable to inspect bot channel permissions`;
@@ -60,12 +57,7 @@ async function inspectConfiguredTextChannel(guild, featureName, channelId, requi
     if (!channel) return `${featureName} channel is unavailable`;
     if (!isSupportedSendableTextChannel(channel)) return `${featureName} channel is not a supported sendable text channel`;
 
-    const botMember = guild.members.me || guild.members.cache?.get(guild.client?.user?.id);
-    const permissions = botMember && channel.permissionsFor(botMember);
-    if (!permissions) return `${featureName}: unable to inspect bot channel permissions`;
-
-    const missing = requiredPermissions.filter(permission => !permissions.has(permission));
-    return missing.length === 0 ? null : `${featureName}: ${formatPermissionNames(missing)}`;
+    return permissionGap(guild, featureName, channel, requiredPermissions);
 }
 
 async function inspectConfiguredRole(guild, featureName, roleId) {
@@ -92,26 +84,9 @@ function status(enabled, configured) {
 }
 
 function formatGapList(items, emptyValue) {
-    if (items.length === 0) return emptyValue;
-
-    const lines = items.map(item => `• ${item}`);
-    const fullValue = lines.join('\n');
-    if (fullValue.length <= EMBED_FIELD_VALUE_LIMIT) return fullValue;
-
-    // Keep whole findings only: a partial role/channel name is less useful than
-    // an explicit count of the remaining findings, and Discord rejects fields
-    // over 1,024 characters.
-    const included = [];
-    for (let index = 0; index < lines.length; index++) {
-        const remaining = lines.length - index - 1;
-        const truncation = `• … and ${remaining} more ${remaining === 1 ? 'item' : 'items'}`;
-        const candidate = [...included, lines[index], truncation].join('\n');
-        if (candidate.length > EMBED_FIELD_VALUE_LIMIT) break;
-        included.push(lines[index]);
-    }
-
-    const remaining = lines.length - included.length;
-    return [...included, `• … and ${remaining} more ${remaining === 1 ? 'item' : 'items'}`].join('\n');
+    return boundedList(items.map(item => `• ${item}`), emptyValue, {
+        limit: 1024, more: count => `• … and ${count} more ${count === 1 ? 'item' : 'items'}`
+    });
 }
 
 module.exports = {
@@ -149,44 +124,22 @@ module.exports = {
             if (needsAchievementRoles) permissionChecks.push(`Achievement Roles: ${formatPermissionNames([PermissionFlagsBits.ManageRoles])}`);
         }
 
-        const podPermissions = [
-            PermissionFlagsBits.ManageChannels,
-            PermissionFlagsBits.MoveMembers,
-            PermissionFlagsBits.Connect,
-            PermissionFlagsBits.ViewChannel,
-            PermissionFlagsBits.SendMessages,
-            PermissionFlagsBits.EmbedLinks
-        ];
         let bytePodsUsable = Boolean(guildConfig?.voiceHubChannelId);
-        let hubChannel = null;
-        if (guildConfig?.voiceHubChannelId) {
-            hubChannel = await interaction.guild.channels.fetch(guildConfig.voiceHubChannelId).catch(() => null);
-            if (!hubChannel) {
+        const checkPodChannel = async (id, label, type, typeName) => {
+            const channel = await interaction.guild.channels.fetch(id).catch(() => null);
+            if (!channel || channel.type !== type) {
                 bytePodsUsable = false;
-                missingConfiguration.push('BytePods hub channel is unavailable');
-            } else if (hubChannel.type !== ChannelType.GuildVoice) {
-                bytePodsUsable = false;
-                missingConfiguration.push('BytePods hub channel is not a voice channel');
+                missingConfiguration.push(`${label} is ${channel ? `not a ${typeName}` : 'unavailable'}`);
             } else {
-                const hubGap = await inspectChannelPermissions(interaction.guild, 'BytePods hub channel', hubChannel.id, podPermissions);
-                if (hubGap) permissionChecks.push(hubGap);
+                const gap = permissionGap(interaction.guild, label, channel, POD_PERMISSIONS);
+                if (gap) permissionChecks.push(gap);
             }
-        }
-
-        const effectiveCategoryId = guildConfig?.voiceHubCategoryId || hubChannel?.parentId;
-        if (effectiveCategoryId) {
-            const category = await interaction.guild.channels.fetch(effectiveCategoryId).catch(() => null);
-            if (!category) {
-                bytePodsUsable = false;
-                missingConfiguration.push('BytePods category is unavailable');
-            } else if (category.type !== ChannelType.GuildCategory) {
-                bytePodsUsable = false;
-                missingConfiguration.push('BytePods category is not a category');
-            } else {
-                const categoryGap = await inspectChannelPermissions(interaction.guild, 'BytePods category', category.id, podPermissions);
-                if (categoryGap) permissionChecks.push(categoryGap);
-            }
-        }
+            return channel;
+        };
+        const hubChannel = guildConfig?.voiceHubChannelId
+            && await checkPodChannel(guildConfig.voiceHubChannelId, 'BytePods hub channel', ChannelType.GuildVoice, 'voice channel');
+        const categoryId = guildConfig?.voiceHubCategoryId || hubChannel?.parentId;
+        if (categoryId) await checkPodChannel(categoryId, 'BytePods category', ChannelType.GuildCategory, 'category');
 
         const configuredChannels = [
             ['Welcome', config.welcome?.enabled, config.welcome?.channelId, CHANNEL_REQUIREMENTS.welcome],

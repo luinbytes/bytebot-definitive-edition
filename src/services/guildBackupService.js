@@ -339,9 +339,6 @@ class GuildBackupService {
     issuePreview(values) {
         const plan = this.preview(values);
         const code = crypto.randomBytes(5).toString('hex');
-        for (const [key, preview] of restorePreviews) {
-            if (preview.expiresAt < this.now()) restorePreviews.delete(key);
-        }
         const key = `${values.guild.id}:${values.creatorId}:${values.id}`;
         restorePreviews.set(key, {
             code,

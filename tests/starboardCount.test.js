@@ -2,7 +2,6 @@ const mockDbLog = {
     select: jest.fn(),
     insert: jest.fn(),
     update: jest.fn(),
-    delete: jest.fn()
 };
 
 jest.mock('../src/database', () => {
@@ -106,13 +105,13 @@ describe('starboard updates through Discord and disposable database boundaries',
         const send = deferred();
         board.send.mockReturnValueOnce(send.promise);
         try {
-            await service.handleReactionAdd(reaction, users[0]);
+            await service.handleReaction(reaction, users[0]);
             await jest.advanceTimersByTimeAsync(2000);
             expect(board.send).toHaveBeenCalledTimes(1);
 
             users.push({ id: '99', bot: false });
             for (let index = 0; index < 20; index++) {
-                await service.handleReactionAdd(reaction, users[0]);
+                await service.handleReaction(reaction, users[0]);
             }
             await jest.advanceTimersByTimeAsync(2000);
             expect(board.send).toHaveBeenCalledTimes(1);
@@ -261,11 +260,11 @@ describe('starboard updates through Discord and disposable database boundaries',
         const { service, reaction, client, users } = fixture;
         const read = deferred();
         client.channels.fetch.mockReturnValueOnce(read.promise);
-        await service.handleReactionAdd(reaction, users[0]);
+        await service.handleReaction(reaction, users[0]);
         await jest.advanceTimersByTimeAsync(2000);
         expect(client.channels.fetch).toHaveBeenCalledTimes(1);
         service.queueStarboardUpdate('pending', 'channel-1');
-        await service.handleReactionRemove(reaction, users[0]);
+        await service.handleReaction(reaction, users[0]);
         let drained = false;
         const cleanup = service.cleanup().then(() => { drained = true; });
         try {
@@ -288,7 +287,7 @@ describe('starboard updates through Discord and disposable database boundaries',
         const { service, reaction, users, client } = fixture;
         const read = deferred();
         mockDbLog.select.mockReturnValueOnce(read.promise);
-        const event = service.handleReactionAdd(reaction, users[0]);
+        const event = service.handleReaction(reaction, users[0]);
         await service.cleanup();
         read.resolve({ enabled: true, emoji: '⭐', channelId: 'board-1', threshold: 3 });
         await event;
@@ -304,14 +303,14 @@ describe('starboard updates through Discord and disposable database boundaries',
         const send = deferred();
         board.send.mockReturnValueOnce(send.promise);
         try {
-            await service.handleReactionAdd(reaction, users[0]);
+            await service.handleReaction(reaction, users[0]);
             await jest.advanceTimersByTimeAsync(2000);
             await jest.advanceTimersByTimeAsync(100);
-            await service.handleReactionRemove(reaction, users[0]);
+            await service.handleReaction(reaction, users[0]);
             send.resolve(posted);
             await jest.advanceTimersByTimeAsync(0);
             await jest.advanceTimersByTimeAsync(100);
-            await service.handleReactionAdd(reaction, users[0]);
+            await service.handleReaction(reaction, users[0]);
 
             await jest.advanceTimersByTimeAsync(1999);
             expect(source.messages.fetch).toHaveBeenCalledTimes(1);
@@ -327,7 +326,7 @@ describe('starboard updates through Discord and disposable database boundaries',
 
     test('posts, edits, removes below threshold, and reposts after gaining stars again', async () => {
         const { service, reaction, board, posted, users } = fixture;
-        await service.handleReactionAdd(reaction, users[0]);
+        await service.handleReaction(reaction, users[0]);
         await jest.advanceTimersByTimeAsync(1999);
         expect(board.send).not.toHaveBeenCalled();
         await jest.advanceTimersByTimeAsync(1);
@@ -335,20 +334,20 @@ describe('starboard updates through Discord and disposable database boundaries',
         expect(db.select().from(starboardMessages).get()).toMatchObject({ starCount: 3, starboardMessageId: posted.id });
 
         users.push({ id: '13' });
-        await service.handleReactionAdd(reaction, users[0]);
+        await service.handleReaction(reaction, users[0]);
         await jest.advanceTimersByTimeAsync(2000);
         expect(board.send).toHaveBeenCalledTimes(1);
         expect(posted.edit.mock.calls[0][0].embeds[0].toJSON().title).toContain('⭐ 4');
 
         users.length = 2;
-        await service.handleReactionRemove(reaction, users[0]);
+        await service.handleReaction(reaction, users[0]);
         await jest.advanceTimersByTimeAsync(2000);
         expect(board.messages.delete).toHaveBeenCalledWith(posted.id);
         expect(db.select().from(starboardMessages).get()).toMatchObject({ starCount: 2, starboardMessageId: null });
 
         users.push({ id: '13' });
         board.send.mockResolvedValueOnce({ id: 'posted-2' });
-        await service.handleReactionAdd(reaction, users[0]);
+        await service.handleReaction(reaction, users[0]);
         await jest.advanceTimersByTimeAsync(2000);
         expect(board.send).toHaveBeenCalledTimes(2);
         expect(db.select().from(starboardMessages).all()).toHaveLength(1);
@@ -361,16 +360,16 @@ describe('starboard updates through Discord and disposable database boundaries',
         users.length = 2;
         board.messages.delete.mockRejectedValueOnce(new Error('Discord temporarily unavailable'));
 
-        await service.handleReactionRemove(reaction, users[0]);
+        await service.handleReaction(reaction, users[0]);
         await jest.advanceTimersByTimeAsync(2000);
         expect(db.select().from(starboardMessages).get()).toMatchObject({ starCount: 2, starboardMessageId: 'posted-1' });
 
-        await service.handleReactionRemove(reaction, users[0]);
+        await service.handleReaction(reaction, users[0]);
         await jest.advanceTimersByTimeAsync(2000);
         expect(db.select().from(starboardMessages).get()).toMatchObject({ starCount: 2, starboardMessageId: null });
 
         message.reactions.cache.clear();
-        await service.handleReactionRemove(reaction, users[0]);
+        await service.handleReaction(reaction, users[0]);
         await jest.advanceTimersByTimeAsync(2000);
         expect(db.select().from(starboardMessages).get()).toMatchObject({ starCount: 0, starboardMessageId: null });
     });
@@ -380,7 +379,7 @@ describe('starboard updates through Discord and disposable database boundaries',
         const send = deferred();
         board.send.mockReturnValueOnce(send.promise);
         try {
-            await service.handleReactionAdd(reaction, users[0]);
+            await service.handleReaction(reaction, users[0]);
             await jest.advanceTimersByTimeAsync(2000);
             message.reactions.cache.clear();
             await service.handleReactionRemoveAll(message, new Collection());
@@ -400,19 +399,19 @@ describe('starboard updates through Discord and disposable database boundaries',
         const { service, reaction, users, source, board } = fixture;
         source.nsfw = true;
         board.nsfw = false;
-        await service.handleReactionAdd(reaction, users[0]);
+        await service.handleReaction(reaction, users[0]);
         await jest.advanceTimersByTimeAsync(2000);
         expect(board.send).not.toHaveBeenCalled();
         expect(db.select().from(starboardMessages).all()).toHaveLength(0);
 
         board.nsfw = true;
-        await service.handleReactionAdd(reaction, users[0]);
+        await service.handleReaction(reaction, users[0]);
         await jest.advanceTimersByTimeAsync(2000);
         expect(board.send).toHaveBeenCalledTimes(1);
 
         board.messages.fetch.mockResolvedValueOnce(null);
         board.send.mockResolvedValueOnce({ id: 'replacement-post' });
-        await service.handleReactionAdd(reaction, users[0]);
+        await service.handleReaction(reaction, users[0]);
         await jest.advanceTimersByTimeAsync(2000);
         expect(board.send).toHaveBeenCalledTimes(2);
         expect(db.select().from(starboardMessages).get().starboardMessageId).toBe('replacement-post');
@@ -423,7 +422,7 @@ describe('starboard updates through Discord and disposable database boundaries',
         const { PermissionFlagsBits } = require('discord.js');
         source.isThread = () => true;
         source.parent = { nsfw: true };
-        await service.handleReactionAdd(reaction, users[0]);
+        await service.handleReaction(reaction, users[0]);
         await jest.advanceTimersByTimeAsync(2000);
         expect(board.send).not.toHaveBeenCalled();
 
@@ -432,7 +431,7 @@ describe('starboard updates through Discord and disposable database boundaries',
         message.guild.roles = { everyone: { id: 'guild-1' } };
         board.permissionsFor = () => ({ has: () => true });
         source.permissionsFor = () => ({ has: permission => permission !== PermissionFlagsBits.ViewChannel });
-        await service.handleReactionAdd(reaction, users[0]);
+        await service.handleReaction(reaction, users[0]);
         await jest.advanceTimersByTimeAsync(2000);
         expect(board.send).not.toHaveBeenCalled();
 

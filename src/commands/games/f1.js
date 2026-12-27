@@ -13,8 +13,7 @@ const API_TIMEOUT = 10000;
 async function fetchWithRetry(url, retries = 3) {
     for (let i = 0; i < retries; i++) {
         try {
-            const response = await require('axios').get(url, { timeout: API_TIMEOUT });
-            return response;
+            return await require('axios').get(url, { timeout: API_TIMEOUT });
         } catch (error) {
             if (error.response?.status === 429 && i < retries - 1) {
                 const delay = Math.pow(2, i) * 1000; // 1s, 2s, 4s exponential backoff
@@ -27,9 +26,6 @@ async function fetchWithRetry(url, retries = 3) {
     }
 }
 
-/**
- * Get all F1 meetings (races) for the year
- */
 async function getAllRaces(year = new Date().getFullYear()) {
     logger.debug(`Fetching all F1 races for year ${year}`);
     const response = await fetchWithRetry(`${BASE_URL}/meetings?year=${year}`);
@@ -39,51 +35,27 @@ async function getAllRaces(year = new Date().getFullYear()) {
     return races;
 }
 
-/**
- * Get upcoming or recent F1 meetings (races)
- */
 async function getUpcomingRaces() {
-    logger.debug('Fetching upcoming F1 races from OpenF1 API');
-    const now = new Date();
-    const currentYear = now.getFullYear();
-    const response = await fetchWithRetry(`${BASE_URL}/meetings?year=${currentYear}`);
-
-    // Sort by date_start and filter for future or recent races
-    const races = response.data
-        .filter(meeting => new Date(meeting.date_start) >= new Date(now - 7 * 24 * 60 * 60 * 1000)) // Last 7 days or future
-        .sort((a, b) => new Date(a.date_start) - new Date(b.date_start))
-        .slice(0, 5);
-
-    logger.debug(`Retrieved ${races.length} upcoming races`);
-    return races;
+    const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    return (await getAllRaces()).filter(meeting => new Date(meeting.date_start) >= weekAgo).slice(0, 5);
 }
 
-/**
- * Get driver standings from the most recent race
- */
+/** Returns the most recent finished race of the year, or of the year before when allowed and the year has none yet. */
+async function latestCompletedRace(year, allowPreviousYear) {
+    const { data } = await fetchWithRetry(`${BASE_URL}/sessions?year=${year}&session_name=Race`);
+    const now = new Date();
+    const race = data
+        .filter(session => new Date(session.date_end) < now)
+        .sort((a, b) => new Date(b.date_end) - new Date(a.date_end))[0];
+    if (race) return { race, year };
+    if (!allowPreviousYear) return { race: null, year };
+    logger.debug(`No completed races in ${year}, trying ${year - 1}`);
+    return latestCompletedRace(year - 1, false);
+}
+
 async function getDriverStandings() {
     logger.debug('Fetching F1 driver standings from OpenF1 API');
-    const currentYear = new Date().getFullYear();
-
-    // Get latest sessions
-    let sessions = await fetchWithRetry(`${BASE_URL}/sessions?year=${currentYear}&session_name=Race`);
-
-    // If no completed races this year, try previous year
-    const hasCompletedRace = sessions.data && sessions.data.some(s => new Date(s.date_end) < new Date());
-    if (!hasCompletedRace) {
-        logger.debug(`No completed races in ${currentYear}, trying ${currentYear - 1}`);
-        sessions = await fetchWithRetry(`${BASE_URL}/sessions?year=${currentYear - 1}&session_name=Race`);
-    }
-
-    if (!sessions.data || sessions.data.length === 0) {
-        return null;
-    }
-
-    // Get the most recent completed race
-    const latestRace = sessions.data
-        .filter(s => new Date(s.date_end) < new Date())
-        .sort((a, b) => new Date(b.date_end) - new Date(a.date_end))[0];
-
+    const { race: latestRace } = await latestCompletedRace(new Date().getFullYear(), true);
     if (!latestRace) {
         return null;
     }
@@ -91,18 +63,12 @@ async function getDriverStandings() {
     // Get championship standings and drivers with sequential calls to avoid rate limiting
     const standingsResp = await fetchWithRetry(`${BASE_URL}/championship_drivers?session_key=${latestRace.session_key}`);
 
-    // Add a small delay before fetching drivers
     await new Promise(resolve => setTimeout(resolve, 500));
 
     const driversResp = await fetchWithRetry(`${BASE_URL}/drivers?session_key=${latestRace.session_key}`);
 
-    // Create driver number -> name_acronym map
-    const driverMap = {};
-    driversResp.data.forEach(driver => {
-        driverMap[driver.driver_number] = driver.name_acronym;
-    });
+    const driverMap = Object.fromEntries(driversResp.data.map(driver => [driver.driver_number, driver.name_acronym]));
 
-    // Merge standings with driver names
     const standings = standingsResp.data.map(driver => ({
         ...driver,
         name_acronym: driverMap[driver.driver_number] || `Unknown (#${driver.driver_number})`
@@ -112,9 +78,6 @@ async function getDriverStandings() {
     return standings;
 }
 
-/**
- * Format race date to a readable string
- */
 function formatDate(dateStr, gmtOffset) {
     const date = new Date(dateStr);
     const options = { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' };
@@ -275,33 +238,16 @@ async function handleInfo(interaction) {
 
 async function handleDrivers(interaction) {
     try {
-        let year = interaction.options.getInteger('year') || new Date().getFullYear();
-        logger.debug(`Fetching F1 drivers list for ${interaction.user.tag} (year: ${year})`);
+        const requestedYear = interaction.options.getInteger('year');
+        logger.debug(`Fetching F1 drivers list for ${interaction.user.tag} (year: ${requestedYear || 'latest'})`);
 
-        // Try to fetch sessions for the specified year
-        let sessions = await fetchWithRetry(`${BASE_URL}/sessions?year=${year}&session_name=Race`);
-
-        // Check if there are any completed races this year
-        const hasCompletedRace = sessions.data && sessions.data.some(s => new Date(s.date_end) < new Date());
-
-        // If no completed races and user didn't specify a year, try the previous year
-        if (!hasCompletedRace && !interaction.options.getInteger('year')) {
-            year -= 1;
-            logger.debug(`No completed races in ${year + 1}, trying ${year}`);
-            sessions = await fetchWithRetry(`${BASE_URL}/sessions?year=${year}&session_name=Race`);
-        }
-
-        if (!sessions.data || sessions.data.length === 0) {
+        const { race: latestRace, year } = await latestCompletedRace(requestedYear || new Date().getFullYear(), !requestedYear);
+        if (!latestRace) {
             return interaction.editReply({
-                embeds: [embeds.error('No Sessions Found', `Could not find any F1 sessions for ${year}.`)]
+                embeds: [embeds.error('No Sessions Found', `Could not find any completed F1 races for ${year}.`)]
             });
         }
 
-        // Get the most recent race session
-        const latestRace = sessions.data
-            .sort((a, b) => new Date(b.date_end) - new Date(a.date_end))[0];
-
-        // Get drivers from that session
         const drivers = await fetchWithRetry(`${BASE_URL}/drivers?session_key=${latestRace.session_key}`);
 
         if (!drivers.data || drivers.data.length === 0) {
@@ -310,14 +256,7 @@ async function handleDrivers(interaction) {
             });
         }
 
-        // Group drivers by team
-        const teams = {};
-        drivers.data.forEach(driver => {
-            if (!teams[driver.team_name]) {
-                teams[driver.team_name] = [];
-            }
-            teams[driver.team_name].push(driver);
-        });
+        const teams = Object.groupBy(drivers.data, driver => driver.team_name);
 
         const teamFields = Object.entries(teams).map(([teamName, teamDrivers]) => {
             const driverList = teamDrivers.map(d => `#${d.driver_number} ${d.name_acronym}`).join(', ');

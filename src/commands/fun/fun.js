@@ -2,6 +2,7 @@ const { SlashCommandBuilder, MessageFlags, PermissionFlagsBits } = require('disc
 const { createHash, randomInt } = require('crypto');
 const embeds = require('../../utils/embeds');
 const { handleCommandError } = require('../../utils/errorHandlerUtil');
+const boundedList = require('../../utils/boundedList');
 const { checkUserPermissions } = require('../../utils/permissions');
 const {
     getUwuLockState,
@@ -11,6 +12,7 @@ const {
     setUwuRoulette,
     uwuifyText
 } = require('../../utils/uwuLockUtil');
+const { ordinal } = require('../../services/lifecycleMessageService');
 const {
     ROLEPLAY_ACTIONS,
     POLICY_EXCLUDED_ROLEPLAY,
@@ -25,7 +27,6 @@ const ROASTS = Object.freeze([
     'your Wi-Fi has a more stable train of thought.'
 ]);
 
-// 8-ball responses
 const EIGHT_BALL_RESPONSES = [
     'It is certain.',
     'It is decidedly so.',
@@ -215,7 +216,7 @@ module.exports = {
         if (group === 'snipe') return handleSnipe(interaction, subcommand);
         if (group === 'roleplay') return handleRoleplay(interaction, subcommand);
         if (group === 'game') return handleGame(interaction, subcommand);
-        if (group === 'meter') return handleMeter(interaction, subcommand);
+        if (group === 'meter') return handleMeter(interaction);
         if (group === 'blunt') return handleBlunt(interaction, subcommand);
         if (group === 'vape') return handleVape(interaction, subcommand);
 
@@ -297,7 +298,7 @@ async function handleSnipe(interaction, subcommand) {
     if (subcommand === 'protect') {
         const mode = interaction.options.getString('mode');
         if (mode === 'status') {
-            const enabled = service.getSnipeProtection(interaction.user.id);
+            const enabled = service.isSnipeProtected(interaction.user.id);
             return replyPrivately(interaction, embeds.brand('Snipe Protection', `Protection is **${enabled ? 'enabled' : 'disabled'}**.`));
         }
         const enabled = mode === 'on';
@@ -315,25 +316,24 @@ async function handleSnipe(interaction, subcommand) {
         return replyPrivately(interaction, embeds.success('Snipes Cleared', 'Cleared snipes for this channel.'));
     }
 
-    const kind = { deleted: 'deleted', edited: 'edited', reaction: 'reaction' }[subcommand];
     const index = interaction.options.getInteger('index') || 1;
-    const total = service.getSnipeCount(interaction.channelId, kind);
-    const entry = service.getSnipe(interaction.channelId, kind, index);
+    const total = service.getSnipeCount(interaction.channelId, subcommand);
+    const entry = service.getSnipe(interaction.channelId, subcommand, index);
     if (!entry) {
         return replyPrivately(interaction, embeds.error('Nothing to Snipe', total
             ? `Index must be between 1 and ${total}.`
-            : `No ${kind === 'reaction' ? 'removed reactions' : `${kind} messages`} found in this channel.`));
+            : `No ${subcommand === 'reaction' ? 'removed reactions' : `${subcommand} messages`} found in this channel.`));
     }
     const labels = { deleted: 'Deleted', edited: 'Edited', reaction: 'Unreacted' };
-    const suffix = kind === 'reaction' ? 'reactions' : kind === 'edited' ? 'edits' : 'messages';
+    const suffix = subcommand === 'reaction' ? 'reactions' : subcommand === 'edited' ? 'edits' : 'messages';
     const age = Math.max(0, Math.floor((Date.now() - entry.occurredAt) / 1000));
-    const description = kind === 'edited'
+    const description = subcommand === 'edited'
         ? `**Before edit**\n${entry.content}`
-        : kind === 'reaction'
+        : subcommand === 'reaction'
             ? `${entry.emoji} removed by **${entry.actorName}**${entry.messageUrl ? `\n[Jump to message](${entry.messageUrl})` : ''}`
             : entry.content;
-    const embed = embeds.brand(`${labels[kind]} by ${entry.authorName}`, description)
-        .setFooter({ text: `${labels[kind]} ${age} seconds ago ∙ ${index}/${total} ${suffix}` });
+    const embed = embeds.brand(`${labels[subcommand]} by ${entry.authorName}`, description)
+        .setFooter({ text: `${labels[subcommand]} ${age} seconds ago ∙ ${index}/${total} ${suffix}` });
     if (entry.avatarUrl) embed.setThumbnail(entry.avatarUrl);
     return interaction.reply({ embeds: [embed], allowedMentions: { parse: [], repliedUser: false } });
 }
@@ -388,12 +388,6 @@ async function handleRoleplay(interaction, subcommand) {
     }
 }
 
-function ordinal(value) {
-    const tens = value % 100;
-    if (tens >= 11 && tens <= 13) return `${value}th`;
-    return `${value}${{ 1: 'st', 2: 'nd', 3: 'rd' }[value % 10] || 'th'}`;
-}
-
 async function handleGame(interaction, subcommand) {
     const service = funService(interaction);
     if (subcommand === 'rps') {
@@ -426,8 +420,7 @@ async function handleGame(interaction, subcommand) {
     }
 }
 
-async function handleMeter(interaction, subcommand) {
-    if (subcommand !== 'iq') return;
+async function handleMeter(interaction) {
     const target = interaction.options.getUser('member') || interaction.user;
     const digest = createHash('sha256').update(`${interaction.guildId || 'dm'}:${target.id}:iq`).digest();
     const score = digest.readUInt16BE(0) % 201;
@@ -580,24 +573,11 @@ function replyUwuList(interaction, state) {
     const protectedList = state === 'protected';
     const title = protectedList ? 'UwU-Protected Members' : 'UwU Lock Targets';
     const empty = protectedList ? 'No members are protected.' : 'No members are targeted.';
-    const lines = [];
-    let length = 0;
-    for (const member of members) {
-        const line = `<@${member.userId}>`;
-        const more = `… ${members.length - lines.length - 1} more.`;
-        length += line.length + 1;
-        if (length + more.length > 4000) break;
-        lines.push(line);
-    }
-    const omitted = members.length - lines.length;
-    const description = lines.length ? `${lines.join('\n')}${omitted ? `\n… ${omitted} more.` : ''}` : empty;
+    const description = boundedList(members.map(member => `<@${member.userId}>`), empty, { limit: 4000, more: count => `… ${count} more.` });
 
     return replyPrivately(interaction, embeds.brand(title, description));
 }
 
-/**
- * Handle /fun 8ball
- */
 async function handle8Ball(interaction) {
     const question = interaction.options.getString('question');
     const response = EIGHT_BALL_RESPONSES[randomInt(EIGHT_BALL_RESPONSES.length)];
@@ -607,9 +587,6 @@ async function handle8Ball(interaction) {
     });
 }
 
-/**
- * Handle /fun coin
- */
 async function handleCoin(interaction) {
     const result = randomInt(2) === 0 ? 'Heads' : 'Tails';
 
@@ -618,9 +595,6 @@ async function handleCoin(interaction) {
     });
 }
 
-/**
- * Handle /fun dice
- */
 async function handleDice(interaction) {
     const sides = interaction.options.getInteger('sides') ?? 6;
     const result = randomInt(1, sides + 1);
@@ -630,9 +604,6 @@ async function handleDice(interaction) {
     });
 }
 
-/**
- * Handle /fun joke
- */
 async function handleJoke(interaction) {
     await interaction.deferReply();
 

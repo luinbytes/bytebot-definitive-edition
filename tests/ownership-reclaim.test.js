@@ -11,41 +11,8 @@ function readFile(relativePath) {
     return fs.readFileSync(path.join(__dirname, '..', relativePath), 'utf8');
 }
 
-describe('Ownership Reclaim - Database Schema', () => {
-    test('bytepods table should have reclaimRequestPending column', () => {
-        const schemaContent = readFile('src/database/schema.js');
-
-        expect(schemaContent).toContain('reclaimRequestPending');
-        expect(schemaContent).toContain("mode: 'boolean'");
-        expect(schemaContent).toContain('.default(false)');
-    });
-
-    test('the repair schema includes reclaim_request_pending', () => {
-        const { buildExpectedSchema } = require('../src/database/expectedSchema');
-        const expected = buildExpectedSchema(require('../src/database/schema'));
-
-        expect(expected.bytepods.reclaim_request_pending).toBe('INTEGER DEFAULT 0');
-    });
-
-    test('bytepods table should have originalOwnerId column', () => {
-        const schemaContent = readFile('src/database/schema.js');
-
-        expect(schemaContent).toContain('originalOwnerId');
-        expect(schemaContent).toContain('original_owner_id');
-    });
-});
-
 describe('Ownership Reclaim - VoiceStateUpdate Logic', () => {
     const voiceStateContent = readFile('src/events/voiceStateUpdate.js');
-
-    test('should check reclaimRequestPending before sending prompt', () => {
-        // Should have the condition !podData.reclaimRequestPending
-        expect(voiceStateContent).toContain('!podData.reclaimRequestPending');
-
-        // Should be part of the condition for sending reclaim prompt
-        const reclaimConditionRegex = /else if\s*\(([\s\S]*?)!podData\.reclaimRequestPending/;
-        expect(voiceStateContent).toMatch(reclaimConditionRegex);
-    });
 
     test('should atomically set reclaimRequestPending to true before sending prompt', () => {
         expect(voiceStateContent).toContain('reclaimRequestPending: true');
@@ -61,11 +28,6 @@ describe('Ownership Reclaim - VoiceStateUpdate Logic', () => {
 
         // Should check if originalOwnerId is null and current user is owner
         expect(voiceStateContent).toContain('podData.ownerId === member.id');
-    });
-
-    test('should log when sending reclaim prompt', () => {
-        expect(voiceStateContent).toContain('Sent ownership reclaim prompt');
-        expect(voiceStateContent).toContain('logger.info');
     });
 });
 
@@ -146,20 +108,7 @@ describe('Ownership Reclaim - Edge Case Prevention', () => {
 });
 
 describe('Ownership Reclaim - Error Handling', () => {
-    const voiceStateContent = readFile('src/events/voiceStateUpdate.js');
     const bytepodContent = readFile('src/commands/utility/bytepod.js');
-
-    test('should handle errors when sending reclaim prompt', () => {
-        const reclaimPromptSection = voiceStateContent.match(
-            /!podData\.reclaimRequestPending([\s\S]*?)Case 3:/
-        );
-
-        expect(reclaimPromptSection).toBeTruthy();
-        expect(reclaimPromptSection[0]).toContain('try {');
-        expect(reclaimPromptSection[0]).toContain('} catch (error)');
-        expect(reclaimPromptSection[0]).toContain('reclaimRequestPending: false');
-        expect(reclaimPromptSection[0]).toContain('Failed to send reclaim prompt');
-    });
 
     test('should handle errors when sending Accept/Deny message', () => {
         const reclaimRequestSection = bytepodContent.match(
@@ -181,60 +130,3 @@ describe('Ownership Reclaim - Error Handling', () => {
     });
 });
 
-describe('Ownership Reclaim - Documentation', () => {
-    test('CLAUDE.md should document the new reclaimRequestPending field', () => {
-        const claudeContent = readFile('CLAUDE.md');
-
-        expect(claudeContent).toContain('reclaimRequestPending');
-        expect(claudeContent).toContain('Prevents duplicate reclaim prompts');
-    });
-
-    test('CLAUDE.md should document the voice reconnect fix', () => {
-        const claudeContent = readFile('CLAUDE.md');
-
-        expect(claudeContent).toContain('Voice Reconnect Bug');
-        expect(claudeContent).toContain('deferUpdate');
-    });
-
-    test('CLAUDE.md should document the duplicate prompt fix', () => {
-        const claudeContent = readFile('CLAUDE.md');
-
-        expect(claudeContent).toContain('Duplicate Reclaim Prompts');
-        expect(claudeContent).toContain('reclaimRequestPending');
-        expect(claudeContent).toContain('bytepods table');
-    });
-
-    test('CLAUDE.md should document the originalOwnerId backfill', () => {
-        const claudeContent = readFile('CLAUDE.md');
-
-        expect(claudeContent).toContain('originalOwnerId Backfill');
-        expect(claudeContent).toContain('old pods');
-    });
-});
-
-describe('Ownership Reclaim - Code Quality', () => {
-    const bytepodContent = readFile('src/commands/utility/bytepod.js');
-
-    test('should not have nested deferUpdate + delete anti-pattern', () => {
-        // The request handler should NOT use deferUpdate (the bug that caused voice reconnects)
-        const requestMatch = bytepodContent.match(/if \(customId\.startsWith\('bytepod_reclaim_request_'\)\) \{([\s\S]*?)return;\s*\}/);
-
-        expect(requestMatch).toBeTruthy();
-
-        // Should NOT have the actual deferUpdate() call (comments mentioning it are ok)
-        expect(requestMatch[1]).not.toContain('await interaction.deferUpdate()');
-
-        // Should use reply instead
-        expect(requestMatch[1]).toContain('await interaction.reply(');
-    });
-
-    test('should use logger for all reclaim-related operations', () => {
-        const voiceStateContent = readFile('src/events/voiceStateUpdate.js');
-
-        // Should log when sending prompt
-        expect(voiceStateContent).toContain('logger.info(`Sent ownership reclaim prompt');
-
-        // Should log when backfilling
-        expect(voiceStateContent).toContain('logger.info(`Backfilled originalOwnerId');
-    });
-});

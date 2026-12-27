@@ -42,6 +42,12 @@ async function recordSecurityChange(interaction, action, targetId, reason, perfo
     });
 }
 
+// The column name goes into the SQL as it is, so callers pass literals only.
+function updateConfig(guildId, column, value) {
+    ensureConfig(guildId);
+    sqlite.prepare(`UPDATE antinuke_config SET ${column} = ? WHERE guild_id = ?`).run(value, guildId);
+}
+
 function requireUser(interaction, action) {
     const user = interaction.options.getUser('user');
     if (!user && action !== 'list') throw new Error(`A user is required to ${action} an entry.`);
@@ -67,22 +73,16 @@ async function executeAntinuke(interaction) {
             if (enabled && !interaction.guild.members.me.permissions.has(PermissionFlagsBits.ViewAuditLog)) {
                 throw new Error('I need View Audit Log before AntiNuke can be enabled.');
             }
-            await recordSecurityChange(interaction, 'ANTINUKE_TOGGLE', guildId, `Set AntiNuke enabled=${enabled}`, () => {
-                ensureConfig(guildId);
-                sqlite.prepare('UPDATE antinuke_config SET enabled = ? WHERE guild_id = ?').run(Number(enabled), guildId);
-            });
+            await recordSecurityChange(interaction, 'ANTINUKE_TOGGLE', guildId, `Set AntiNuke enabled=${enabled}`,
+                () => updateConfig(guildId, 'enabled', Number(enabled)));
         } else if (subcommand === 'punishment') {
             const punishment = interaction.options.getString('punishment', true);
-            await recordSecurityChange(interaction, 'ANTINUKE_PUNISHMENT', guildId, `Set AntiNuke punishment=${punishment}`, () => {
-                ensureConfig(guildId);
-                sqlite.prepare('UPDATE antinuke_config SET punishment = ? WHERE guild_id = ?').run(punishment, guildId);
-            });
+            await recordSecurityChange(interaction, 'ANTINUKE_PUNISHMENT', guildId, `Set AntiNuke punishment=${punishment}`,
+                () => updateConfig(guildId, 'punishment', punishment));
         } else if (subcommand === 'window') {
             const seconds = interaction.options.getInteger('minutes', true) * 60;
-            await recordSecurityChange(interaction, 'ANTINUKE_WINDOW', guildId, `Set AntiNuke window=${seconds}s`, () => {
-                ensureConfig(guildId);
-                sqlite.prepare('UPDATE antinuke_config SET window_seconds = ? WHERE guild_id = ?').run(seconds, guildId);
-            });
+            await recordSecurityChange(interaction, 'ANTINUKE_WINDOW', guildId, `Set AntiNuke window=${seconds}s`,
+                () => updateConfig(guildId, 'window_seconds', seconds));
         } else if (subcommand === 'module') {
             const action = interaction.options.getString('action', true);
             const module = interaction.options.getString('module', true);
@@ -153,11 +153,8 @@ async function executeAntinuke(interaction) {
                 .has([PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks])) {
                 throw new Error('I need Send Messages and Embed Links in the AntiNuke log channel.');
             }
-            await recordSecurityChange(interaction, 'ANTINUKE_LOG', channel?.id || guildId, `${action} AntiNuke log channel`, () => {
-                ensureConfig(guildId);
-                sqlite.prepare('UPDATE antinuke_config SET log_channel_id = ? WHERE guild_id = ?')
-                    .run(action === 'clear' ? null : channel.id, guildId);
-            });
+            await recordSecurityChange(interaction, 'ANTINUKE_LOG', channel?.id || guildId, `${action} AntiNuke log channel`,
+                () => updateConfig(guildId, 'log_channel_id', action === 'clear' ? null : channel.id));
         }
         return interaction.reply({ embeds: [securitySettings(guildId)], flags: [MessageFlags.Ephemeral] });
     } catch (error) {

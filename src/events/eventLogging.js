@@ -54,9 +54,7 @@ const SPECIAL_EVENTS = {
         })
     },
     [Events.GuildSoundboardSoundsUpdate]: {
-        guildArgument: 1,
-        state: sounds => [...sounds.values()]
-            .map(sound => [sound.id, sound.name, sound.volume, sound.emoji?.id || sound.emoji?.name]).sort()
+        guildArgument: 1
     }
 };
 
@@ -65,35 +63,13 @@ for (const [group, names] of Object.entries(GROUPS)) {
     for (const name of names) routes.set(name, { group, label: name.replace(/([A-Z])/g, ' $1').trim(), ...SPECIAL_EVENTS[name] });
 }
 
-function occurrenceKey(name, state) {
-    const hash = crypto.createHash('sha256').update(JSON.stringify(state)).digest('hex').slice(0, 24);
-    return `${name}:${hash}:${crypto.randomUUID()}`;
-}
-
 function entity(args) {
     return args.find(value => value?.guild?.id || value?.guildId) || args[0];
 }
 
 function eventKey(name, args, route = routes.get(name)) {
-    if (route?.state) return occurrenceKey(name, route.state(args[0]));
     const stable = route?.stableKey?.(args[0], args[1]);
-    if (stable) return `${name}:${stable}`;
-    const current = args[1]?.id ? args[1] : args[0];
-    return occurrenceKey(name, {
-        id: current?.id || current?.code || current?.user?.id || current?.member?.id,
-        name: current?.name, channelId: current?.channelId, nickname: current?.nickname,
-        type: current?.type, parentId: current?.parentId, topic: current?.topic,
-        position: current?.position, color: current?.color, hoist: current?.hoist,
-        mentionable: current?.mentionable, permissions: current?.permissions?.bitfield?.toString(),
-        mute: current?.mute, deaf: current?.deaf, streaming: current?.streaming, video: current?.selfVideo,
-        icon: current?.icon, banner: current?.banner, description: current?.description,
-        tags: current?.tags, format: current?.format, volume: current?.volume,
-        roles: current?.roles?.cache ? [...current.roles.cache.keys()].sort() : undefined,
-        overwrites: current?.permissionOverwrites?.cache
-            ? [...current.permissionOverwrites.cache.values()].map(row => [row.id, row.allow?.bitfield?.toString(), row.deny?.bitfield?.toString()]).sort()
-            : undefined,
-        timestamp: current?.createdTimestamp || current?.deletedTimestamp
-    });
+    return `${name}:${stable || crypto.randomUUID()}`;
 }
 
 function details(route, args) {
@@ -123,13 +99,7 @@ module.exports = {
             : value?.guild || client.guilds.cache.get(value?.guildId) || (value?.id && value?.members ? value : null);
         if (!guild) return;
         try {
-            let key;
-            if (name === Events.GuildIntegrationsUpdate && guild.fetchIntegrations) {
-                const integrations = await guild.fetchIntegrations();
-                const state = [...integrations.values()].map(item => [item.id, item.name, item.type, item.enabled, item.syncing, item.role?.id]).sort();
-                key = occurrenceKey(name, state);
-            }
-            await service.log(guild, route.group, key ?? eventKey(name, args, route), details(route, args));
+            await service.log(guild, route.group, eventKey(name, args, route), details(route, args));
         } catch (error) {
             logger.error(`Event logging failed for ${name} in ${guild.id}: ${error.message}`);
         }

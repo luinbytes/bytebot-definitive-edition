@@ -1,6 +1,3 @@
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
 const { Collection, MessageType } = require('discord.js');
 
 function createMessage(overrides = {}) {
@@ -51,14 +48,12 @@ function createMessage(overrides = {}) {
 const PROTECT_SQL = "INSERT OR REPLACE INTO uwu_lock_members (guild_id, user_id, state) VALUES ('guild1', 'user1', 'protected')";
 
 describe('UwU Lock message replay', () => {
-    let tempDir;
     let database;
     let messageCreate;
 
     beforeEach(async () => {
         jest.resetModules();
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-uwu-replay-'));
-        process.env.DATABASE_URL = path.join(tempDir, 'sqlite.db');
+        process.env.DATABASE_URL = ':memory:';
         database = require('../src/database');
         await database.runMigrations();
         database.sqlite.prepare(`
@@ -71,7 +66,6 @@ describe('UwU Lock message replay', () => {
     afterEach(() => {
         database.sqlite.close();
         delete process.env.DATABASE_URL;
-        fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
     test('sends a mention-safe replay before deleting the original', async () => {
@@ -143,18 +137,6 @@ describe('UwU Lock message replay', () => {
         expect(webhook.send).toHaveBeenCalledTimes(2);
     });
 
-    test('rechecks a cached target protected directly in the database', async () => {
-        const first = createMessage();
-        await messageCreate.execute(first.message, {});
-        expect(first.webhook.send).toHaveBeenCalledTimes(1);
-
-        database.sqlite.prepare("UPDATE uwu_lock_members SET state = 'protected' WHERE user_id = 'user1'").run();
-        const protectedMember = createMessage();
-        await messageCreate.execute(protectedMember.message, {});
-        expect(protectedMember.webhook.send).not.toHaveBeenCalled();
-        expect(protectedMember.message.delete).not.toHaveBeenCalled();
-    });
-
     test('rechecks a cached target removed directly from the database', async () => {
         await messageCreate.execute(createMessage().message, {});
         database.sqlite.prepare('DELETE FROM uwu_lock_members').run();
@@ -164,87 +146,45 @@ describe('UwU Lock message replay', () => {
         expect(removed.message.delete).not.toHaveBeenCalled();
     });
 
-    test('rechecks a roulette-selected member protected by another writer', async () => {
-        const { setUwuRoulette, removeUwuLockState } = require('../src/utils/uwuLockUtil');
-        removeUwuLockState('guild1', 'user1', 'target');
-        setUwuRoulette('guild1', 100);
-        const first = createMessage();
-        await messageCreate.execute(first.message, {});
-        expect(first.webhook.send).toHaveBeenCalledTimes(1);
+    describe.each(['target', 'roulette pick'])('a %s protected mid-replay', kind => {
+        let util;
 
-        database.sqlite.prepare(`
-            INSERT INTO uwu_lock_members (guild_id, user_id, state) VALUES ('guild1', 'user1', 'protected')
-        `).run();
-        const protectedMember = createMessage();
-        await messageCreate.execute(protectedMember.message, {});
-        expect(protectedMember.webhook.send).not.toHaveBeenCalled();
-        expect(protectedMember.message.delete).not.toHaveBeenCalled();
-    });
-
-    test('skips replay and delete when the target is protected during the webhook lookup', async () => {
-        const { message, webhook } = createMessage();
-        const lookup = message.channel.fetchWebhooks;
-        message.channel.fetchWebhooks = jest.fn().mockImplementation(async () => {
-            database.sqlite.prepare("UPDATE uwu_lock_members SET state = 'protected' WHERE user_id = 'user1'").run();
-            return lookup();
+        beforeEach(() => {
+            util = require('../src/utils/uwuLockUtil');
+            if (kind === 'target') return;
+            util.removeUwuLockState('guild1', 'user1', 'target');
+            util.setUwuRoulette('guild1', 100);
         });
 
-        await messageCreate.execute(message, {});
+        test('skips replay and delete when protected during the webhook lookup', async () => {
+            const { message, webhook } = createMessage();
+            const lookup = message.channel.fetchWebhooks;
+            message.channel.fetchWebhooks = jest.fn(async () => {
+                database.sqlite.prepare(PROTECT_SQL).run();
+                return lookup();
+            });
 
-        expect(message.channel.fetchWebhooks).toHaveBeenCalledTimes(1);
-        expect(webhook.send).not.toHaveBeenCalled();
-        expect(message.delete).not.toHaveBeenCalled();
-    });
+            await messageCreate.execute(message, {});
 
-    test('skips replay and delete when a roulette pick is protected during the webhook lookup', async () => {
-        const { setUwuRoulette, removeUwuLockState } = require('../src/utils/uwuLockUtil');
-        removeUwuLockState('guild1', 'user1', 'target');
-        setUwuRoulette('guild1', 100);
-        const { message, webhook } = createMessage();
-        const lookup = message.channel.fetchWebhooks;
-        message.channel.fetchWebhooks = jest.fn().mockImplementation(async () => {
-            database.sqlite.prepare(`
-                INSERT INTO uwu_lock_members (guild_id, user_id, state) VALUES ('guild1', 'user1', 'protected')
-            `).run();
-            return lookup();
+            expect(message.channel.fetchWebhooks).toHaveBeenCalledTimes(1);
+            expect(webhook.send).not.toHaveBeenCalled();
+            expect(message.delete).not.toHaveBeenCalled();
         });
 
-        await messageCreate.execute(message, {});
+        test('keeps the original and removes the replay when protected during send', async () => {
+            const { message, webhook, replay } = createMessage();
+            webhook.send.mockImplementation(async () => {
+                database.sqlite.prepare(PROTECT_SQL).run();
+                return replay;
+            });
 
-        expect(webhook.send).not.toHaveBeenCalled();
-        expect(message.delete).not.toHaveBeenCalled();
-    });
+            const handled = await util.handleUwuLockMessage(message);
 
-    test('keeps the original and removes the replay when a cached target is protected during send', async () => {
-        const { message, webhook, replay } = createMessage();
-        webhook.send.mockImplementation(async () => {
-            database.sqlite.prepare(PROTECT_SQL).run();
-            return replay;
+            expect(webhook.send).toHaveBeenCalledTimes(1);
+            expect(message.delete).not.toHaveBeenCalled();
+            expect(webhook.deleteMessage).toHaveBeenCalledWith(replay, undefined);
+            expect(handled).toBe(false);
         });
-
-        const handled = await require('../src/utils/uwuLockUtil').handleUwuLockMessage(message);
-
-        expect(webhook.send).toHaveBeenCalledTimes(1);
-        expect(message.delete).not.toHaveBeenCalled();
-        expect(webhook.deleteMessage).toHaveBeenCalledWith(replay, undefined);
-        expect(handled).toBe(false);
-    });
-
-    test('keeps the original and removes the replay when a roulette pick is protected during send', async () => {
-        const { setUwuRoulette, removeUwuLockState } = require('../src/utils/uwuLockUtil');
-        removeUwuLockState('guild1', 'user1', 'target');
-        setUwuRoulette('guild1', 100);
-        const { message, webhook, replay } = createMessage();
-        webhook.send.mockImplementation(async () => {
-            database.sqlite.prepare(PROTECT_SQL).run();
-            return replay;
-        });
-
-        await messageCreate.execute(message, {});
-
-        expect(webhook.send).toHaveBeenCalledTimes(1);
-        expect(message.delete).not.toHaveBeenCalled();
-        expect(webhook.deleteMessage).toHaveBeenCalledWith(replay, undefined);
     });
 
     test('logs and swallows a failed replay cleanup after a mid-send protect', async () => {

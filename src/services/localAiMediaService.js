@@ -20,15 +20,9 @@ function killProcess(child) {
 
 function runProcess(binary, args, input, signal, active) {
     return new Promise((resolve, reject) => {
-        let child;
-        try {
-            child = spawn(binary, args, {
-                detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true
-            });
-        } catch (error) {
-            reject(error);
-            return;
-        }
+        const child = spawn(binary, args, {
+            detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true
+        });
 
         const stdout = [];
         let stdoutBytes = 0;

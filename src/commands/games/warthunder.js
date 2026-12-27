@@ -42,14 +42,9 @@ module.exports = {
             // Bind is always ephemeral (personal account management)
             await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
         } else if (subcommand === 'stats') {
-            // Stats supports privacy control
-            const nickname = interaction.options.getString('nickname');
-            const isViewingSelf = !nickname; // If no nickname provided, viewing own stats
-
             const isEphemeral = await shouldBeEphemeral(interaction, {
                 commandDefault: false, // Default public for social/competitive context
-                userOverride: interaction.options.getBoolean('private'),
-                targetUserId: isViewingSelf ? interaction.user.id : null
+                userOverride: interaction.options.getBoolean('private')
             });
 
             await interaction.deferReply({ flags: isEphemeral ? [MessageFlags.Ephemeral] : [] });
@@ -59,7 +54,6 @@ module.exports = {
             const nickname = interaction.options.getString('nickname');
 
             try {
-                // Verify player exists first
                 const player = await wtService.searchPlayer(nickname);
                 if (!player) {
                     return interaction.editReply({
@@ -94,8 +88,6 @@ module.exports = {
             }
 
             try {
-                // 1. Search for player
-                // ... (rest of stats logic)
                 const player = await wtService.searchPlayer(nickname);
 
                 if (!player) {
@@ -104,7 +96,6 @@ module.exports = {
                     });
                 }
 
-                // 2. Fetch and aggregate stats
                 const stats = await wtService.getPlayerStats(player.userid);
 
                 if (!stats) {
@@ -113,7 +104,6 @@ module.exports = {
                     });
                 }
 
-                // 3. Construct Embed
                 const clanSuffix = stats.clan_tag ? ` [${stats.clan_tag}]` : '';
                 const embed = embeds.brand(`${stats.nick}${clanSuffix}`, 'War Thunder Player Statistics')
                     .addFields(

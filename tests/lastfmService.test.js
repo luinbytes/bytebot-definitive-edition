@@ -19,16 +19,12 @@ function schema(sqlite) {
 
 function response(body, headers = {}) {
     const raw = JSON.stringify(body);
-    let sent = false;
     headers['content-type'] ??= 'application/json';
     headers['content-length'] ??= String(Buffer.byteLength(raw));
     return {
         ok: true,
         headers: { get: name => headers[name.toLowerCase()] || null },
-        body: { getReader: () => ({
-            read: async () => sent ? { done: true } : (sent = true, { done: false, value: Buffer.from(raw) }),
-            cancel: jest.fn()
-        }) },
+        body: [Buffer.from(raw)],
         text: async () => raw
     };
 }
@@ -84,7 +80,7 @@ describe('LastfmService', () => {
         const chunks = [new Uint8Array(1024 * 1024 + 1), new Uint8Array(1024 * 1024)];
         service.fetch = jest.fn(async () => ({
             ok: true, headers: { get: name => name === 'content-type' ? 'application/json' : null },
-            body: { getReader: () => ({ read: async () => chunks.length ? { done: false, value: chunks.shift() } : { done: true }, cancel: jest.fn() }) }
+            body: chunks
         }));
         await expect(service.request('user.getInfo', { user: 'Bob' })).rejects.toThrow('large');
     });

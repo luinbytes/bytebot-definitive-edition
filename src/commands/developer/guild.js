@@ -1,6 +1,5 @@
 const { SlashCommandBuilder, MessageFlags, ActionRowBuilder, StringSelectMenuBuilder, ComponentType } = require('discord.js');
 const embeds = require('../../utils/embeds');
-const { handleCommandError } = require('../../utils/errorHandlerUtil');
 
 module.exports = {
     register: false,
@@ -30,9 +29,13 @@ module.exports = {
     },
 };
 
-/**
- * Handle /guild list subcommand
- */
+function guildSummary(guilds) {
+    const summary = `Total Guilds: **${guilds.size}**\n\n` +
+        guilds.map(guild => `**${guild.name}** \`(${guild.id})\` - ${guild.memberCount} members`).join('\n');
+    // Descriptions stop at 4096 characters, and /guild manage adds a line below this.
+    return summary.length > 4000 ? `${summary.slice(0, 3997)}...` : summary;
+}
+
 async function handleGuildList(interaction, client) {
     const guilds = client.guilds.cache.sort((a, b) => b.memberCount - a.memberCount);
 
@@ -43,25 +46,11 @@ async function handleGuildList(interaction, client) {
         });
     }
 
-    let description = `Total Guilds: **${guilds.size}**\n\n`;
-
-    const guildList = guilds.map(guild => `**${guild.name}** \`(${guild.id})\` - ${guild.memberCount} members`).join('\n');
-
-    description += guildList;
-
-    // Discord embed description limit is 4096 characters
-    if (description.length > 4096) {
-        description = description.slice(0, 4092) + '...';
-    }
-
-    const embed = embeds.brand('Connected Guilds', description);
+    const embed = embeds.brand('Connected Guilds', guildSummary(guilds));
 
     await interaction.reply({ embeds: [embed], flags: [MessageFlags.Ephemeral] });
 }
 
-/**
- * Handle /guild manage subcommand
- */
 async function handleGuildManage(interaction, client) {
     const guilds = client.guilds.cache.sort((a, b) => b.memberCount - a.memberCount);
 
@@ -70,16 +59,6 @@ async function handleGuildManage(interaction, client) {
             embeds: [embeds.warn('No Guilds', 'The bot is not in any guilds yet.')],
             flags: [MessageFlags.Ephemeral]
         });
-    }
-
-    // Build the guild list description
-    let description = `Total Guilds: **${guilds.size}**\n\n`;
-    const guildList = guilds.map(guild => `**${guild.name}** \`(${guild.id})\` - ${guild.memberCount} members`).join('\n');
-    description += guildList;
-
-    // Discord embed description limit is 4096 characters
-    if (description.length > 4096) {
-        description = description.slice(0, 4092) + '...';
     }
 
     // Build select menu options - Discord limits to 25 options
@@ -98,7 +77,7 @@ async function handleGuildManage(interaction, client) {
 
     const row = new ActionRowBuilder().addComponents(selectMenu);
 
-    const embed = embeds.brand('Guild Management', description + '\n\n⚠️ **Select guilds below to remove the bot from them.**');
+    const embed = embeds.brand('Guild Management', guildSummary(guilds) + '\n\n⚠️ **Select guilds below to remove the bot from them.**');
 
     const response = await interaction.reply({
         embeds: [embed],
@@ -106,7 +85,6 @@ async function handleGuildManage(interaction, client) {
         flags: [MessageFlags.Ephemeral]
     });
 
-    // Create a collector for the select menu
     const collector = response.createMessageComponentCollector({
         componentType: ComponentType.StringSelect,
         time: 60_000 // 60 seconds timeout
@@ -132,7 +110,6 @@ async function handleGuildManage(interaction, client) {
             const guild = client.guilds.cache.get(guildId);
             const currentProgress = i + 1;
 
-            // Update progress indicator
             const progressBar = '█'.repeat(Math.floor((currentProgress / totalGuilds) * 10)) + '░'.repeat(10 - Math.floor((currentProgress / totalGuilds) * 10));
             const progressText = `[${progressBar}] ${currentProgress}/${totalGuilds}`;
 
@@ -153,7 +130,6 @@ async function handleGuildManage(interaction, client) {
             }
         }
 
-        // Build result message
         let resultDescription = `**Completed!** Processed ${totalGuilds} guild(s).\n\n`;
 
         if (leftGuilds.length > 0) {

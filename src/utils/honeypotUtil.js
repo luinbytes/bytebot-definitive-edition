@@ -16,7 +16,6 @@ const CATEGORY_NAME = 'dangerous';
 const CHANNEL_NAME = 'danger';
 const CHANNEL_TOPIC = 'Do not post here. Posts in this honeypot channel are automatically banned.';
 const MAX_SNIPPET_LENGTH = 120;
-const MAX_AUDIT_REASON_LENGTH = 512;
 // Spam bots post in bursts, so one day of history covers the raid without wiping a real member's week.
 const DELETE_MESSAGE_SECONDS = 24 * 60 * 60;
 const SUCCESS_STATUSES = ['banned', 'banned_left_server'];
@@ -43,24 +42,15 @@ function buildAttachmentSummary(message) {
     const count = message.attachments?.size ?? 0;
     if (!count) return null;
 
-    const types = new Set();
-    for (const attachment of message.attachments.values()) {
-        const type = attachment.contentType?.split('/')[0] || 'file';
-        types.add(type);
-    }
-
-    return `${count} ${count === 1 ? 'file' : 'files'}${types.size ? ` (${Array.from(types).join(', ')})` : ''}`;
+    const types = new Set([...message.attachments.values()].map(attachment => attachment.contentType?.split('/')[0] || 'file'));
+    return `${count} ${count === 1 ? 'file' : 'files'} (${[...types].join(', ')})`;
 }
 
 function buildBanReason(snippet) {
-    const reason = `Honeypot trap triggered in #${CHANNEL_NAME}: "${snippet}"`;
-    return reason.length > MAX_AUDIT_REASON_LENGTH
-        ? reason.slice(0, MAX_AUDIT_REASON_LENGTH - 1)
-        : reason;
+    return `Honeypot trap triggered in #${CHANNEL_NAME}: "${snippet}"`;
 }
 
 function discordTimestamp(date, style = 'R') {
-    if (!date) return 'unknown';
     return `<t:${Math.floor(new Date(date).getTime() / 1000)}:${style}>`;
 }
 
@@ -101,10 +91,8 @@ async function isExempt(message) {
 async function deleteMessageQuietly(message) {
     try {
         await message.delete();
-        return null;
     } catch (error) {
         logger.warn(`Failed to delete honeypot message ${message.id}: ${error.message}`);
-        return error.message;
     }
 }
 
@@ -201,31 +189,21 @@ async function updateShameBoard(guild, config) {
         .from(honeypotIncidents)
         .where(and(eq(honeypotIncidents.guildId, guild.id), inArray(honeypotIncidents.status, SUCCESS_STATUSES)))
         .orderBy(desc(honeypotIncidents.triggeredAt))
-        .limit(10)
         .all();
-    const total = db.select()
-        .from(honeypotIncidents)
-        .where(and(eq(honeypotIncidents.guildId, guild.id), inArray(honeypotIncidents.status, SUCCESS_STATUSES)))
-        .all()
-        .length;
 
     try {
         const channel = await guild.channels.fetch(config.channelId).catch(() => null);
         const message = await channel?.messages?.fetch(config.shameBoardMessageId).catch(() => null);
-        if (!message) return false;
-        await message.edit({ embeds: [buildShameBoardEmbed(incidents, total)] });
-        return true;
+        if (!message) return;
+        await message.edit({ embeds: [buildShameBoardEmbed(incidents.slice(0, 10), incidents.length)] });
     } catch (error) {
         logger.warn(`Failed to update honeypot Shame Board in ${guild.id}: ${error.message}`);
         await sendModLog(guild, 'Honeypot Shame Board Update Failed', error.message);
-        return false;
     }
 }
 
 async function handleHoneypotMessage(message) {
     if (!message.guild || message.author?.bot || message.system || message.webhookId) return false;
-
-    if (!message.channelId) return false;
     getConfigByChannel ??= db.select().from(honeypotConfig)
         .where(and(eq(honeypotConfig.channelId, placeholder('channelId')), eq(honeypotConfig.enabled, true)))
         .prepare();
@@ -286,6 +264,5 @@ module.exports = {
     buildWarningEmbed,
     handleHoneypotMessage,
     sanitizeSnippet,
-    sendModLog,
-    updateShameBoard
+    sendModLog
 };

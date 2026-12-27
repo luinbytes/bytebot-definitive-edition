@@ -34,13 +34,9 @@ module.exports = {
     longRunning: true,
     async execute(interaction, client) {
         if (client.musicService) return client.musicService.execute(interaction);
-        const payload = {
+        return interaction.editReply({
             embeds: [embeds.error('Music Unavailable', 'The music service is not initialized.')],
             allowedMentions: { parse: [] }
-        };
-        if (interaction.deferred) {
-            return interaction.editReply(payload);
-        }
-        return interaction.reply(payload);
+        });
     }
 };

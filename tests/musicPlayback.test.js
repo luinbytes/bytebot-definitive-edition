@@ -52,6 +52,12 @@ function option(command, name) {
     return command.options.find(item => item.name === name);
 }
 
+function configDb() {
+    const sqlite = new Database(':memory:');
+    sqlite.exec('CREATE TABLE music_config (guild_id TEXT PRIMARY KEY, dj_role_id TEXT, autoplay INTEGER NOT NULL DEFAULT 0)');
+    return sqlite;
+}
+
 describe('music playback', () => {
     let libraryRoot;
 
@@ -266,12 +272,7 @@ describe('music playback', () => {
 
     test('persists DJ and universal autoplay settings only for Manage Server members', async () => {
         const { MusicLibrary, MusicService } = require('../src/services/musicService');
-        const sqlite = new Database(':memory:');
-        sqlite.exec(`CREATE TABLE music_config (
-            guild_id TEXT PRIMARY KEY,
-            dj_role_id TEXT,
-            autoplay INTEGER NOT NULL DEFAULT 0
-        )`);
+        const sqlite = configDb();
         const service = new MusicService({ library: new MusicLibrary(libraryRoot), db: testDb(sqlite), probe: testProbe });
         const reply = jest.fn();
         const interaction = {
@@ -304,8 +305,7 @@ describe('music playback', () => {
 
     test('does not let stale queued settings recreate purged guild config', async () => {
         const { MusicLibrary, MusicService } = require('../src/services/musicService');
-        const sqlite = new Database(':memory:');
-        sqlite.exec('CREATE TABLE music_config (guild_id TEXT PRIMARY KEY, dj_role_id TEXT, autoplay INTEGER NOT NULL DEFAULT 0)');
+        const sqlite = configDb();
         const service = new MusicService({ library: new MusicLibrary(libraryRoot), db: testDb(sqlite), probe: testProbe });
         let release;
         service.operations.set('guild1', new Promise(resolve => { release = resolve; }));
@@ -334,8 +334,7 @@ describe('music playback', () => {
 
     test('plays a real library track and queues the next track inside one guild', async () => {
         const { MusicLibrary, MusicService } = require('../src/services/musicService');
-        const sqlite = new Database(':memory:');
-        sqlite.exec('CREATE TABLE music_config (guild_id TEXT PRIMARY KEY, dj_role_id TEXT, autoplay INTEGER NOT NULL DEFAULT 0)');
+        const sqlite = configDb();
         const voice = fakeVoice();
         const spawn = jest.fn(fakeSpawn);
         const channel = {
@@ -467,8 +466,7 @@ describe('music playback', () => {
 
     test('disconnects five minutes after paused playback is left alone', async () => {
         const { MusicLibrary, MusicService } = require('../src/services/musicService');
-        const sqlite = new Database(':memory:');
-        sqlite.exec('CREATE TABLE music_config (guild_id TEXT PRIMARY KEY, dj_role_id TEXT, autoplay INTEGER NOT NULL DEFAULT 0)');
+        const sqlite = configDb();
         const voice = fakeVoice();
         const channel = { id: 'voice1', type: ChannelType.GuildVoice, userLimit: 0, members: new Map(), permissionsFor: () => ({ has: () => true }) };
         const guild = { id: 'guild1', voiceAdapterCreator: {}, ownerId: 'owner', members: { me: { id: 'bot1' } }, channels: { cache: new Map([['voice1', channel]]) } };
@@ -495,8 +493,7 @@ describe('music playback', () => {
 
     test('keeps players and queues isolated between guilds', async () => {
         const { MusicLibrary, MusicService } = require('../src/services/musicService');
-        const sqlite = new Database(':memory:');
-        sqlite.exec('CREATE TABLE music_config (guild_id TEXT PRIMARY KEY, dj_role_id TEXT, autoplay INTEGER NOT NULL DEFAULT 0)');
+        const sqlite = configDb();
         const firstVoice = fakeVoice();
         const secondVoice = fakeVoice();
         const voiceByGuild = new Map([['guild1', firstVoice], ['guild2', secondVoice]]);

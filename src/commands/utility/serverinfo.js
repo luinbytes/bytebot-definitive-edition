@@ -33,9 +33,7 @@ module.exports = {
 
         const embed = embeds.brand(`${guild.name} Info`, null).addFields(fields);
 
-        if (guild.iconURL()) {
-            embed.setThumbnail(guild.iconURL({ dynamic: true }));
-        }
+        embed.setThumbnail(guild.iconURL());
 
         if (guild.description) {
             embed.setDescription(guild.description);

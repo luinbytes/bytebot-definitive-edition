@@ -4,23 +4,13 @@ const { eq } = require('drizzle-orm');
 const embeds = require('../utils/embeds');
 const logger = require('../utils/logger');
 const { dbLog } = require('../utils/dbLogger');
-const { ChannelType, PermissionFlagsBits, ReactionType, Routes } = require('discord.js');
+const { ChannelType, EmbedBuilder, PermissionFlagsBits, ReactionType, Routes } = require('discord.js');
 
 const UPDATE_DEBOUNCE_MS = 2000;
 const MAX_TRACKED_UPDATES = 500;
 const MAX_CONCURRENT_UPDATES = 4;
 const REACTION_PAGE_SIZE = 100;
 
-/**
- * StarboardService - Handles message starring and starboard management
- *
- * Features:
- * - Tracks reaction-based starred messages
- * - Debounces updates to prevent API spam
- * - Handles self-starring prevention
- * - NSFW content filtering
- * - Graceful error handling for deleted channels/messages
- */
 function isMorePublic(message, source, starboardChannel) {
     if (message.channel.type === ChannelType.PrivateThread) return true;
     const everyone = message.guild?.roles?.everyone;
@@ -41,15 +31,11 @@ class StarboardService {
         this.cacheExpiry = 300000; // 5 minutes in ms
     }
 
-    /**
-     * Get starboard config for a guild (with caching and TTL)
-     */
     async getConfig(guildId) {
         if (this.stopped) return null;
         const now = Date.now();
         const cached = this.configCache.get(guildId);
 
-        // Return cached if still valid
         if (cached && cached.expiry > now) {
             return cached.config;
         }
@@ -73,56 +59,25 @@ class StarboardService {
         return config || null;
     }
 
-    /**
-     * Invalidate config cache for a guild
-     */
     invalidateCache(guildId) {
         this.configCache.delete(guildId);
     }
 
-    /**
-     * Handle reaction add event
-     */
-    async handleReactionAdd(reaction, user) {
+    async handleReaction(reaction) {
         try {
-            // Fetch config
             const config = await this.getConfig(reaction.message.guild.id);
             if (!config || !config.enabled) return;
 
-            // Check if emoji matches
             if (reaction.emoji.name !== config.emoji) return;
 
             // Queue update (debounced) - pass channel ID for reliable fetching
             this.queueStarboardUpdate(reaction.message.id, reaction.message.channel.id);
 
         } catch (error) {
-            logger.error('Error in handleReactionAdd:', error);
+            logger.error('Error in handleReaction:', error);
         }
     }
 
-    /**
-     * Handle reaction remove event
-     */
-    async handleReactionRemove(reaction, user) {
-        try {
-            // Fetch config
-            const config = await this.getConfig(reaction.message.guild.id);
-            if (!config || !config.enabled) return;
-
-            // Check if emoji matches
-            if (reaction.emoji.name !== config.emoji) return;
-
-            // Queue update (debounced) - pass channel ID for reliable fetching
-            this.queueStarboardUpdate(reaction.message.id, reaction.message.channel.id);
-
-        } catch (error) {
-            logger.error('Error in handleReactionRemove:', error);
-        }
-    }
-
-    /**
-     * Handle mass reaction removal (all reactions cleared)
-     */
     async handleReactionRemoveAll(message, reactions) {
         try {
             const config = await this.getConfig(message.guild.id);
@@ -134,12 +89,8 @@ class StarboardService {
         }
     }
 
-    /**
-     * Handle original message deletion
-     */
     async handleMessageDelete(message) {
         try {
-            // Check if message is in starboard
             const entry = await dbLog.select('starboardMessages',
                 () => db.select()
                     .from(starboardMessages)
@@ -153,18 +104,14 @@ class StarboardService {
             const config = await this.getConfig(message.guild.id);
             if (!config) return;
 
-            // Fetch starboard channel and message
             const starboardChannel = await this.client.channels.fetch(config.channelId).catch(() => null);
             if (!starboardChannel) return;
 
             const starboardMsg = await starboardChannel.messages.fetch(entry.starboardMessageId).catch(() => null);
             if (!starboardMsg) return;
 
-            // Update embed with deletion warning
             const oldEmbed = starboardMsg.embeds[0];
             if (oldEmbed) {
-                // Create new embed based on old one
-                const { EmbedBuilder } = require('discord.js');
                 const updatedEmbed = EmbedBuilder.from(oldEmbed);
                 updatedEmbed.setFooter({ text: '⚠️ Original message deleted' });
 
@@ -176,11 +123,6 @@ class StarboardService {
         }
     }
 
-    /**
-     * Queue a starboard update (debounced to prevent spam)
-     * @param {string} messageId - The ID of the message
-     * @param {string} channelId - The ID of the channel containing the message
-     */
     queueStarboardUpdate(messageId, channelId) {
         if (this.stopped) return false;
 
@@ -250,44 +192,32 @@ class StarboardService {
         this.scheduleUpdates();
     }
 
-    /**
-     * Update starboard message (count stars and post/edit/remove as needed)
-     * @param {string} messageId - The ID of the message
-     * @param {string} channelId - The ID of the channel containing the message
-     */
     async updateStarboardMessage(messageId, channelId) {
         if (this.stopped) return;
         try {
             logger.debug(`[Starboard] Processing update for message ${messageId} in channel ${channelId}`);
 
-            // Fetch the channel first
             const channel = await this.client.channels.fetch(channelId).catch(() => null);
             if (!channel || !channel.isTextBased() || !channel.guild) {
                 logger.debug(`Could not find channel ${channelId} for starboard update`);
                 return;
             }
 
-            // Fetch the message from the channel
             const message = await channel.messages.fetch(messageId).catch(() => null);
             if (!message) {
                 logger.debug(`Could not find message ${messageId} in channel ${channelId} for starboard update`);
                 return;
             }
 
-            logger.debug(`[Starboard] Found message, fetching config for guild ${message.guild.id}`);
-
-            // Get config
             const config = await this.getConfig(message.guild.id);
             if (!config || !config.enabled) {
                 logger.debug(`[Starboard] No config or disabled during update`);
                 return;
             }
 
-            // Count valid stars
             const starCount = await this.countValidStars(message, config.emoji);
             logger.debug(`[Starboard] Star count: ${starCount}, threshold: ${config.threshold}`);
 
-            // Check if already in DB
             let entry = await dbLog.select('starboardMessages',
                 () => db.select()
                     .from(starboardMessages)
@@ -297,11 +227,8 @@ class StarboardService {
             );
             logger.debug(`[Starboard] Existing entry: ${entry ? `id=${entry.id}` : 'none'}`);
 
-            // If star count >= threshold
             if (starCount >= config.threshold) {
-                logger.debug(`[Starboard] Star count meets threshold, processing...`);
                 if (entry) {
-                    // Update existing entry
                     await dbLog.update('starboardMessages',
                         () => db.update(starboardMessages)
                             .set({ starCount: starCount })
@@ -309,26 +236,15 @@ class StarboardService {
                         { entryId: entry.id, messageId, starCount, operation: 'updateCount' }
                     );
 
-                    // If already posted, edit
                     if (entry.starboardMessageId) {
                         await this.editStarboardMessage(message, starCount, entry.starboardMessageId, config);
                     } else {
                         // Was previously removed, re-post
-                        const starboardMsgId = await this.postToStarboard(message, starCount, config);
-                        if (starboardMsgId) {
-                            await dbLog.update('starboardMessages',
-                                () => db.update(starboardMessages)
-                                    .set({ starboardMessageId: starboardMsgId })
-                                    .where(eq(starboardMessages.id, entry.id)),
-                                { entryId: entry.id, messageId, starboardMsgId, operation: 'repost' }
-                            );
-                        }
+                        await this.repost(message, starCount, config, 'repost');
                     }
                 } else {
-                    // New starred message - post to starboard
                     const starboardMsgId = await this.postToStarboard(message, starCount, config);
                     if (starboardMsgId) {
-                        // Insert to DB
                         const firstImage = message.attachments.find(att => att.contentType?.startsWith('image/'));
                         await dbLog.insert('starboardMessages',
                             () => db.insert(starboardMessages).values({
@@ -347,10 +263,8 @@ class StarboardService {
                     }
                 }
             } else {
-                // Star count below threshold
                 const updates = { starCount };
                 if (entry && entry.starboardMessageId) {
-                    // Remove from starboard
                     const starboardChannel = await this.client.channels.fetch(config.channelId).catch(() => null);
                     if (starboardChannel) {
                         try {
@@ -380,9 +294,6 @@ class StarboardService {
         }
     }
 
-    /**
-     * Count valid stars on a message (excluding author and bots)
-     */
     async countValidStars(message, emoji) {
         const reaction = message.reactions.cache.find(r => r.emoji.name === emoji);
         if (!reaction) return 0;
@@ -411,12 +322,8 @@ class StarboardService {
         }
     }
 
-    /**
-     * Post a message to the starboard
-     */
     async postToStarboard(message, starCount, config) {
         try {
-            // Fetch starboard channel
             if (message.channelId === config.channelId) return null;
             let channelGone = false;
             const starboardChannel = await this.client.channels.fetch(config.channelId).catch(error => {
@@ -427,7 +334,6 @@ class StarboardService {
             // A fetch that failed for any other reason (outage, rate limit) is retried on the next star.
             if (!starboardChannel && !channelGone) return null;
             if (!starboardChannel) {
-                // Channel deleted, disable starboard
                 await dbLog.update('starboardConfig',
                     () => db.update(starboardConfig)
                         .set({ enabled: false })
@@ -437,7 +343,6 @@ class StarboardService {
 
                 this.invalidateCache(message.guild.id);
 
-                // Notify guild owner
                 const owner = await message.guild.fetchOwner().catch(() => null);
                 if (owner) {
                     await owner.send({
@@ -465,10 +370,8 @@ class StarboardService {
                 return null;
             }
 
-            // Create embed
             const embed = this.createStarboardEmbed(message, starCount, config.emoji);
 
-            // Post to starboard
             const starboardMsg = await starboardChannel.send({ embeds: [embed] });
             logger.info(`Posted message ${message.id} to starboard (${starCount} stars)`);
 
@@ -480,9 +383,17 @@ class StarboardService {
         }
     }
 
-    /**
-     * Edit an existing starboard message
-     */
+    async repost(message, starCount, config, operation) {
+        const starboardMessageId = await this.postToStarboard(message, starCount, config);
+        if (!starboardMessageId) return;
+        await dbLog.update('starboardMessages',
+            () => db.update(starboardMessages)
+                .set({ starboardMessageId })
+                .where(eq(starboardMessages.originalMessageId, message.id)),
+            { messageId: message.id, starboardMsgId: starboardMessageId, operation }
+        );
+    }
+
     async editStarboardMessage(message, starCount, starboardMessageId, config) {
         try {
             const starboardChannel = await this.client.channels.fetch(config.channelId).catch(() => null);
@@ -491,21 +402,10 @@ class StarboardService {
             const starboardMsg = await starboardChannel.messages.fetch(starboardMessageId).catch(() => null);
 
             if (!starboardMsg) {
-                // Message deleted, re-post
-                const newMsgId = await this.postToStarboard(message, starCount, config);
-                if (newMsgId) {
-                    // Update DB with new message ID
-                    await dbLog.update('starboardMessages',
-                        () => db.update(starboardMessages)
-                            .set({ starboardMessageId: newMsgId })
-                            .where(eq(starboardMessages.originalMessageId, message.id)),
-                        { messageId: message.id, starboardMsgId: newMsgId, operation: 'recreateDeleted' }
-                    );
-                }
+                await this.repost(message, starCount, config, 'recreateDeleted');
                 return;
             }
 
-            // Update embed
             const embed = this.createStarboardEmbed(message, starCount, config.emoji);
             await starboardMsg.edit({ embeds: [embed] });
 
@@ -514,9 +414,6 @@ class StarboardService {
         }
     }
 
-    /**
-     * Create starboard embed
-     */
     createStarboardEmbed(message, starCount, emoji) {
         const embed = embeds.base(
             `${emoji} ${starCount} | #${message.channel.name}`,
@@ -528,7 +425,6 @@ class StarboardService {
             iconURL: message.author.displayAvatarURL()
         });
 
-        // Add first image if exists
         const attachment = message.attachments.find(att =>
             att.contentType?.startsWith('image/')
         );
@@ -536,7 +432,6 @@ class StarboardService {
             embed.setImage(attachment.url);
         }
 
-        // Jump link
         embed.addFields({
             name: 'Source',
             value: `[Jump to message](${message.url})`
@@ -557,7 +452,6 @@ class StarboardService {
         // Discord requests already sent must settle before shutdown finishes.
         await Promise.allSettled(this.runningUpdates);
 
-        // Clear config cache
         this.configCache.clear();
 
         logger.success('Starboard service cleanup complete');

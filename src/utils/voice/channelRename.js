@@ -25,8 +25,4 @@ async function renameChannel(channel, name, now = Date.now()) {
     }
 }
 
-function clearRenameHistory() {
-    renames.clear();
-}
-
-module.exports = { RENAME_WINDOW_MS, renameChannel, nextRenameAt, clearRenameHistory };
+module.exports = { renameChannel };

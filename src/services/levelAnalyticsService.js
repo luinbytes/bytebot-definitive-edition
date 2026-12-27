@@ -4,6 +4,7 @@ const {
     ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelSelectMenuBuilder,
     MessageFlags, ModalBuilder, PermissionFlagsBits, TextInputBuilder, TextInputStyle
 } = require('discord.js');
+const { escapeXml } = require('./imageManipulationService');
 const { MAX_IMAGE_PIXELS, ProcessingQueue } = require('./mediaService');
 const { ServerPresentationService } = require('./serverPresentationService');
 const config = require('../utils/config');
@@ -11,6 +12,11 @@ const embeds = require('../utils/embeds');
 const { RoleManager } = require('../utils/discordApiUtil');
 const logger = require('../utils/logger');
 
+const PURGE_TABLES = [
+    'member_levels', 'level_configs', 'level_role_rewards', 'level_ignores', 'level_boosts',
+    'level_live_boards', 'level_role_jobs', 'server_daily_metrics', 'analytics_events',
+    'reaction_placements', 'level_voice_sessions', 'member_presence', 'activity_logs'
+];
 const MAX_LEVEL = 999;
 const ANALYTICS_PRUNE_BATCH_SIZE = 1000;
 
@@ -25,8 +31,11 @@ function roleIds(member) {
     return [...(member?.roles?.cache?.keys?.() || [])];
 }
 
-function xml(value) {
-    return String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[char]);
+function assertCanPost(guild, channel) {
+    const required = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks];
+    if (!guild.members.me.permissionsIn(channel).has(required)) {
+        throw new Error('I need View Channel, Send Messages, and Embed Links there.');
+    }
 }
 
 async function sharpCall(pipeline, operation, signal) {
@@ -66,8 +75,6 @@ class LevelAnalyticsService {
         this.confirmations = new Map();
         this.analyticsPrunePromise = null;
         this.closed = false;
-        this.pruneImmediate = null;
-        this.pruneResume = null;
         this.maintenanceTimers = new Set();
         this.scheduleInterval(() => this.pruneConfirmations(), 60000);
         this.processingRoleJobs = false;
@@ -88,8 +95,6 @@ class LevelAnalyticsService {
         this.closed = true;
         for (const timer of this.maintenanceTimers) clearInterval(timer);
         this.maintenanceTimers.clear();
-        clearImmediate(this.pruneImmediate);
-        this.pruneResume?.();
         this.confirmations.clear();
     }
 
@@ -101,18 +106,12 @@ class LevelAnalyticsService {
     }
 
     purgeGuild(guildId) {
-        const tables = [
-            'member_levels', 'level_configs', 'level_role_rewards', 'level_ignores', 'level_boosts',
-            'level_live_boards', 'level_role_jobs', 'server_daily_metrics', 'analytics_events',
-            'reaction_placements', 'level_voice_sessions', 'member_presence', 'activity_logs'
-        ];
-        const result = this.sqlite.transaction(() => {
-            for (const table of tables) this.sqlite.prepare(`DELETE FROM ${table} WHERE guild_id = ?`).run(guildId);
+        this.sqlite.transaction(() => {
+            for (const table of PURGE_TABLES) this.sqlite.prepare(`DELETE FROM ${table} WHERE guild_id = ?`).run(guildId);
         })();
         for (const [key, value] of this.confirmations) {
             if (value.guildId === guildId) this.confirmations.delete(key);
         }
-        return result;
     }
 
     assertRoleMutationAuthority(interaction) {
@@ -160,16 +159,47 @@ class LevelAnalyticsService {
 
     prepareActivityStatement(query, cache = true) {
         if (!cache) return this.sqlite.prepare(query);
-        if (this.activityStatementConnection !== this.sqlite) {
-            this.activityStatements.clear();
-            this.activityStatementConnection = this.sqlite;
-        }
         let statement = this.activityStatements.get(query);
         if (!statement) {
             statement = this.sqlite.prepare(query);
             this.activityStatements.set(query, statement);
         }
         return statement;
+    }
+
+    ensureConfig(guildId, now) {
+        this.prepareActivityStatement(`
+            INSERT OR IGNORE INTO level_configs (guild_id, updated_at) VALUES (?, ?)
+        `).run(guildId, now);
+    }
+
+    ensureMember(guildId, userId, now) {
+        this.prepareActivityStatement(`
+            INSERT OR IGNORE INTO member_levels
+                (guild_id, user_id, xp, level, text_xp, voice_xp,
+                 manual_adjustment, level_floor, message_count, voice_seconds, updated_at)
+            VALUES (?, ?, 0, 0, 0, 0, 0, 0, 0, 0, ?)
+        `).run(guildId, userId, now);
+    }
+
+    /** Adds to one of the member's daily counters and to the matching server total. */
+    bumpDaily(guildId, userId, day, logColumn, metricColumn, amount, now) {
+        this.prepareActivityStatement(`
+            INSERT INTO activity_logs
+                (user_id, guild_id, activity_date, ${logColumn}, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(user_id, guild_id, activity_date) DO UPDATE SET
+                ${logColumn} = ${logColumn} + excluded.${logColumn},
+                updated_at = excluded.updated_at
+        `).run(userId, guildId, day, amount, now);
+        this.prepareActivityStatement(`
+            INSERT INTO server_daily_metrics
+                (guild_id, activity_date, ${metricColumn}, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(guild_id, activity_date) DO UPDATE SET
+                ${metricColumn} = ${metricColumn} + excluded.${metricColumn},
+                updated_at = excluded.updated_at
+        `).run(guildId, day, amount, now);
     }
 
     recordMessage(message) {
@@ -190,31 +220,9 @@ class LevelAnalyticsService {
             `).run(guildId, message.id, now);
             if (!inserted.changes) return { accepted: false, duplicate: true, xpAwarded: 0 };
 
-            this.prepareActivityStatement(`
-                INSERT INTO server_daily_metrics
-                    (guild_id, activity_date, message_count, updated_at)
-                VALUES (?, ?, 1, ?)
-                ON CONFLICT(guild_id, activity_date) DO UPDATE SET
-                    message_count = message_count + 1,
-                    updated_at = excluded.updated_at
-            `).run(guildId, day, now);
-            this.prepareActivityStatement(`
-                INSERT INTO activity_logs
-                    (user_id, guild_id, activity_date, message_count, updated_at)
-                VALUES (?, ?, ?, 1, ?)
-                ON CONFLICT(user_id, guild_id, activity_date) DO UPDATE SET
-                    message_count = message_count + 1,
-                    updated_at = excluded.updated_at
-            `).run(userId, guildId, day, now);
-            this.prepareActivityStatement(`
-                INSERT OR IGNORE INTO level_configs (guild_id, updated_at) VALUES (?, ?)
-            `).run(guildId, now);
-            this.prepareActivityStatement(`
-                INSERT OR IGNORE INTO member_levels
-                    (guild_id, user_id, xp, level, text_xp, voice_xp,
-                     manual_adjustment, level_floor, message_count, voice_seconds, updated_at)
-                VALUES (?, ?, 0, 0, 0, 0, 0, 0, 0, 0, ?)
-            `).run(guildId, userId, now);
+            this.bumpDaily(guildId, userId, day, 'message_count', 'message_count', 1, now);
+            this.ensureConfig(guildId, now);
+            this.ensureMember(guildId, userId, now);
 
             const config = this.prepareActivityStatement(`
                 SELECT text_enabled, text_cooldown_seconds, base_multiplier FROM level_configs WHERE guild_id = ?
@@ -257,31 +265,38 @@ class LevelAnalyticsService {
         })();
     }
 
+    isIgnored(guildId, channelId, roles) {
+        const role = roles.length ? `target_type = 'role' AND target_id IN (${roles.map(() => '?').join(',')})` : '';
+        // Each statement varies by role count, so only common counts are cached to keep the cache bounded.
+        // Separate lookups keep both branches on the composite ignore index.
+        return Boolean(this.prepareActivityStatement(`
+            SELECT 1 FROM level_ignores WHERE guild_id = ? AND target_type = 'channel' AND target_id = ?
+            ${role ? `UNION ALL SELECT 1 FROM level_ignores WHERE guild_id = ? AND ${role}` : ''}
+            LIMIT 1
+        `, roles.length <= 16).get(guildId, channelId, ...(role ? [guildId, ...roles] : [])));
+    }
+
+    /** The highest boost for the channel or any of the roles, never below 1. */
+    targetMultiplier(guildId, channelId, roles) {
+        const role = roles.length ? `OR (target_type = 'role' AND target_id IN (${roles.map(() => '?').join(',')}))` : '';
+        const boost = this.prepareActivityStatement(`
+            SELECT MAX(multiplier) AS multiplier FROM level_boosts
+            WHERE guild_id = ? AND ((target_type = 'channel' AND target_id = ?) ${role})
+        `, roles.length <= 16).get(guildId, channelId, ...roles);
+        return Math.max(1, boost.multiplier ?? 1);
+    }
+
     messageXp(message, day, baseMultiplier) {
         const guildId = message.guild.id;
         const userId = message.author.id;
         const roles = roleIds(message.member);
-        const channel = "target_type = 'channel' AND target_id = ?";
-        const role = roles.length ? `target_type = 'role' AND target_id IN (${roles.map(() => '?').join(',')})` : '';
-        // Each statement varies by role count. Cache common counts and keep the cache bounded.
-        const cache = roles.length <= 16;
-        // Separate lookups keep both branches on the composite ignore index.
-        const ignored = this.prepareActivityStatement(`
-            SELECT 1 FROM level_ignores WHERE guild_id = ? AND ${channel}
-            ${role ? `UNION ALL SELECT 1 FROM level_ignores WHERE guild_id = ? AND ${role}` : ''}
-            LIMIT 1
-        `, cache).get(guildId, message.channelId, ...(role ? [guildId, ...roles] : []));
-        if (ignored) return 0;
+        if (this.isIgnored(guildId, message.channelId, roles)) return 0;
 
         const daily = this.prepareActivityStatement(`
             SELECT text_xp_awarded FROM activity_logs
             WHERE user_id = ? AND guild_id = ? AND activity_date = ?
         `).get(userId, guildId, day);
-        const boost = this.prepareActivityStatement(`
-            SELECT MAX(multiplier) AS multiplier FROM level_boosts
-            WHERE guild_id = ? AND ((${channel}) ${role ? `OR (${role})` : ''})
-        `, cache).get(guildId, message.channelId, ...roles);
-        const targetMultiplier = Math.max(1, boost.multiplier ?? 1);
+        const targetMultiplier = this.targetMultiplier(guildId, message.channelId, roles);
         const calculated = Math.floor(20 * Math.min(10, baseMultiplier * targetMultiplier));
         return Math.min(calculated, Math.max(0, 20_000 - daily.text_xp_awarded));
     }
@@ -312,22 +327,7 @@ class LevelAnalyticsService {
             `).run(guildId, messageId, user.id, emoji, now);
             if (!inserted.changes) return { accepted: false, counted: false };
 
-            this.prepareActivityStatement(`
-                INSERT INTO activity_logs
-                    (user_id, guild_id, activity_date, reactions_given, updated_at)
-                VALUES (?, ?, ?, 1, ?)
-                ON CONFLICT(user_id, guild_id, activity_date) DO UPDATE SET
-                    reactions_given = reactions_given + 1,
-                    updated_at = excluded.updated_at
-            `).run(user.id, guildId, day, now);
-            this.prepareActivityStatement(`
-                INSERT INTO server_daily_metrics
-                    (guild_id, activity_date, reaction_count, updated_at)
-                VALUES (?, ?, 1, ?)
-                ON CONFLICT(guild_id, activity_date) DO UPDATE SET
-                    reaction_count = reaction_count + 1,
-                    updated_at = excluded.updated_at
-            `).run(guildId, day, now);
+            this.bumpDaily(guildId, user.id, day, 'reactions_given', 'reaction_count', 1, now);
             return { accepted: true, counted: true };
         })();
     }
@@ -433,10 +433,6 @@ class LevelAnalyticsService {
         })();
     }
 
-    snapshotGuild(guild) {
-        return this.reconcileGuild(guild);
-    }
-
     reconcileVoiceState(oldState, newState) {
         const guild = newState?.guild || oldState?.guild;
         if (!guild?.id) return { settledSeconds: 0, xpAwarded: 0 };
@@ -449,25 +445,16 @@ class LevelAnalyticsService {
             .filter(state => state.channelId && !state.member?.user?.bot && channelIds.includes(state.channelId));
 
         return this.sqlite.transaction(() => {
-            this.sqlite.prepare(`INSERT OR IGNORE INTO level_configs (guild_id, updated_at) VALUES (?, ?)`)
-                .run(guild.id, now);
+            this.ensureConfig(guild.id, now);
             const config = this.sqlite.prepare(`SELECT * FROM level_configs WHERE guild_id = ?`).get(guild.id);
             const peers = new Map();
             for (const state of states) peers.set(state.channelId, (peers.get(state.channelId) || 0) + 1);
             const desired = new Map(states.map(state => {
-                const roles = roleIds(state.member);
-                const ignoredChannel = this.sqlite.prepare(`
-                    SELECT 1 FROM level_ignores WHERE guild_id = ? AND target_type = 'channel' AND target_id = ?
-                `).get(guild.id, state.channelId);
-                const ignoredRole = roles.length && this.sqlite.prepare(`
-                    SELECT 1 FROM level_ignores WHERE guild_id = ? AND target_type = 'role'
-                      AND target_id IN (${roles.map(() => '?').join(',')}) LIMIT 1
-                `).get(guild.id, ...roles);
                 return [state.member.id, {
                     state,
                     eligible: Boolean(config.voice_enabled && !state.mute && !state.deaf
-                        && !ignoredChannel && !ignoredRole
-                        && (!config.antiafk_enabled || peers.get(state.channelId) > 1))
+                        && (!config.antiafk_enabled || peers.get(state.channelId) > 1)
+                        && !this.isIgnored(guild.id, state.channelId, roleIds(state.member)))
                 }];
             }));
             let settledSeconds = 0;
@@ -479,7 +466,6 @@ class LevelAnalyticsService {
                   AND (user_id = ? OR channel_id IN (SELECT value FROM json_each(?)))
             `).all(guild.id, movedUserId, JSON.stringify(channelIds));
             for (const session of sessions) {
-                let remainder = session.remainder_seconds;
                 let sessionAwarded = session.awarded_xp;
                 let eligibleSeconds = session.eligible_seconds;
                 let xpSecondsConsumed = session.xp_seconds_consumed;
@@ -489,60 +475,30 @@ class LevelAnalyticsService {
                         settledSeconds += seconds;
                         eligibleSeconds += seconds;
                         for (const segment of utcSegments(session.last_observed_at, seconds)) {
-                            this.sqlite.prepare(`
-                                INSERT INTO activity_logs
-                                    (user_id, guild_id, activity_date, voice_seconds, updated_at)
-                                VALUES (?, ?, ?, ?, ?)
-                                ON CONFLICT(user_id, guild_id, activity_date) DO UPDATE SET
-                                    voice_seconds = voice_seconds + excluded.voice_seconds,
-                                    updated_at = excluded.updated_at
-                            `).run(session.user_id, guild.id, segment.day, segment.seconds, now);
+                            this.bumpDaily(guild.id, session.user_id, segment.day, 'voice_seconds', 'voice_seconds', segment.seconds, now);
                             this.sqlite.prepare(`
                                 UPDATE activity_logs SET voice_minutes = CAST(voice_seconds / 60 AS INTEGER)
                                 WHERE user_id = ? AND guild_id = ? AND activity_date = ?
                             `).run(session.user_id, guild.id, segment.day);
-                            this.sqlite.prepare(`
-                                INSERT INTO server_daily_metrics
-                                    (guild_id, activity_date, voice_seconds, updated_at)
-                                VALUES (?, ?, ?, ?)
-                                ON CONFLICT(guild_id, activity_date) DO UPDATE SET
-                                    voice_seconds = voice_seconds + excluded.voice_seconds,
-                                    updated_at = excluded.updated_at
-                            `).run(guild.id, segment.day, segment.seconds, now);
                         }
 
                         const active = desired.get(session.user_id)?.state;
                         const observedMember = active?.member
                             || (oldState?.member?.id === session.user_id ? oldState.member : null);
-                        const roles = roleIds(observedMember);
-                        const targets = [['channel', session.channel_id], ...roles.map(id => ['role', id])];
-                        let targetMultiplier = 1;
-                        for (const [type, id] of targets) {
-                            const boost = this.sqlite.prepare(`
-                                SELECT multiplier FROM level_boosts
-                                WHERE guild_id = ? AND target_type = ? AND target_id = ?
-                            `).get(guild.id, type, id);
-                            if (boost) targetMultiplier = Math.max(targetMultiplier, boost.multiplier);
-                        }
+                        const targetMultiplier = this.targetMultiplier(guild.id, session.channel_id, roleIds(observedMember));
                         const earnedSeconds = eligibleSeconds >= config.voice_min_seconds
                             ? Math.floor(eligibleSeconds / 60) * 60
                             : 0;
                         const newXpSeconds = Math.max(0, earnedSeconds - xpSecondsConsumed);
                         const completeMinutes = newXpSeconds / 60;
                         xpSecondsConsumed += newXpSeconds;
-                        remainder = eligibleSeconds % 60;
                         const calculated = Math.floor(completeMinutes * config.voice_xp_per_minute
                             * Math.min(10, config.base_multiplier * targetMultiplier));
                         const award = Math.min(calculated, Math.max(0, config.voice_session_xp_cap - sessionAwarded));
                         sessionAwarded += award;
                         xpAwarded += award;
 
-                        this.sqlite.prepare(`
-                            INSERT OR IGNORE INTO member_levels
-                                (guild_id, user_id, xp, level, text_xp, voice_xp,
-                                 manual_adjustment, level_floor, message_count, voice_seconds, updated_at)
-                            VALUES (?, ?, 0, 0, 0, 0, 0, 0, 0, 0, ?)
-                        `).run(guild.id, session.user_id, now);
+                        this.ensureMember(guild.id, session.user_id, now);
                         const member = this.sqlite.prepare(`
                             SELECT * FROM member_levels WHERE guild_id = ? AND user_id = ?
                         `).get(guild.id, session.user_id);
@@ -569,17 +525,16 @@ class LevelAnalyticsService {
                     continue;
                 }
                 if (next.state.channelId !== session.channel_id) {
-                    remainder = 0;
                     sessionAwarded = 0;
                     eligibleSeconds = 0;
                     xpSecondsConsumed = 0;
                 }
                 this.sqlite.prepare(`
                     UPDATE level_voice_sessions SET channel_id = ?, eligible_since = ?,
-                        last_observed_at = ?, remainder_seconds = ?, awarded_xp = ?,
+                        last_observed_at = ?, awarded_xp = ?,
                         eligible_seconds = ?, xp_seconds_consumed = ?
                     WHERE guild_id = ? AND user_id = ?
-                `).run(next.state.channelId, next.eligible ? now : null, now, remainder,
+                `).run(next.state.channelId, next.eligible ? now : null, now,
                     sessionAwarded, eligibleSeconds, xpSecondsConsumed, guild.id, session.user_id);
                 desired.delete(session.user_id);
             }
@@ -597,17 +552,16 @@ class LevelAnalyticsService {
     }
 
     async reconcileStartup(client) {
-        const results = [];
         const failures = [];
         for (const guild of client.guilds.cache.values()) {
             try {
                 await guild.members.fetch();
-                results.push({ guildId: guild.id, ...this.reconcileGuild(guild) });
+                this.reconcileGuild(guild);
             } catch (error) {
                 failures.push({ guildId: guild.id, error: error.message });
             }
         }
-        return { results, failures };
+        return { failures };
     }
 
     memberRow(guildId, userId) {
@@ -644,7 +598,7 @@ class LevelAnalyticsService {
         const overlay = Buffer.from(`<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
             <rect width="100%" height="100%" fill="#0b0c10" fill-opacity="0.68"/>
             <circle cx="${avatarX + avatarSize / 2}" cy="${avatarY + avatarSize / 2}" r="${avatarSize / 2 + border / 2}" fill="none" stroke="${accent}" stroke-width="${border}"/>
-            <text x="${textX}" y="70" fill="white" font-size="32" font-family="sans-serif" font-weight="700">${xml(member?.displayName || user.username || user.id)}</text>
+            <text x="${textX}" y="70" fill="white" font-size="32" font-family="sans-serif" font-weight="700">${escapeXml(member?.displayName || user.username || user.id)}</text>
             <text x="${textX}" y="112" fill="${accent}" font-size="24" font-family="sans-serif">Rank #${this.memberRank(guild.id, row)} · Level ${row.level}</text>
             <text x="${textX}" y="150" fill="#d8dbe2" font-size="20" font-family="sans-serif">${row.xp} / ${nextXp} XP</text>
             <rect x="${textX}" y="172" width="${barWidth}" height="18" rx="9" fill="#30343d"/>
@@ -761,12 +715,7 @@ class LevelAnalyticsService {
                 const removed = this.pruneAnalytics();
                 for (const table of Object.keys(total)) total[table] += removed[table];
                 if (Object.values(removed).every(count => count < ANALYTICS_PRUNE_BATCH_SIZE)) return total;
-                await new Promise(resolve => {
-                    this.pruneResume = resolve;
-                    this.pruneImmediate = setImmediate(resolve);
-                });
-                this.pruneResume = null;
-                this.pruneImmediate = null;
+                await new Promise(resolve => setImmediate(resolve));
             }
             return total;
         }).finally(() => {
@@ -890,6 +839,44 @@ class LevelAnalyticsService {
         return Boolean(add.length || remove.length);
     }
 
+    setAwardMessage(interaction, script) {
+        if ([...script].length > 2000) throw new Error('Message must be 2000 characters or less.');
+        if (!this.client?.richContentService) throw new Error('Rich content service is unavailable.');
+        this.client.richContentService.renderLevel(script, {
+            guild: interaction.guild, member: interaction.member, user: interaction.user,
+            level: { current: 1, next: 2, rank: 1, xp: 100, nextXp: 400 }
+        });
+        this.sqlite.prepare(`
+            INSERT INTO level_configs (guild_id, award_message, message_enabled, updated_at)
+            VALUES (?, ?, 1, ?)
+            ON CONFLICT(guild_id) DO UPDATE SET award_message = excluded.award_message,
+                message_enabled = 1, updated_at = excluded.updated_at
+        `).run(interaction.guildId, script, this.now());
+    }
+
+    addReward(guildId, level, roleId) {
+        const count = this.sqlite.prepare(`SELECT COUNT(*) AS count FROM level_role_rewards WHERE guild_id = ?`)
+            .get(guildId).count;
+        const existing = this.sqlite.prepare(`SELECT role_id FROM level_role_rewards WHERE guild_id = ? AND level = ?`)
+            .get(guildId, level);
+        if (!existing && count >= 50) throw new Error('A server can configure at most 50 level rewards.');
+        if (existing && existing.role_id !== roleId) throw new Error('Remove the existing reward for that level first.');
+        this.sqlite.prepare(`
+            INSERT INTO level_role_rewards (guild_id, level, role_id, created_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(guild_id, level) DO UPDATE SET role_id = excluded.role_id
+        `).run(guildId, level, roleId, this.now());
+    }
+
+    async removeReward(guild, level, roleId) {
+        const configured = this.sqlite.prepare(`SELECT 1 FROM level_role_rewards WHERE guild_id = ? AND level = ? AND role_id = ?`)
+            .get(guild.id, level, roleId);
+        const affected = configured ? await this.removeRewardRole(guild, roleId) : [];
+        this.sqlite.prepare(`DELETE FROM level_role_rewards WHERE guild_id = ? AND level = ? AND role_id = ?`)
+            .run(guild.id, level, roleId);
+        for (const member of affected) await this.reconcileMemberRoles(member);
+    }
+
     async removeRewardRole(guild, roleId) {
         const role = guild.roles.cache.get(roleId);
         const bot = guild.members.me;
@@ -1001,31 +988,19 @@ class LevelAnalyticsService {
                 throw new Error('That confirmation has expired or is not yours.');
             }
             const acknowledged = await this.acknowledgeUpdate(interaction);
-            await this.assertRbac(interaction, 'reset', confirmation.scope === 'all' ? 'all' : 'user');
+            await this.assertRbac(interaction, 'reset', 'all');
             if (decision === 'cancel') return this.update(interaction, this.response('Level Reset', 'Reset cancelled.', { components: [] }), acknowledged);
             if (!interaction.member.permissions.has(PermissionFlagsBits.ManageGuild)) throw new Error('You need Manage Server to reset XP.');
             this.assertRoleMutationAuthority(interaction);
             this.sqlite.transaction(() => {
-                if (confirmation.scope === 'all') {
-                    const users = this.sqlite.prepare(`SELECT user_id FROM member_levels WHERE guild_id = ?`)
-                        .all(interaction.guildId);
-                    for (const { user_id } of users) this.enqueueRoleReconcile(interaction.guildId, user_id);
-                    this.sqlite.prepare(`DELETE FROM member_levels WHERE guild_id = ?`).run(interaction.guildId);
-                    this.sqlite.prepare(`DELETE FROM level_voice_sessions WHERE guild_id = ?`).run(interaction.guildId);
-                } else {
-                    this.enqueueRoleReconcile(interaction.guildId, confirmation.userId);
-                    this.sqlite.prepare(`DELETE FROM member_levels WHERE guild_id = ? AND user_id = ?`)
-                        .run(interaction.guildId, confirmation.userId);
-                    this.sqlite.prepare(`DELETE FROM level_voice_sessions WHERE guild_id = ? AND user_id = ?`)
-                        .run(interaction.guildId, confirmation.userId);
-                }
+                const users = this.sqlite.prepare(`SELECT user_id FROM member_levels WHERE guild_id = ?`)
+                    .all(interaction.guildId);
+                for (const { user_id } of users) this.enqueueRoleReconcile(interaction.guildId, user_id);
+                this.sqlite.prepare(`DELETE FROM member_levels WHERE guild_id = ?`).run(interaction.guildId);
+                this.sqlite.prepare(`DELETE FROM level_voice_sessions WHERE guild_id = ?`).run(interaction.guildId);
             })();
-            const members = confirmation.scope === 'all'
-                ? await interaction.guild.members.fetch()
-                : [await interaction.guild.members.fetch(confirmation.userId).catch(() => null)];
-            for (const member of members.values()) if (member && !member.user.bot) await this.reconcileMemberRoles(member);
-            return this.update(interaction, this.response('Level Reset', confirmation.scope === 'all'
-                ? 'All XP has been reset for this server' : `XP has been reset for <@${confirmation.userId}>`, { components: [] }), acknowledged);
+            for (const member of (await interaction.guild.members.fetch()).values()) if (!member.user.bot) await this.reconcileMemberRoles(member);
+            return this.update(interaction, this.response('Level Reset', 'All XP has been reset for this server', { components: [] }), acknowledged);
         }
         const [, area, action, actorId] = interaction.customId.split(':');
         if (area !== 'setup' || actorId !== interaction.user.id || !interaction.guildId) {
@@ -1035,21 +1010,13 @@ class LevelAnalyticsService {
         if (!interaction.member.permissions.has(PermissionFlagsBits.ManageGuild)) {
             throw new Error('You need Manage Server to use level setup.');
         }
-        this.sqlite.prepare(`INSERT OR IGNORE INTO level_configs (guild_id, updated_at) VALUES (?, ?)`)
-            .run(interaction.guildId, this.now());
+        this.ensureConfig(interaction.guildId, this.now());
         if (interaction.isModalSubmit()) {
             const acknowledged = action === 'role-remove'
                 ? await this.acknowledge(interaction, [MessageFlags.Ephemeral])
                 : false;
             if (action === 'message') {
-                const script = interaction.fields.getTextInputValue('script');
-                if ([...script].length > 2000) throw new Error('Message must be 2000 characters or less.');
-                this.client.richContentService.renderLevel(script, {
-                    guild: interaction.guild, member: interaction.member, user: interaction.user,
-                    level: { current: 1, next: 2, rank: 1, xp: 100, nextXp: 400 }
-                });
-                this.sqlite.prepare(`UPDATE level_configs SET award_message = ?, message_enabled = 1, updated_at = ? WHERE guild_id = ?`)
-                    .run(script, this.now(), interaction.guildId);
+                this.setAwardMessage(interaction, interaction.fields.getTextInputValue('script'));
             } else if (action === 'rules') {
                 const rate = Number(interaction.fields.getTextInputValue('rate'));
                 const voiceXp = Number(interaction.fields.getTextInputValue('voice_xp'));
@@ -1075,20 +1042,9 @@ class LevelAnalyticsService {
                     || bot.roles.highest.comparePositionTo(role) <= 0
                     || interaction.member.roles.highest.comparePositionTo(role) <= 0) throw new Error('That role is above the manageable hierarchy.');
                 if (action === 'role-remove') {
-                    const configured = this.sqlite.prepare(`SELECT 1 FROM level_role_rewards WHERE guild_id = ? AND level = ? AND role_id = ?`)
-                        .get(interaction.guildId, level, role.id);
-                    const affected = configured ? await this.removeRewardRole(interaction.guild, role.id) : [];
-                    this.sqlite.prepare(`DELETE FROM level_role_rewards WHERE guild_id = ? AND level = ? AND role_id = ?`)
-                        .run(interaction.guildId, level, role.id);
-                    for (const member of affected) await this.reconcileMemberRoles(member);
+                    await this.removeReward(interaction.guild, level, role.id);
                 } else {
-                    const count = this.sqlite.prepare(`SELECT COUNT(*) AS count FROM level_role_rewards WHERE guild_id = ?`).get(interaction.guildId).count;
-                    const prior = this.sqlite.prepare(`SELECT role_id FROM level_role_rewards WHERE guild_id = ? AND level = ?`).get(interaction.guildId, level);
-                    if (count >= 50 && !prior) throw new Error('A server can configure at most 50 level rewards.');
-                    if (prior && prior.role_id !== role.id) throw new Error('Remove the existing reward for that level first.');
-                    this.sqlite.prepare(`INSERT INTO level_role_rewards (guild_id, level, role_id, created_at) VALUES (?, ?, ?, ?)
-                        ON CONFLICT(guild_id, level) DO UPDATE SET role_id = excluded.role_id`)
-                        .run(interaction.guildId, level, role.id, this.now());
+                    this.addReward(interaction.guildId, level, role.id);
                 }
             }
             return this.send(interaction, this.response('Level Setup', 'Level setup updated.', {
@@ -1097,10 +1053,7 @@ class LevelAnalyticsService {
         }
         if (interaction.isChannelSelectMenu()) {
             const channel = interaction.channels.first();
-            const permissions = interaction.guild.members.me.permissionsIn(channel);
-            if (!permissions.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks])) {
-                throw new Error('I need View Channel, Send Messages, and Embed Links there.');
-            }
+            assertCanPost(interaction.guild, channel);
             this.sqlite.prepare(`UPDATE level_configs SET award_channel_id = ?, updated_at = ? WHERE guild_id = ?`)
                 .run(channel.id, this.now(), interaction.guildId);
             return interaction.update(this.setupPayload(interaction.guildId, actorId, 'settings'));
@@ -1144,7 +1097,7 @@ class LevelAnalyticsService {
                 .run(this.now(), interaction.guildId);
             return interaction.update(this.setupPayload(interaction.guildId, actorId, 'settings'));
         }
-        if (action === 'reset') return this.beginReset(interaction, 'all');
+        if (action === 'reset') return this.beginReset(interaction);
         if (action === 'cancel') return interaction.update(this.response('Level Setup', 'Level setup closed.', { components: [] }));
         return interaction.update(this.setupPayload(interaction.guildId, actorId, action));
     }
@@ -1164,24 +1117,22 @@ class LevelAnalyticsService {
         if (!allowed) throw new Error('This levels action is disabled for you here.');
     }
 
-    beginReset(interaction, scope, userId = null) {
+    beginReset(interaction) {
         for (const [key, value] of this.confirmations) {
             if (value.expiresAt < this.now()
-                || (value.guildId === interaction.guildId && value.actorId === interaction.user.id && value.scope === scope)) {
+                || (value.guildId === interaction.guildId && value.actorId === interaction.user.id)) {
                 this.confirmations.delete(key);
             }
         }
         const token = crypto.randomBytes(8).toString('hex');
         this.confirmations.set(token, {
-            guildId: interaction.guildId, actorId: interaction.user.id, scope, userId,
+            guildId: interaction.guildId, actorId: interaction.user.id,
             expiresAt: this.now() + 10 * 60 * 1000
         });
-        const warning = scope === 'all'
-            ? '**WARNING:** This will delete **ALL** text and voice XP data for this server. This action **cannot be undone**.\n\nAre you sure you want to continue?'
-            : `Reset all XP for <@${userId}>?`;
+        const warning = '**WARNING:** This will delete **ALL** text and voice XP data for this server. This action **cannot be undone**.\n\nAre you sure you want to continue?';
         return interaction.reply(this.response('Confirm Level Reset', warning, {
             components: [new ActionRowBuilder().addComponents(
-                new ButtonBuilder().setCustomId(`levels:confirm:${token}`).setLabel(scope === 'all' ? 'Yes, Reset All XP' : 'Confirm Reset').setStyle(ButtonStyle.Danger),
+                new ButtonBuilder().setCustomId(`levels:confirm:${token}`).setLabel('Yes, Reset All XP').setStyle(ButtonStyle.Danger),
                 new ButtonBuilder().setCustomId(`levels:cancel:${token}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary)
             )], flags: [MessageFlags.Ephemeral]
         }));
@@ -1204,7 +1155,6 @@ class LevelAnalyticsService {
                     || await interaction.guild.members.fetch(user.id).catch(() => null);
                 return this.send(interaction, {
                     ...await this.rankCard(user, member, interaction.guild),
-                    ...(!acknowledged && { flags: privateReply ? [MessageFlags.Ephemeral] : [] })
                 }, acknowledged);
             }
             const page = interaction.options.getInteger?.('page') || 1;
@@ -1233,8 +1183,7 @@ class LevelAnalyticsService {
             if (!interaction.member.permissions.has(PermissionFlagsBits.ManageGuild)) {
                 throw new Error('You need Manage Server to use level setup.');
             }
-            this.sqlite.prepare(`INSERT OR IGNORE INTO level_configs (guild_id, updated_at) VALUES (?, ?)`)
-                .run(interaction.guildId, this.now());
+            this.ensureConfig(interaction.guildId, this.now());
             return interaction.reply({
                 ...this.setupPayload(interaction.guildId, interaction.user.id),
                 flags: [MessageFlags.Ephemeral]
@@ -1253,8 +1202,7 @@ class LevelAnalyticsService {
             if (switches[action]) {
                 const enabled = interaction.options.getBoolean('enabled', true);
                 const now = this.now();
-                this.sqlite.prepare(`INSERT OR IGNORE INTO level_configs (guild_id, updated_at) VALUES (?, ?)`)
-                    .run(interaction.guildId, now);
+                this.ensureConfig(interaction.guildId, now);
                 const [column, label] = switches[action];
                 this.sqlite.prepare(`UPDATE level_configs SET ${column} = ?, updated_at = ? WHERE guild_id = ?`)
                     .run(enabled ? 1 : 0, now, interaction.guildId);
@@ -1264,12 +1212,7 @@ class LevelAnalyticsService {
             }
             if (action === 'channel') {
                 const channel = interaction.options.getChannel('channel', true);
-                const botPermissions = interaction.guild.members.me.permissionsIn(channel);
-                if (!botPermissions.has([
-                    PermissionFlagsBits.ViewChannel,
-                    PermissionFlagsBits.SendMessages,
-                    PermissionFlagsBits.EmbedLinks
-                ])) throw new Error('I need View Channel, Send Messages, and Embed Links in the award channel.');
+                assertCanPost(interaction.guild, channel);
                 const now = this.now();
                 this.sqlite.prepare(`
                     INSERT INTO level_configs (guild_id, award_channel_id, updated_at)
@@ -1380,10 +1323,7 @@ class LevelAnalyticsService {
                         flags: [MessageFlags.Ephemeral]
                     }));
                 }
-                const permissions = interaction.guild.members.me.permissionsIn(channel);
-                if (!permissions.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks])) {
-                    throw new Error('I need View Channel, Send Messages, and Embed Links there.');
-                }
+                assertCanPost(interaction.guild, channel);
                 const acknowledged = await this.acknowledge(interaction, [MessageFlags.Ephemeral]);
                 this.sqlite.prepare(`
                     UPDATE level_live_boards SET message_id = NULL, create_status = 'active',
@@ -1394,10 +1334,7 @@ class LevelAnalyticsService {
                 return this.send(interaction, this.response('Live Board Recovered', `Created a replacement **${metric}** board in <#${channel.id}>.`), acknowledged);
             }
             const channel = interaction.options.getChannel('channel') || interaction.channel;
-            const permissions = interaction.guild.members.me.permissionsIn(channel);
-            if (!permissions.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks])) {
-                throw new Error('I need View Channel, Send Messages, and Embed Links there.');
-            }
+            assertCanPost(interaction.guild, channel);
             const acknowledged = await this.acknowledge(interaction, [MessageFlags.Ephemeral]);
             const token = this.liveBoardToken(interaction.guildId, channel.id, action);
             this.sqlite.prepare(`
@@ -1410,9 +1347,7 @@ class LevelAnalyticsService {
                 WHERE guild_id = ? AND channel_id = ? AND metric = ?
             `).get(interaction.guildId, channel.id, action);
             await this.deliverLiveBoard(existing, channel);
-            return this.send(interaction, this.response('Live Leaderboard', `Live ${action} XP leaderboard created in <#${channel.id}>.`, {
-                ...(!acknowledged && { flags: [MessageFlags.Ephemeral] })
-            }), acknowledged);
+            return this.send(interaction, this.response('Live Leaderboard', `Live ${action} XP leaderboard created in <#${channel.id}>.`), acknowledged);
         }
         if (group === 'reward') {
             if (!interaction.member.permissions.has(PermissionFlagsBits.ManageGuild)
@@ -1425,8 +1360,7 @@ class LevelAnalyticsService {
             }
             if (action === 'stack') {
                 const enabled = interaction.options.getString('mode', true) === 'on';
-                this.sqlite.prepare(`INSERT OR IGNORE INTO level_configs (guild_id, updated_at) VALUES (?, ?)`)
-                    .run(interaction.guildId, this.now());
+                this.ensureConfig(interaction.guildId, this.now());
                 this.sqlite.prepare(`UPDATE level_configs SET stack_roles = ?, updated_at = ? WHERE guild_id = ?`)
                     .run(enabled ? 1 : 0, this.now(), interaction.guildId);
                 return interaction.reply(this.response('Level Roles', `Stacking of level roles has been **${enabled ? 'enabled' : 'disabled'}**.`, {
@@ -1443,9 +1377,7 @@ class LevelAnalyticsService {
                         count += 1;
                     }
                 }
-                return this.send(interaction, this.response('Level Roles Synced', `Synced level roles for **${count}** members.`, {
-                    ...(!acknowledged && { flags: [MessageFlags.Ephemeral] })
-                }), acknowledged);
+                return this.send(interaction, this.response('Level Roles Synced', `Synced level roles for **${count}** members.`), acknowledged);
             }
             const role = interaction.options.getRole('role', true);
             const level = interaction.options.getInteger('level', true);
@@ -1455,31 +1387,14 @@ class LevelAnalyticsService {
                 throw new Error('That role must be below both your highest role and mine.');
             }
             if (action === 'add') {
-                const count = this.sqlite.prepare(`SELECT COUNT(*) AS count FROM level_role_rewards WHERE guild_id = ?`)
-                    .get(interaction.guildId).count;
-                const existing = this.sqlite.prepare(`SELECT role_id FROM level_role_rewards WHERE guild_id = ? AND level = ?`)
-                    .get(interaction.guildId, level);
-                if (!existing && count >= 50) throw new Error('A server can configure at most 50 level rewards.');
-                if (existing && existing.role_id !== role.id) throw new Error('Remove the existing reward for that level first.');
-                this.sqlite.prepare(`
-                    INSERT INTO level_role_rewards (guild_id, level, role_id, created_at)
-                    VALUES (?, ?, ?, ?)
-                    ON CONFLICT(guild_id, level) DO UPDATE SET role_id = excluded.role_id
-                `).run(interaction.guildId, level, role.id, this.now());
+                this.addReward(interaction.guildId, level, role.id);
                 return interaction.reply(this.response('Level Reward Added', `Added <@&${role.id}> as reward for level **${level}**.`, {
                     flags: [MessageFlags.Ephemeral]
                 }));
             }
             const acknowledged = await this.acknowledge(interaction, [MessageFlags.Ephemeral]);
-            const configured = this.sqlite.prepare(`SELECT 1 FROM level_role_rewards WHERE guild_id = ? AND level = ? AND role_id = ?`)
-                .get(interaction.guildId, level, role.id);
-            const affected = configured ? await this.removeRewardRole(interaction.guild, role.id) : [];
-            this.sqlite.prepare(`DELETE FROM level_role_rewards WHERE guild_id = ? AND level = ? AND role_id = ?`)
-                .run(interaction.guildId, level, role.id);
-            for (const member of affected) await this.reconcileMemberRoles(member);
-            return this.send(interaction, this.response('Level Reward Removed', `Removed level role configuration for level **${level}**.`, {
-                ...(!acknowledged && { flags: [MessageFlags.Ephemeral] })
-            }), acknowledged);
+            await this.removeReward(interaction.guild, level, role.id);
+            return this.send(interaction, this.response('Level Reward Removed', `Removed level role configuration for level **${level}**.`), acknowledged);
         }
         if (group === 'ignore') {
             if (!interaction.member.permissions.has(PermissionFlagsBits.ManageGuild)) {
@@ -1528,27 +1443,14 @@ class LevelAnalyticsService {
                 return interaction.reply(this.response('Level-up Message', content, { flags: [MessageFlags.Ephemeral] }));
             }
             if (action === 'disable') {
-                this.sqlite.prepare(`INSERT OR IGNORE INTO level_configs (guild_id, updated_at) VALUES (?, ?)`)
-                    .run(interaction.guildId, this.now());
+                this.ensureConfig(interaction.guildId, this.now());
                 this.sqlite.prepare(`UPDATE level_configs SET message_enabled = 0, updated_at = ? WHERE guild_id = ?`)
                     .run(this.now(), interaction.guildId);
                 return interaction.reply(this.response('Level-up Message', 'Level up messages are currently **disabled** for this server.', {
                     flags: [MessageFlags.Ephemeral]
                 }));
             }
-            const script = interaction.options.getString('script', true);
-            if ([...script].length > 2000) throw new Error('Message must be 2000 characters or less.');
-            if (!this.client?.richContentService) throw new Error('Rich content service is unavailable.');
-            this.client.richContentService.renderLevel(script, {
-                guild: interaction.guild, member: interaction.member, user: interaction.user,
-                level: { current: 1, next: 2, rank: 1, xp: 100, nextXp: 400 }
-            });
-            this.sqlite.prepare(`
-                INSERT INTO level_configs (guild_id, award_message, message_enabled, updated_at)
-                VALUES (?, ?, 1, ?)
-                ON CONFLICT(guild_id) DO UPDATE SET award_message = excluded.award_message,
-                    message_enabled = 1, updated_at = excluded.updated_at
-            `).run(interaction.guildId, script, this.now());
+            this.setAwardMessage(interaction, interaction.options.getString('script', true));
             return interaction.reply(this.response('Level-up Message', 'Custom level up message has been set.', {
                 flags: [MessageFlags.Ephemeral]
             }));
@@ -1586,7 +1488,6 @@ class LevelAnalyticsService {
                 throw new Error('Choose at least one rank-card setting.');
             }
             let background;
-            let mime;
             const source = attachment || backgroundUrl;
             const acknowledged = source
                 ? await this.acknowledge(interaction, [MessageFlags.Ephemeral])
@@ -1597,25 +1498,23 @@ class LevelAnalyticsService {
                 if (attachment?.size > 5 * 1024 * 1024) throw new Error('Rank-card backgrounds cannot exceed 5 MiB.');
                 background = await this.images.image(source);
                 if (background.length > 5 * 1024 * 1024) throw new Error('Rank-card backgrounds cannot exceed 5 MiB.');
-                const metadata = await this.imageQueue.run((_directory, signal) => sharpCall(
+                // Rejects truncated images that pass the header check, which would break every later card.
+                await this.imageQueue.run((_directory, signal) => sharpCall(
                     sharp(background, { limitInputPixels: MAX_IMAGE_PIXELS }), 'metadata', signal
                 ));
-                mime = `image/${metadata.format === 'jpeg' ? 'jpeg' : metadata.format}`;
             }
             const current = this.sqlite.prepare(`SELECT * FROM level_rank_cards WHERE user_id = ?`).get(interaction.user.id);
             this.sqlite.prepare(`
                 INSERT INTO level_rank_cards
-                    (user_id, layout, background_data, background_mime, avatar_border, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                    (user_id, layout, background_data, avatar_border, updated_at)
+                VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT(user_id) DO UPDATE SET
                     layout = excluded.layout,
                     background_data = excluded.background_data,
-                    background_mime = excluded.background_mime,
                     avatar_border = excluded.avatar_border,
                     updated_at = excluded.updated_at
             `).run(interaction.user.id, layout || current?.layout || 'classic',
                 background ?? current?.background_data ?? null,
-                mime ?? current?.background_mime ?? null,
                 avatarBorder ?? current?.avatar_border ?? 4, this.now());
             return this.send(interaction, this.response('Rank Card Style', 'Rank card style updated.', {
                 ...(!acknowledged && { flags: [MessageFlags.Ephemeral] })
@@ -1626,7 +1525,7 @@ class LevelAnalyticsService {
                 throw new Error('You need Manage Server to reset XP.');
             }
             this.assertRoleMutationAuthority(interaction);
-            if (action === 'all') return this.beginReset(interaction, 'all');
+            if (action === 'all') return this.beginReset(interaction);
             const acknowledged = await this.acknowledge(interaction, [MessageFlags.Ephemeral]);
             const user = interaction.options.getUser('member', true);
             this.sqlite.transaction(() => {
@@ -1639,9 +1538,7 @@ class LevelAnalyticsService {
             const member = interaction.guild.members.cache.get(user.id)
                 || await interaction.guild.members.fetch(user.id).catch(() => null);
             if (member) await this.reconcileMemberRoles(member);
-            return this.send(interaction, this.response('Level Reset', `XP has been reset for <@${user.id}>`, {
-                ...(!acknowledged && { flags: [MessageFlags.Ephemeral] })
-            }), acknowledged);
+            return this.send(interaction, this.response('Level Reset', `XP has been reset for <@${user.id}>`), acknowledged);
         }
         if (group === 'admin') {
             if (!interaction.member.permissions.has(PermissionFlagsBits.ManageGuild)) {
@@ -1651,12 +1548,7 @@ class LevelAnalyticsService {
             const acknowledged = await this.acknowledge(interaction, [MessageFlags.Ephemeral]);
             const user = interaction.options.getUser('member', true);
             const now = this.now();
-            this.sqlite.prepare(`
-                INSERT OR IGNORE INTO member_levels
-                    (guild_id, user_id, xp, level, text_xp, voice_xp,
-                     manual_adjustment, level_floor, message_count, voice_seconds, updated_at)
-                VALUES (?, ?, 0, 0, 0, 0, 0, 0, 0, 0, ?)
-            `).run(interaction.guildId, user.id, now);
+            this.ensureMember(interaction.guildId, user.id, now);
             const current = this.sqlite.prepare(`
                 SELECT * FROM member_levels WHERE guild_id = ? AND user_id = ?
             `).get(interaction.guildId, user.id);
@@ -1697,13 +1589,9 @@ class LevelAnalyticsService {
                 `).run(total, level, manual, floor, now, interaction.guildId, user.id);
                 this.enqueueRoleReconcile(interaction.guildId, user.id, now);
             })();
-            const member = interaction.guild?.members?.fetch
-                ? await interaction.guild.members.fetch(user.id).catch(() => null)
-                : null;
+            const member = await interaction.guild.members.fetch(user.id).catch(() => null);
             if (member) await this.reconcileMemberRoles(member);
-            return this.send(interaction, this.response('Member XP Updated', content, {
-                ...(!acknowledged && { flags: [MessageFlags.Ephemeral] })
-            }), acknowledged);
+            return this.send(interaction, this.response('Member XP Updated', content), acknowledged);
         }
         throw new Error('That levels action is not available yet.');
     }
@@ -1713,3 +1601,4 @@ module.exports = LevelAnalyticsService;
 module.exports.levelForXp = levelForXp;
 module.exports.MAX_MANAGED_XP = MAX_MANAGED_XP;
 module.exports.utcSegments = utcSegments;
+module.exports.PURGE_TABLES = PURGE_TABLES;

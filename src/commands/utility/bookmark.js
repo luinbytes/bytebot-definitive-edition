@@ -83,7 +83,6 @@ module.exports = {
         }
     },
 
-    // Handler for button interactions (clear confirmation)
     async handleInteraction(interaction, client) {
         const customId = interaction.customId;
 
@@ -95,21 +94,39 @@ module.exports = {
     }
 };
 
-/**
- * /bookmark list [page]
- */
+function bookmarkField(bookmark, content) {
+    const deleted = bookmark.messageDeleted ? '\n⚠️ *Original message was deleted*' : '';
+    return {
+        name: `Bookmark #${bookmark.id} - <t:${Math.floor(bookmark.savedAt.getTime() / 1000)}:R>`,
+        value: `${content}\n**ID:** \`${bookmark.id}\` | **Channel:** <#${bookmark.channelId}> | **Author:** <@${bookmark.authorId}>${deleted}`
+    };
+}
+
+function disabledRow(confirmLabel, cancelLabel) {
+    return new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId('bookmark_clear_confirm_disabled')
+            .setLabel(confirmLabel)
+            .setStyle(ButtonStyle.Danger)
+            .setDisabled(true),
+        new ButtonBuilder()
+            .setCustomId('bookmark_clear_cancel_disabled')
+            .setLabel(cancelLabel)
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled(true)
+    );
+}
+
 async function handleList(interaction, userId) {
     const page = interaction.options.getInteger('page') || 1;
     const perPage = 10;
     const offset = (page - 1) * perPage;
 
-    // Get bookmarks for this page
     const bookmarksData = await bookmarkUtil.getBookmarks(userId, {
         limit: perPage,
         offset: offset
     });
 
-    // Get total count for pagination info
     const totalCount = await bookmarkUtil.getBookmarkCount(userId);
     const totalPages = Math.ceil(totalCount / perPage);
 
@@ -125,31 +142,17 @@ async function handleList(interaction, userId) {
         });
     }
 
-    // Build embed
     const listEmbed = embeds.brand('Your Bookmarks', `Showing page ${page} of ${totalPages} (${totalCount} total bookmarks)`);
 
     for (const bookmark of bookmarksData) {
-        // Format content preview
         let content = bookmark.content;
         if (content.length > 150) {
             content = content.substring(0, 147) + '...';
         }
 
-        // Build field value with metadata
-        let fieldValue = `${content}\n`;
-        fieldValue += `**ID:** \`${bookmark.id}\` | **Channel:** <#${bookmark.channelId}> | **Author:** <@${bookmark.authorId}>`;
-
-        if (bookmark.messageDeleted) {
-            fieldValue += '\n⚠️ *Original message was deleted*';
-        }
-
-        listEmbed.addFields([{
-            name: `Bookmark #${bookmark.id} - <t:${Math.floor(bookmark.savedAt.getTime() / 1000)}:R>`,
-            value: fieldValue
-        }]);
+        listEmbed.addFields(bookmarkField(bookmark, content));
     }
 
-    // Add navigation hint
     if (totalPages > 1) {
         listEmbed.setFooter({
             text: `Use /me bookmark list page:${page + 1} to view the next page`
@@ -161,13 +164,9 @@ async function handleList(interaction, userId) {
     });
 }
 
-/**
- * /bookmark search <query>
- */
 async function handleSearch(interaction, userId) {
     const query = interaction.options.getString('query');
 
-    // Search bookmarks
     const searchResults = await bookmarkUtil.searchBookmarks(userId, query, {
         limit: 10,
         offset: 0
@@ -179,14 +178,11 @@ async function handleSearch(interaction, userId) {
         });
     }
 
-    // Build results embed
     const searchEmbed = embeds.brand('Search Results', `Found ${searchResults.total} bookmark(s) matching **"${query}"**`);
 
     for (const bookmark of searchResults.results) {
-        // Highlight search term in content (simple approach)
         let content = bookmark.content;
         if (content.length > 150) {
-            // Find query position and show context around it
             const queryPos = content.toLowerCase().indexOf(query.toLowerCase());
             if (queryPos !== -1) {
                 const start = Math.max(0, queryPos - 50);
@@ -197,17 +193,7 @@ async function handleSearch(interaction, userId) {
             }
         }
 
-        let fieldValue = `${content}\n`;
-        fieldValue += `**ID:** \`${bookmark.id}\` | **Channel:** <#${bookmark.channelId}> | **Author:** <@${bookmark.authorId}>`;
-
-        if (bookmark.messageDeleted) {
-            fieldValue += '\n⚠️ *Original message was deleted*';
-        }
-
-        searchEmbed.addFields([{
-            name: `Bookmark #${bookmark.id} - <t:${Math.floor(bookmark.savedAt.getTime() / 1000)}:R>`,
-            value: fieldValue
-        }]);
+        searchEmbed.addFields(bookmarkField(bookmark, content));
     }
 
     if (searchResults.total > 10) {
@@ -221,13 +207,9 @@ async function handleSearch(interaction, userId) {
     });
 }
 
-/**
- * /bookmark view <id>
- */
 async function handleView(interaction, userId, client) {
     const bookmarkId = interaction.options.getInteger('id');
 
-    // Get bookmark
     const bookmark = await bookmarkUtil.getBookmarkById(userId, bookmarkId);
 
     if (!bookmark) {
@@ -236,7 +218,6 @@ async function handleView(interaction, userId, client) {
         });
     }
 
-    // Build detailed view embed
     const viewEmbed = embeds.brand(`Bookmark #${bookmark.id}`, bookmark.content);
 
     viewEmbed.addFields([
@@ -245,7 +226,6 @@ async function handleView(interaction, userId, client) {
         { name: 'Saved', value: `<t:${Math.floor(bookmark.savedAt.getTime() / 1000)}:R>`, inline: true }
     ]);
 
-    // Add server info if not DM
     if (bookmark.guildId !== 'DM') {
         try {
             const guild = await client.guilds.fetch(bookmark.guildId);
@@ -260,7 +240,6 @@ async function handleView(interaction, userId, client) {
         }
     }
 
-    // Add attachment info
     if (bookmark.attachmentUrls) {
         const urls = bookmark.attachmentUrls.split(',');
         const attachmentLinks = urls.map((url, index) => `[Attachment ${index + 1}](${url})`).join(' • ');
@@ -269,13 +248,11 @@ async function handleView(interaction, userId, client) {
         ]);
     }
 
-    // Add deleted warning
     if (bookmark.messageDeleted) {
         viewEmbed.addFields([
             { name: '⚠️ Notice', value: 'The original message has been deleted. This is a cached copy.' }
         ]);
     } else {
-        // Add jump link if message still exists
         const jumpUrl = `https://discord.com/channels/${bookmark.guildId}/${bookmark.channelId}/${bookmark.messageId}`;
         viewEmbed.addFields([
             { name: 'Jump to Message', value: `[Click here to view original](${jumpUrl})` }
@@ -287,13 +264,9 @@ async function handleView(interaction, userId, client) {
     });
 }
 
-/**
- * /bookmark delete <id>
- */
 async function handleDelete(interaction, userId) {
     const bookmarkId = interaction.options.getInteger('id');
 
-    // Delete bookmark
     const result = await bookmarkUtil.deleteBookmark(userId, bookmarkId);
 
     if (!result.success) {
@@ -302,7 +275,6 @@ async function handleDelete(interaction, userId) {
         });
     }
 
-    // Get updated count
     const count = await bookmarkUtil.getBookmarkCount(userId);
 
     return interaction.editReply({
@@ -310,9 +282,6 @@ async function handleDelete(interaction, userId) {
     });
 }
 
-/**
- * /bookmark clear
- */
 async function handleClear(interaction, userId) {
     const count = await bookmarkUtil.getBookmarkCount(userId);
 
@@ -322,13 +291,11 @@ async function handleClear(interaction, userId) {
         });
     }
 
-    // Build confirmation embed
     const confirmEmbed = embeds.warn(
         'Confirm Deletion',
         `You are about to delete **${count} bookmark(s)**.\n\nThis action **cannot be undone**.`
     );
 
-    // Build confirmation buttons
     const confirmButton = new ButtonBuilder()
         .setCustomId('bookmark_clear_confirm')
         .setLabel(`Delete ${count} Bookmark(s)`)
@@ -347,30 +314,14 @@ async function handleClear(interaction, userId) {
     });
 }
 
-/**
- * Handle clear confirmation button
- */
 async function handleClearConfirm(interaction) {
     await interaction.deferUpdate();
 
     const userId = interaction.user.id;
 
-    // Delete all bookmarks
     const result = await bookmarkUtil.deleteAllBookmarks(userId);
 
-    // Disable buttons
-    const row = new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-            .setCustomId('bookmark_clear_confirm_disabled')
-            .setLabel('Deleted')
-            .setStyle(ButtonStyle.Danger)
-            .setDisabled(true),
-        new ButtonBuilder()
-            .setCustomId('bookmark_clear_cancel_disabled')
-            .setLabel('Cancel')
-            .setStyle(ButtonStyle.Secondary)
-            .setDisabled(true)
-    );
+    const row = disabledRow('Deleted', 'Cancel');
 
     if (!result.success) {
         return interaction.editReply({
@@ -389,19 +340,7 @@ async function handleClearConfirm(interaction) {
  * Handle clear cancellation button
  */
 async function handleClearCancel(interaction) {
-    // Disable buttons
-    const row = new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-            .setCustomId('bookmark_clear_confirm_disabled')
-            .setLabel('Delete All')
-            .setStyle(ButtonStyle.Danger)
-            .setDisabled(true),
-        new ButtonBuilder()
-            .setCustomId('bookmark_clear_cancel_disabled')
-            .setLabel('Cancelled')
-            .setStyle(ButtonStyle.Secondary)
-            .setDisabled(true)
-    );
+    const row = disabledRow('Delete All', 'Cancelled');
 
     return interaction.update({
         embeds: [embeds.info('Cancelled', 'Your bookmarks have not been deleted.')],

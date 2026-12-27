@@ -1,17 +1,12 @@
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
 const { MessageFlags } = require('discord.js');
 
 describe('personal utilities', () => {
-    let tempDir;
     let database;
     let service;
 
     beforeEach(async () => {
         jest.resetModules();
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-personal-'));
-        process.env.DATABASE_URL = path.join(tempDir, 'sqlite.db');
+        process.env.DATABASE_URL = ':memory:';
         database = require('../src/database');
         await database.runMigrations();
         service = require('../src/services/personalUtilityService');
@@ -20,7 +15,6 @@ describe('personal utilities', () => {
     afterEach(() => {
         database.sqlite.close();
         delete process.env.DATABASE_URL;
-        fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
     test('persists voluntary global settings and deletes empty settings rows', async () => {

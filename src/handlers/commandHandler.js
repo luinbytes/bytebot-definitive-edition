@@ -18,7 +18,6 @@ module.exports = async (client) => {
         readCommandCache(),
     ]);
 
-    // Check deployment mode from command-line arguments OR environment variable
     // Environment variable takes precedence over default behavior (but flags override everything)
     const forceRegister = process.argv.includes('--deploy');
     const deployAll = process.argv.includes('--deploy-all');
@@ -27,16 +26,13 @@ module.exports = async (client) => {
     // AUTO_DEPLOY environment variable: 'guild', 'global', 'none', or unset (defaults to guild if GUILD_ID exists)
     const autoDeployMode = process.env.AUTO_DEPLOY?.toLowerCase();
 
-    // If AUTO_DEPLOY=global and no flags passed, treat as global deployment
     if (autoDeployMode === 'global' && !forceRegister && !deployAll && !deployGlobal) {
         deployGlobal = true;
         logger.debug('AUTO_DEPLOY=global detected, enabling global deployment mode');
     }
 
-    // Check if commands have been deployed before (cache exists)
     const hasBeenDeployed = cachedHash !== null;
 
-    // Skip deployment if commands unchanged (cache hit)
     if (!forceRegister && !deployAll && !deployGlobal && commandHash === cachedHash) {
         logger.success(`✓ Using cached commands (${commands.length} commands, hash: ${commandHash.substring(0, 8)}...)`);
         logger.info(`Skipping registration - commands unchanged. Use --deploy, --deploy-all, or --deploy-global to force.`);
@@ -75,7 +71,6 @@ module.exports = async (client) => {
 
     try {
         if (deployGlobal) {
-            // Deploy globally (all guilds)
             logger.info(`Deploying ${commands.length} commands globally...`);
             logger.warn('⚠️  Global commands take up to 1 hour to propagate!');
 
@@ -84,7 +79,6 @@ module.exports = async (client) => {
             logger.success(`✓ Successfully deployed ${data.length} commands globally`);
             logger.info('Commands will be available in all guilds within 1 hour');
 
-            // Clear guild-specific commands from GUILD_ID to prevent duplicates
             if (process.env.GUILD_ID) {
                 try {
                     logger.info(`Clearing guild-specific commands from ${process.env.GUILD_ID} to prevent duplicates...`);
@@ -99,7 +93,6 @@ module.exports = async (client) => {
             }
 
         } else {
-            // Deploy to specific guild (default/development mode)
             logger.info(`Registering ${commands.length} application commands to Discord...`);
             logger.debug(`Guild ID: ${process.env.GUILD_ID}, Client ID: ${process.env.CLIENT_ID}`);
 
@@ -109,10 +102,8 @@ module.exports = async (client) => {
             logger.success(`Successfully registered ${data.length} application commands.`);
         }
 
-        // Cache the command hash to avoid unnecessary re-registrations
-        const cachePath = path.resolve(COMMAND_CACHE_FILE);
         await writeCommandCache(commandHash);
-        logger.debug(`Command cache saved to: ${cachePath}`);
+        logger.debug(`Command cache saved to: ${path.resolve(COMMAND_CACHE_FILE)}`);
     } catch (error) {
         if (error.message === 'TIMEOUT') {
             logger.error('Command registration timed out after 30 seconds.');
@@ -142,10 +133,6 @@ module.exports = async (client) => {
     }
 };
 
-/**
- * Deploy commands to all guilds the bot is in
- * Called after bot is ready for --deploy-all flag
- */
 async function deployToAllGuilds(client, commands, commandHash) {
     const guilds = Array.from(client.guilds.cache.values());
     logger.info(`Deploying ${commands.length} commands to ${guilds.length} guilds...`);
@@ -158,8 +145,8 @@ async function deployToAllGuilds(client, commands, commandHash) {
     // Bound concurrency while Discord's REST client handles per-route rate limits.
     // Each guild's 30s timeout starts only once it holds a slot, not while it waits in the queue.
     // A worker holds its slot until its PUT settles, so a timed-out guild is reported at 30s
-    // while the late request still counts against the concurrency bound. A hung PUT is aborted
-    // at GUILD_ABORT_MS; if it still ignores the abort after ABORT_GRACE_MS the slot is freed anyway
+    // while the late request still counts against the concurrency bound. registerCommands
+    // aborts a hung PUT at GUILD_ABORT_MS; if it still ignores the abort after ABORT_GRACE_MS the slot is freed anyway
     // (the only case outstanding requests may exceed the bound), and a deploy deadline skips unstarted guilds.
     const concurrency = 4;
     let next = 0;
@@ -169,22 +156,13 @@ async function deployToAllGuilds(client, commands, commandHash) {
             const index = next++;
             const guild = guilds[index];
             let request;
-            const controller = new AbortController();
-            // Honor a caller's own signal alongside the per-guild abort.
-            const tracked = { put: (route, options) => (request = rest.put(route, {
-                ...options,
-                signal: options?.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
-            })) };
+            const tracked = { put: (route, options) => (request = rest.put(route, options)) };
             let abandon;
             const abandoned = new Promise(resolve => { abandon = resolve; });
-            let graceTimer;
-            const abortTimer = setTimeout(() => {
-                controller.abort();
-                graceTimer = setTimeout(() => {
-                    logger.warn(`Abandoned hung request for ${guild.name} (${guild.id}) after abort; freeing its slot`);
-                    abandon();
-                }, ABORT_GRACE_MS);
-            }, GUILD_ABORT_MS);
+            const abandonTimer = setTimeout(() => {
+                logger.warn(`Abandoned hung request for ${guild.name} (${guild.id}) after abort; freeing its slot`);
+                abandon();
+            }, GUILD_ABORT_MS + ABORT_GRACE_MS);
             try {
                 await registerCommands(
                     tracked, Routes.applicationGuildCommands(process.env.CLIENT_ID, guild.id), commands
@@ -199,8 +177,7 @@ async function deployToAllGuilds(client, commands, commandHash) {
                 reports[index].resolve();
                 await Promise.race([Promise.resolve(request).catch(() => {}), abandoned]);
             } finally {
-                clearTimeout(abortTimer);
-                clearTimeout(graceTimer);
+                clearTimeout(abandonTimer);
             }
         }
     };
@@ -228,8 +205,6 @@ async function deployToAllGuilds(client, commands, commandHash) {
         return;
     }
 
-    // Cache the command hash
-    const cachePath = path.resolve(COMMAND_CACHE_FILE);
     await writeCommandCache(commandHash);
-    logger.debug(`Command cache saved to: ${cachePath}`);
+    logger.debug(`Command cache saved to: ${path.resolve(COMMAND_CACHE_FILE)}`);
 }

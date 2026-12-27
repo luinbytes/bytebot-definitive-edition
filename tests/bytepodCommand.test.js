@@ -1,45 +1,12 @@
-const fs = require('fs');
-const path = require('path');
-const os = require('os');
-
-function readFile(relativePath) {
-    return fs.readFileSync(path.join(__dirname, '..', relativePath), 'utf8');
-}
-
-describe('BytePod command data access', () => {
-    const bytepodContent = readFile('src/commands/utility/bytepod.js');
-
-    test('/bytepod panel scopes owner lookup to the current guild', () => {
-        const panelSection = bytepodContent.match(
-            /if \(subdomain === 'panel'\) \{([\s\S]*?)if \(group === 'preset'\)/
-        );
-
-        expect(panelSection).toBeTruthy();
-        expect(panelSection[1]).toContain('eq(bytepods.ownerId, interaction.user.id)');
-        expect(panelSection[1]).toContain('eq(bytepods.guildId, interaction.guild.id)');
-    });
-
-    test('/bytepod panel sends the control panel into the BytePod channel', () => {
-        const panelSection = bytepodContent.match(
-            /if \(subdomain === 'panel'\) \{([\s\S]*?)if \(group === 'preset'\)/
-        );
-
-        expect(panelSection).toBeTruthy();
-        expect(panelSection[1]).toContain('await interaction.deferReply({ flags: [MessageFlags.Ephemeral] })');
-        expect(panelSection[1]).toContain('await replaceControlPanel(channel, interaction.user.id)');
-        expect(panelSection[1]).toContain('return interaction.editReply');
-    });
-});
+const { MessageFlags } = require('discord.js');
 
 describe('BytePod preset admission and browsing', () => {
     let database;
-    let tempDir;
     let command;
 
     beforeEach(async () => {
         jest.resetModules();
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-preset-'));
-        process.env.DATABASE_URL = path.join(tempDir, 'sqlite.db');
+        process.env.DATABASE_URL = ':memory:';
         database = require('../src/database');
         await database.runMigrations();
         command = require('../src/commands/utility/bytepod');
@@ -48,7 +15,6 @@ describe('BytePod preset admission and browsing', () => {
     afterEach(() => {
         database.sqlite.close();
         delete process.env.DATABASE_URL;
-        fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
     function interaction(action, target = 'new-friend') {
@@ -76,6 +42,27 @@ describe('BytePod preset admission and browsing', () => {
         await command.execute(interaction('remove', '100000000000000000'));
         await command.execute(interaction('add'));
         expect(database.sqlite.prepare('SELECT COUNT(*) AS count FROM bytepod_autowhitelist').get().count).toBe(998);
+    });
+
+    test('panel posts the controls in the pod of the current guild only', async () => {
+        const insert = database.sqlite.prepare("INSERT INTO bytepods (channel_id, guild_id, owner_id, created_at) VALUES (?, ?, 'owner1', 1)");
+        insert.run('other-pod', 'guild2');
+        insert.run('this-pod', 'guild1');
+        const channel = id => ({
+            id, guild: { id: 'guild1' }, permissionOverwrites: { cache: new Map() }, userLimit: 0,
+            send: jest.fn().mockResolvedValue({ id: `panel-${id}` })
+        });
+        const channels = new Map(['other-pod', 'this-pod'].map(id => [id, channel(id)]));
+        const panel = interaction('panel');
+        panel.options.getSubcommandGroup = () => null;
+        panel.guild.channels = { cache: channels };
+
+        await command.execute(panel);
+
+        expect(panel.deferReply).toHaveBeenCalledWith({ flags: [MessageFlags.Ephemeral] });
+        expect(channels.get('other-pod').send).not.toHaveBeenCalled();
+        expect(channels.get('this-pod').send).toHaveBeenCalledTimes(1);
+        expect(panel.editReply.mock.calls[0][0].embeds[0].toJSON().title).toContain('Panel Sent');
     });
 
     test('preset browsing uses the owner index instead of scanning other members presets', () => {
@@ -107,13 +94,11 @@ describe('BytePod preset admission and browsing', () => {
 
 describe('BytePod commands ignore VoiceMaster channels', () => {
     let database;
-    let tempDir;
     let command;
 
     beforeEach(async () => {
         jest.resetModules();
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-pod-scope-'));
-        process.env.DATABASE_URL = path.join(tempDir, 'sqlite.db');
+        process.env.DATABASE_URL = ':memory:';
         database = require('../src/database');
         await database.runMigrations();
         database.sqlite.exec(`INSERT INTO bytepods (channel_id, guild_id, owner_id, source_channel_id)
@@ -124,7 +109,6 @@ describe('BytePod commands ignore VoiceMaster channels', () => {
     afterEach(() => {
         database.sqlite.close();
         delete process.env.DATABASE_URL;
-        fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
     test('control buttons in a VoiceMaster channel are refused', async () => {

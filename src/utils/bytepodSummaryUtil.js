@@ -19,8 +19,6 @@ function formatDuration(seconds) {
  * Generate a session summary embed for a BytePod
  * @param {Object} data - Session data
  * @param {string} data.podName - Name of the pod
- * @param {string} data.ownerId - Final owner ID
- * @param {string} data.guildId - Guild ID
  * @param {Date} data.startedAt - When the pod was created
  * @param {Date} data.endedAt - When the pod was deleted
  * @param {number} data.peakUsers - Peak concurrent users
@@ -29,20 +27,12 @@ function formatDuration(seconds) {
  * @returns {import('discord.js').EmbedBuilder}
  */
 function createSummaryEmbed(data) {
-    // Pod duration = time from creation to deletion
-    const podStartTime = data.startedAt instanceof Date ? data.startedAt.getTime() : data.startedAt;
-    const podEndTime = data.endedAt instanceof Date ? data.endedAt.getTime() : data.endedAt;
-    const duration = Math.floor((podEndTime - podStartTime) / 1000);
+    const duration = Math.floor((data.endedAt - data.startedAt) / 1000);
 
-    // Sort users by duration (top 5)
     const sortedUsers = [...data.userDurations].sort((a, b) => b.durationSeconds - a.durationSeconds);
 
-    // Build top talkers list (max 5)
-    let topTalkersText = '';
-    for (let i = 0; i < Math.min(5, sortedUsers.length); i++) {
-        const { userId, durationSeconds } = sortedUsers[i];
-        topTalkersText += `• <@${userId}> - ${formatDuration(durationSeconds)}\n`;
-    }
+    const topTalkersText = sortedUsers.slice(0, 5)
+        .map(({ userId, durationSeconds }) => `• <@${userId}> - ${formatDuration(durationSeconds)}`).join('\n');
 
     const embed = embeds.brand('BytePod Session Summary', `Your pod "${data.podName}" has ended.`);
     embed.addFields(

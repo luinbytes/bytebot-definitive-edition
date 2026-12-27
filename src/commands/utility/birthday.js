@@ -7,6 +7,9 @@ const { shouldBeEphemeral } = require('../../utils/ephemeralHelper');
 const { upsert } = require('../../utils/dbUtil');
 const { paginateArray, sendPaginatedMessage } = require('../../utils/paginationUtil');
 
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December'];
+
 module.exports = {
     register: false,
     data: new SlashCommandBuilder()
@@ -63,7 +66,6 @@ module.exports = {
 
         // Manually defer based on subcommand - some are private, some are public
         if (subcommand === 'view') {
-            // View supports user preference control
             const targetUser = interaction.options.getUser('user') || interaction.user;
             const isEphemeral = await shouldBeEphemeral(interaction, {
                 commandDefault: false,
@@ -106,13 +108,9 @@ module.exports = {
         }
     },
 
-    /**
-     * Handle /birthday set
-     */
     async handleSet(interaction) {
         const dateInput = interaction.options.getString('date');
 
-        // Parse and validate date
         const result = this.parseBirthday(dateInput);
 
         if (!result.valid) {
@@ -123,13 +121,11 @@ module.exports = {
 
         const { month, day } = result;
 
-        // Check for leap year birthday
         let leapYearWarning = '';
         if (month === 2 && day === 29) {
             leapYearWarning = '\n\n⚠️ **Leap year birthday!** You\'ll be celebrated on February 28th in non-leap years.';
         }
 
-        // Upsert birthday (update if exists, insert if not)
         const upsertResult = await upsert(
             birthdays,
             () => and(
@@ -153,20 +149,14 @@ module.exports = {
             });
         }
 
-        const monthNames = ['January', 'February', 'March', 'April', 'May', 'June',
-            'July', 'August', 'September', 'October', 'November', 'December'];
-
         await interaction.editReply({
             embeds: [embeds.success(
                 '🎂 Birthday Set!',
-                `Your birthday has been set to **${monthNames[month - 1]} ${day}**!\n\nYou'll be celebrated in this server on your special day.${leapYearWarning}`
+                `Your birthday has been set to **${MONTH_NAMES[month - 1]} ${day}**!\n\nYou'll be celebrated in this server on your special day.${leapYearWarning}`
             )]
         });
     },
 
-    /**
-     * Handle /birthday remove
-     */
     async handleRemove(interaction) {
         const result = await db.delete(birthdays)
             .where(and(
@@ -186,9 +176,6 @@ module.exports = {
         });
     },
 
-    /**
-     * Handle /birthday view
-     */
     async handleView(interaction) {
         const targetUser = interaction.options.getUser('user') || interaction.user;
 
@@ -210,17 +197,13 @@ module.exports = {
             });
         }
 
-        const monthNames = ['January', 'February', 'March', 'April', 'May', 'June',
-            'July', 'August', 'September', 'October', 'November', 'December'];
-
         const embed = embeds.info(
             `🎂 ${targetUser.tag}'s Birthday`,
-            `**${monthNames[birthday.month - 1]} ${birthday.day}**`
+            `**${MONTH_NAMES[birthday.month - 1]} ${birthday.day}**`
         );
 
         embed.setThumbnail(targetUser.displayAvatarURL({ size: 128 }));
 
-        // Calculate days until birthday
         const today = new Date();
         const thisYear = today.getUTCFullYear();
         const nextBirthday = new Date(Date.UTC(thisYear, birthday.month - 1, birthday.day));
@@ -242,9 +225,6 @@ module.exports = {
         await interaction.editReply({ embeds: [embed] });
     },
 
-    /**
-     * Handle /birthday upcoming
-     */
     async handleUpcoming(interaction, client) {
         const days = interaction.options.getInteger('days') || 7;
 
@@ -262,10 +242,6 @@ module.exports = {
             });
         }
 
-        const monthNames = ['January', 'February', 'March', 'April', 'May', 'June',
-            'July', 'August', 'September', 'October', 'November', 'December'];
-
-        // Group by days until
         const grouped = {};
         for (const birthday of upcomingBirthdays) {
             if (!grouped[birthday.daysUntil]) {
@@ -277,7 +253,7 @@ module.exports = {
         const fields = [];
         for (const [daysUntil, birthdayList] of Object.entries(grouped)) {
             const sample = birthdayList[0];
-            const dateStr = `${monthNames[sample.month - 1]} ${sample.day}`;
+            const dateStr = `${MONTH_NAMES[sample.month - 1]} ${sample.day}`;
             const dayLabel = daysUntil === '1' ? 'Tomorrow' : `In ${daysUntil} days`;
             const name = `${dayLabel} • ${dateStr}`;
             let value = '';
@@ -296,7 +272,6 @@ module.exports = {
         const pages = paginateArray(fields, 5);
         await sendPaginatedMessage({
             interaction,
-            deferred: true,
             customIdPrefix: 'birthday_upcoming',
             totalPages: pages.length,
             renderPage: async page => embeds.brand(`🎂 Upcoming Birthdays (Next ${days} Days)`, null)
@@ -305,11 +280,7 @@ module.exports = {
         });
     },
 
-    /**
-     * Handle /birthday setup (Admin only)
-     */
     async handleSetup(interaction) {
-        // Check permissions
         if (!interaction.member.permissions.has(PermissionFlagsBits.Administrator)) {
             return interaction.editReply({
                 embeds: [embeds.error('Permission Denied', 'You need Administrator permission to configure birthday announcements.')]
@@ -318,7 +289,6 @@ module.exports = {
 
         const channel = interaction.options.getChannel('channel');
 
-        // Verify bot permissions
         const botMember = interaction.guild.members.me;
         if (!botMember.permissionsIn(channel).has([PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks])) {
             return interaction.editReply({
@@ -329,13 +299,10 @@ module.exports = {
             });
         }
 
-        // Insert or update config
         await db.insert(birthdayConfig).values({
             guildId: interaction.guild.id,
             channelId: channel.id,
-            enabled: 1,
-            lastCheck: null,
-            roleId: null
+            enabled: 1
         }).onConflictDoUpdate({
             target: birthdayConfig.guildId,
             set: { channelId: channel.id, enabled: 1 }
@@ -349,11 +316,7 @@ module.exports = {
         });
     },
 
-    /**
-     * Handle /birthday role (Admin only)
-     */
     async handleRole(interaction) {
-        // Check permissions
         if (!interaction.member.permissions.has(PermissionFlagsBits.Administrator)) {
             return interaction.editReply({
                 embeds: [embeds.error('Permission Denied', 'You need Administrator permission to configure the birthday role.')]
@@ -362,7 +325,6 @@ module.exports = {
 
         const role = interaction.options.getRole('role');
 
-        // Check if birthday system is set up
         const config = await db.select()
             .from(birthdayConfig)
             .where(eq(birthdayConfig.guildId, interaction.guild.id))
@@ -377,7 +339,6 @@ module.exports = {
             });
         }
 
-        // Verify bot can manage role
         if (role) {
             const botMember = interaction.guild.members.me;
             if (role.position >= botMember.roles.highest.position) {
@@ -399,7 +360,6 @@ module.exports = {
             }
         }
 
-        // Update config
         await db.update(birthdayConfig)
             .set({ roleId: role?.id || null })
             .where(eq(birthdayConfig.guildId, interaction.guild.id));
@@ -421,14 +381,7 @@ module.exports = {
         }
     },
 
-    /**
-     * Parse and validate birthday date string
-     * @param {string} input - Date in MM-DD format
-     * @returns {Object} - { valid: boolean, month?: number, day?: number, error?: string }
-     */
     parseBirthday(input) {
-        const monthNames = ['january', 'february', 'march', 'april', 'may', 'june',
-            'july', 'august', 'september', 'october', 'november', 'december'];
         const value = String(input || '').trim().toLowerCase().replace(/(\d)(st|nd|rd|th)\b/g, '$1');
         const numeric = value.match(/^(\d{1,2})[-/](\d{1,2})$/);
         const named = value.match(/^([a-z]+)\s+(\d{1,2})$/);
@@ -438,7 +391,7 @@ module.exports = {
             month = Number(numeric[1]);
             day = Number(numeric[2]);
         } else if (named && named[1].length >= 3) {
-            month = monthNames.findIndex(name => name === named[1] || name.startsWith(named[1])) + 1;
+            month = MONTH_NAMES.findIndex(name => name.toLowerCase().startsWith(named[1])) + 1;
             day = Number(named[2]);
         }
         if (!month || month > 12 || !day || day > 31) {
@@ -448,13 +401,12 @@ module.exports = {
             };
         }
 
-        // Validate day for month
         const daysInMonth = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
         if (day > daysInMonth[month - 1]) {
             return {
                 valid: false,
-                error: `${monthNames[month - 1][0].toUpperCase()}${monthNames[month - 1].slice(1)} only has ${daysInMonth[month - 1]} days.`
+                error: `${MONTH_NAMES[month - 1]} only has ${daysInMonth[month - 1]} days.`
             };
         }
 

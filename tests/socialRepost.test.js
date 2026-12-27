@@ -14,7 +14,6 @@ test('/repost forwards only canonical supported post links without mentions', as
         dm_permission: true,
         options: [expect.objectContaining({ name: 'url', required: true, max_length: 2048 })]
     });
-    expect(command.sourceCategories).toEqual(['Socials', 'Utility']);
 
     const accepted = [
         ['https://www.tiktok.com/@greed/video/123?utm_source=test#fragment', 'https://www.tiktok.com/@greed/video/123'],

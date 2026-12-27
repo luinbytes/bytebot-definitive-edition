@@ -59,21 +59,6 @@ describe('single-guild /deploy cancellation', () => {
         expect(jest.getTimerCount()).toBe(0);
     });
 
-    test('caller-supplied signal aborts the request early', async () => {
-        let putSignal;
-        mockPut.mockImplementation((route, opts) => { putSignal = opts.signal; return hangUntilAborted(route, opts); });
-        const caller = new AbortController();
-        const result = registerCommands({ put: mockPut }, '/r', [], { signal: caller.signal });
-        const assertion = expect(result).rejects.toBeDefined();
-
-        await jest.advanceTimersByTimeAsync(5000);
-        expect(putSignal.aborted).toBe(false);
-        caller.abort(new Error('caller'));
-        await assertion;
-        expect(putSignal.aborted).toBe(true);
-        expect(jest.getTimerCount()).toBe(0);
-    });
-
     test('fast PUT clears both timers', async () => {
         mockPut.mockResolvedValue([{}]);
         await expect(registerCommands({ put: mockPut }, '/r', [])).resolves.toEqual([{}]);

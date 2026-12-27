@@ -12,7 +12,6 @@ function aliasFor(interaction) {
     const subcommand = interaction.options.getSubcommand(false);
     return {
         commandName: 'bytepod',
-        requirePath: 'src/commands/utility/bytepod.js',
         subcommand: SUBCOMMAND_ALIASES.get(`${group ?? null}:${subcommand}`) ?? subcommand,
         subcommandGroup: group === 'template' || group === 'preset' ? group : null
     };

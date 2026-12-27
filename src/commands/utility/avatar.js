@@ -24,18 +24,15 @@ module.exports = {
     cooldown: 2,
 
     async execute(interaction, client) {
-        // Get target user (self if not specified)
         const user = interaction.options.getUser('user') || interaction.user;
         const member = interaction.guild ? await interaction.guild.members.fetch(user.id).catch(() => null) : null;
 
-        // Determine ephemeral based on user preference + command override
         const isEphemeral = await shouldBeEphemeral(interaction, {
             commandDefault: true, // Avatar viewing is personal by default
             userOverride: interaction.options.getBoolean('private'),
             targetUserId: user.id
         });
 
-        // Build avatar embed using shared utility
         const embed = buildAvatarEmbed(user, member);
 
         return interaction.reply({

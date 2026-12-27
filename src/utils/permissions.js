@@ -11,17 +11,7 @@ const { dbLog } = require('./dbLogger');
  * @returns {string[]} Array of permission names
  */
 function getPermissionNames(permissions) {
-    const names = [];
-    for (const permission of permissions) {
-        // Find the matching permission name from PermissionFlagsBits
-        const entry = Object.entries(PermissionFlagsBits).find(([_, value]) => value === permission);
-        if (entry) {
-            names.push(entry[0]);
-        } else {
-            names.push(permission.toString());
-        }
-    }
-    return names;
+    return permissions.map(permission => Object.keys(PermissionFlagsBits).find(name => PermissionFlagsBits[name] === permission) || String(permission));
 }
 
 /**

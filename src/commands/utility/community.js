@@ -21,9 +21,7 @@ const PAGES = {
         ]
     },
     starboard: {
-        title: '⭐ Starboard',
-        description: 'Browse the server’s most-starred messages.',
-        fields: []
+        title: '⭐ Starboard'
     },
     explore: {
         title: '🧭 Explore',
@@ -88,8 +86,6 @@ module.exports = {
     },
 
     async handleInteraction(interaction, client) {
-        if (!interaction.isButton() || !interaction.customId.startsWith('community_page_')) return;
-
         const pageId = interaction.customId.slice('community_page_'.length);
         const page = PAGES[pageId];
         if (!page) {

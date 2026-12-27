@@ -1,5 +1,6 @@
 const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
-const { boundedList, configOf } = require('../../services/roleAutomationService');
+const { configOf } = require('../../services/roleAutomationService');
+const boundedList = require('../../utils/boundedList');
 
 const link = option => option.setName('message_link').setDescription('ByteBot-authored message link').setRequired(true);
 const data = new SlashCommandBuilder().setName('buttonrole').setDescription('Manage self-assignable role buttons')

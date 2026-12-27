@@ -44,7 +44,6 @@ module.exports = {
             .setDescription('Instagram, TikTok, or X/Twitter post URL')
             .setRequired(true)
             .setMaxLength(2048)),
-    sourceCategories: ['Socials', 'Utility'],
 
     async execute(interaction) {
         return interaction.reply({

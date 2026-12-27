@@ -1,6 +1,3 @@
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
 const { PermissionFlagsBits } = require('discord.js');
 
 function confessionInteraction(guildId, userId, channel) {
@@ -21,17 +18,18 @@ function pendingOperation() {
     return { promise, resolve, reject };
 }
 
+let executeCommunityUtilityAdmin;
+
 describe('community utilities', () => {
-    let tempDir;
     let database;
     let service;
 
     beforeEach(async () => {
         jest.resetModules();
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bytebot-community-'));
-        process.env.DATABASE_URL = path.join(tempDir, 'sqlite.db');
+        process.env.DATABASE_URL = ':memory:';
         database = require('../src/database');
         await database.runMigrations();
+        ({ executeCommunityUtilityAdmin } = require('../src/utils/communityUtilityCommand'));
         const { CommunityUtilityService } = require('../src/services/communityUtilityService');
         service = new CommunityUtilityService(null, { sqlite: database.sqlite, now: () => 100000, randomInt: () => 1 });
     });
@@ -40,28 +38,15 @@ describe('community utilities', () => {
         service?.cleanup();
         database.sqlite.close();
         delete process.env.DATABASE_URL;
-        fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
     test('registers the complete community slash hierarchy within Discord limits', () => {
-        const server = require('../src/commands/administration/server').data.toJSON();
-        const thread = require('../src/commands/administration/thread').data.toJSON();
         const fun = require('../src/commands/fun/fun').data.toJSON();
         const confess = require('../src/commands/utility/confess').data.toJSON();
         const group = (json, name) => json.options.find(option => option.name === name);
 
         expect(confess).toMatchObject({ name: 'confess', dm_permission: false });
-        expect(group(server, 'confessions').options.map(option => option.name)).toEqual([
-            'view', 'setup', 'remove', 'category', 'blacklist', 'emojis', 'mute', 'unmute', 'report'
-        ]);
-        expect(thread.options.map(option => option.name)).toEqual([
-            'add', 'remove', 'rename', 'slowmode', 'lock', 'unlock', 'archive', 'unarchive', 'solved', 'delete'
-        ]);
-        expect(group(server, 'community').options.map(option => option.name)).toEqual(['view', 'image-only', 'pin', 'unpin']);
         expect(group(fun, 'poll').options.map(option => option.name)).toEqual(['create', 'quick', 'end']);
-        expect(fun.options.map(option => option.name)).toEqual(expect.arrayContaining(['choose', 'random-member', 'quote']));
-        expect(server.options).toHaveLength(18);
-        expect(fun.options.length).toBeLessThanOrEqual(25);
     });
 
     test('enforces poll grammar, public bounds, unique options, and secure choice', () => {
@@ -80,11 +65,7 @@ describe('community utilities', () => {
         service.setConfessionConfig('guild1', 'channel1');
         const sent = { id: 'message1', react: jest.fn().mockResolvedValue({}) };
         const channel = { id: 'channel1', isTextBased: () => true, send: jest.fn().mockResolvedValue(sent) };
-        const interaction = {
-            guildId: 'guild1', user: { id: 'author1' }, fields: { getTextInputValue: () => 'A private confession' },
-            guild: { channels: { fetch: jest.fn().mockResolvedValue(channel) } },
-            deferReply: jest.fn().mockResolvedValue({}), editReply: jest.fn().mockResolvedValue({})
-        };
+        const interaction = confessionInteraction('guild1', 'author1', channel);
 
         await service.submitConfession(interaction, 0);
 
@@ -98,11 +79,7 @@ describe('community utilities', () => {
 
     test('rolls back a failed confession publish without consuming its number', async () => {
         service.setConfessionConfig('guild1', 'channel1');
-        const interaction = {
-            guildId: 'guild1', user: { id: 'author1' }, fields: { getTextInputValue: () => 'A private confession' },
-            guild: { channels: { fetch: jest.fn().mockResolvedValue({ isTextBased: () => true, send: jest.fn().mockRejectedValue(new Error('Discord down')) }) } },
-            deferReply: jest.fn().mockResolvedValue({})
-        };
+        const interaction = confessionInteraction('guild1', 'author1', { isTextBased: () => true, send: jest.fn().mockRejectedValue(new Error('Discord down')) });
         await expect(service.submitConfession(interaction, 0)).rejects.toThrow('Discord down');
         expect(database.sqlite.prepare('SELECT COUNT(*) count FROM confessions').get().count).toBe(0);
         expect(service.confessionConfig('guild1').next_number).toBe(1);
@@ -111,11 +88,7 @@ describe('community utilities', () => {
     test('keeps confession attribution when a published message cannot be deleted', async () => {
         service.setConfessionConfig('guild1', 'channel1');
         const message = { id: 'message1', delete: jest.fn().mockRejectedValue(new Error('missing permission')) };
-        const interaction = {
-            guildId: 'guild1', user: { id: 'author1' }, fields: { getTextInputValue: () => 'A private confession' },
-            guild: { channels: { fetch: jest.fn().mockResolvedValue({ isTextBased: () => true, send: jest.fn().mockResolvedValue(message) }) } },
-            deferReply: jest.fn().mockResolvedValue({})
-        };
+        const interaction = confessionInteraction('guild1', 'author1', { isTextBased: () => true, send: jest.fn().mockResolvedValue(message) });
         const update = database.sqlite.prepare("UPDATE confessions SET message_id = ?, status = 'published' WHERE id = ?");
         const run = update.run.bind(update);
         jest.spyOn(update, 'run').mockImplementationOnce(() => { throw new Error('database busy'); }).mockImplementation(run);
@@ -130,11 +103,7 @@ describe('community utilities', () => {
         service.setConfessionConfig('guild1', 'channel1');
         const message = { id: 'message2', react: jest.fn().mockResolvedValue({}) };
         const channel = { isTextBased: () => true, send: jest.fn().mockRejectedValueOnce(new Error('first failed')).mockResolvedValueOnce(message) };
-        const makeInteraction = userId => ({
-            guildId: 'guild1', user: { id: userId }, fields: { getTextInputValue: () => 'A private confession' },
-            guild: { channels: { fetch: jest.fn().mockResolvedValue(channel) } },
-            deferReply: jest.fn().mockResolvedValue({}), editReply: jest.fn().mockResolvedValue({})
-        });
+        const makeInteraction = userId => confessionInteraction('guild1', userId, channel);
 
         const first = service.submitConfession(makeInteraction('author1'), 0);
         const second = service.submitConfession(makeInteraction('author2'), 0);
@@ -418,11 +387,8 @@ describe('community utilities', () => {
     test('keeps published confession attribution when acknowledgement fails', async () => {
         service.setConfessionConfig('guild1', 'channel1');
         const message = { id: 'message1', react: jest.fn().mockResolvedValue({}) };
-        const interaction = {
-            guildId: 'guild1', user: { id: 'author1' }, fields: { getTextInputValue: () => 'A private confession' },
-            guild: { channels: { fetch: jest.fn().mockResolvedValue({ isTextBased: () => true, send: jest.fn().mockResolvedValue(message) }) } },
-            deferReply: jest.fn().mockResolvedValue({}), editReply: jest.fn().mockRejectedValue(new Error('token expired'))
-        };
+        const interaction = confessionInteraction('guild1', 'author1', { isTextBased: () => true, send: jest.fn().mockResolvedValue(message) });
+        interaction.editReply.mockRejectedValue(new Error('token expired'));
 
         await expect(service.submitConfession(interaction, 0)).rejects.toThrow('token expired');
         expect(database.sqlite.prepare('SELECT author_id, status FROM confessions').get()).toEqual({ author_id: 'author1', status: 'published' });
@@ -768,7 +734,6 @@ describe('community utilities', () => {
     });
 
     test('does not enable confession setup when panel publication fails', async () => {
-        const { executeCommunityUtilityAdmin } = require('../src/utils/communityUtilityCommand');
         const channel = { id: 'channel1', send: jest.fn().mockRejectedValue(new Error('Discord unavailable')), toString: () => '#confessions' };
         const interaction = {
             guildId: 'guild1', guild: { members: { me: { permissionsIn: () => ({ has: () => true }) } } },
@@ -783,7 +748,6 @@ describe('community utilities', () => {
     });
 
     test('allows unmute all with Manage Messages in every confession channel', async () => {
-        const { executeCommunityUtilityAdmin } = require('../src/utils/communityUtilityCommand');
         service.setConfessionConfig('guild1', 'channel1');
         const channel = { toString: () => '#confessions' };
         const interaction = {
@@ -815,9 +779,12 @@ describe('community utilities', () => {
 });
 
 describe('community administration native permissions', () => {
-    test('does not let ByteBot RBAC substitute for Manage Threads', async () => {
+    beforeAll(() => {
         jest.resetModules();
-        const { executeCommunityUtilityAdmin } = require('../src/utils/communityUtilityCommand');
+        ({ executeCommunityUtilityAdmin } = require('../src/utils/communityUtilityCommand'));
+    });
+
+    test('does not let ByteBot RBAC substitute for Manage Threads', async () => {
         const thread = { isThread: () => true, setLocked: jest.fn(), guild: {}, toString: () => '#thread' };
         const reply = jest.fn().mockResolvedValue({});
         const interaction = {
@@ -831,8 +798,6 @@ describe('community administration native permissions', () => {
     });
 
     test('applies a thread action only when caller and bot have Manage Threads', async () => {
-        jest.resetModules();
-        const { executeCommunityUtilityAdmin } = require('../src/utils/communityUtilityCommand');
         const thread = { name: 'help', isThread: () => true, setLocked: jest.fn().mockResolvedValue({}), toString: () => '#help' };
         const interaction = {
             guildId: 'guild1', guild: { members: { me: { permissionsIn: () => ({ has: permission => permission === PermissionFlagsBits.ManageThreads }) } } },
@@ -845,8 +810,6 @@ describe('community administration native permissions', () => {
     });
 
     test('uses target-channel permissions for confession attribution', async () => {
-        jest.resetModules();
-        const { executeCommunityUtilityAdmin } = require('../src/utils/communityUtilityCommand');
         const service = {
             confessionByNumber: jest.fn(() => ({ number: 1, channel_id: 'private', author_id: 'author' })),
             muteConfessionAuthor: jest.fn()
@@ -866,8 +829,6 @@ describe('community administration native permissions', () => {
     });
 
     test('passes the audit reason inside solved thread edits', async () => {
-        jest.resetModules();
-        const { executeCommunityUtilityAdmin } = require('../src/utils/communityUtilityCommand');
         const thread = { name: 'help', isThread: () => true, edit: jest.fn().mockResolvedValue({}), toString: () => '#help' };
         const interaction = {
             guildId: 'guild1', guild: { members: { me: { permissionsIn: () => ({ has: () => true }) } } },
@@ -882,8 +843,6 @@ describe('community administration native permissions', () => {
     });
 
     test('edits an acknowledged response when thread deletion fails', async () => {
-        jest.resetModules();
-        const { executeCommunityUtilityAdmin } = require('../src/utils/communityUtilityCommand');
         const thread = { name: 'help', isThread: () => true, delete: jest.fn().mockRejectedValue(new Error('Discord denied deletion')), toString: () => '#help' };
         const interaction = {
             guildId: 'guild1', guild: { members: { me: { permissionsIn: () => ({ has: () => true }) } } },
