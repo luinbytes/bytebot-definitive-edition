@@ -79,7 +79,10 @@ function createPendingCase({ guildId, targetId, executorId, action, reason, dura
         `).run(guildId);
         const { case_number: caseNumber } = sqlite.prepare(`
             UPDATE moderation_config
-            SET next_case_number = next_case_number + 1
+            SET next_case_number = 1 + MAX(next_case_number, (
+                SELECT COALESCE(MAX(case_number), 0) + 1 FROM moderation_cases
+                WHERE moderation_cases.guild_id = moderation_config.guild_id
+            ))
             WHERE guild_id = ?
             RETURNING next_case_number - 1 AS case_number
         `).get(guildId);
@@ -170,12 +173,15 @@ async function executeMemberAction({ guild, executor, target, action, reason, du
     const staffRoleIds = action === 'STAFFSTRIP'
         ? new Set(sqlite.prepare('SELECT role_id FROM moderation_staff_roles WHERE guild_id = ?').all(guild.id).map(row => row.role_id))
         : null;
-    const strippedRoles = action === 'STRIP'
-        ? [...target.roles.cache.values()].filter(role =>
+    const strippable = action === 'STRIP'
+        ? [...target.roles.cache.values()].filter(role => role.id !== guild.id &&
             DANGEROUS_PERMISSIONS.some(permission => role.permissions?.has(PermissionFlagsBits[permission])))
         : action === 'STAFFSTRIP'
             ? [...target.roles.cache.values()].filter(role => staffRoleIds.has(role.id))
             : [];
+    // Discord never lets a bot remove managed roles, so they are reported instead of failing the whole strip.
+    const strippedRoles = strippable.filter(role => !role.managed);
+    const keptManagedRoleIds = strippable.filter(role => role.managed).map(role => role.id);
 
     if (roleAction) validateManageableRole(executor, guild, guild.roles.cache.get(roleId), { adding: roleAction[1] === 'add' });
     if (action === 'JAIL') {
@@ -292,6 +298,7 @@ async function executeMemberAction({ guild, executor, target, action, reason, du
         }
         setCaseStatus(guild.id, caseNumber, 'completed');
         const moderationCase = getCase(guild.id, caseNumber);
+        if (keptManagedRoleIds.length) moderationCase.keptManagedRoleIds = keptManagedRoleIds;
         if (action === 'WARN') {
             try {
                 moderationCase.punishment = await runWarningPunishment({ guild, executor, target });

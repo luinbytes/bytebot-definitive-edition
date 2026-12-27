@@ -2,11 +2,12 @@ const crypto = require('crypto');
 const { ChannelType, PermissionFlagsBits, PermissionsBitField } = require('discord.js');
 
 const { isTrustedManager } = require('./antinukeService');
+const { FILTER_THRESHOLDS } = require('./automodService');
 const { canonicalizeCommandRows } = require('../utils/commandPathAliases');
 
 // Version 2: command rules use the /security and /greet paths split out of /server.
-const SCHEMA_VERSION = 2;
-const PRE_SPLIT_SCHEMA_VERSION = 1;
+// Version 3: the data repairs in migration 0003 (see repairSettings).
+const SCHEMA_VERSION = 3;
 const MAX_BACKUPS = 5;
 const RESTORE_PREVIEW_TTL = 10 * 60 * 1000;
 const SECTIONS = ['roles', 'channels', 'emojis', 'stickers', 'bytebot'];
@@ -178,22 +179,38 @@ function countBytebot(bytebot) {
     return Object.values(bytebot).reduce((total, rows) => total + rows.length, 0);
 }
 
+// Same repairs as migration 0003, so restoring an older backup does not bring the broken settings back.
+function repairSettings(bytebot) {
+    for (const row of bytebot.automod_filters || []) {
+        if (FILTER_THRESHOLDS[row.filter] && row.threshold === 5) row.threshold = FILTER_THRESHOLDS[row.filter];
+    }
+    for (const row of bytebot.automation_rules || []) {
+        if (row.kind === 'stickymessage') row.kind = 'sticky';
+    }
+    const guild = bytebot.guilds?.[0];
+    if (!guild?.log_channel) return;
+    const config = bytebot.moderation_config?.[0];
+    if (config) config.log_channel_id ||= guild.log_channel;
+    else bytebot.moderation_config = [{ guild_id: guild.id, log_channel_id: guild.log_channel }];
+}
+
 function rowToBackup(row) {
     if (!row) return null;
     const payload = JSON.parse(row.payload);
     if (digest(row.payload) !== row.digest) throw new Error('Backup integrity check failed.');
-    if (![PRE_SPLIT_SCHEMA_VERSION, SCHEMA_VERSION].includes(row.schema_version)) throw new Error(`Unsupported backup schema version ${row.schema_version}.`);
+    if (!Number.isInteger(row.schema_version) || row.schema_version < 1 || row.schema_version > SCHEMA_VERSION) throw new Error(`Unsupported backup schema version ${row.schema_version}.`);
     if (!payload || !['roles', 'channels', 'emojis', 'stickers'].every(section => Array.isArray(payload[section]))
         || !payload.bytebot || typeof payload.bytebot !== 'object'
         || Object.entries(payload.bytebot).some(([table, rows]) => !BYTEBOT_TABLE_NAMES.has(table) || !Array.isArray(rows))) {
         throw new Error('Backup payload is invalid.');
     }
     // Backups made before /server was split still name the old command paths.
-    if (row.schema_version === PRE_SPLIT_SCHEMA_VERSION) {
+    if (row.schema_version < 2) {
         for (const [table, column] of [['command_access_rules', 'command_path'], ['command_permissions', 'command_name']]) {
             if (payload.bytebot[table]) payload.bytebot[table] = canonicalizeCommandRows(payload.bytebot[table], column);
         }
     }
+    if (row.schema_version < 3) repairSettings(payload.bytebot);
     return {
         id: row.id,
         guildId: row.guild_id,
@@ -779,13 +796,21 @@ class GuildBackupService {
                 }
                 for (const table of BYTEBOT_TABLES) {
                     const guildColumn = table.guild || 'guild_id';
+                    // Backups leave runtime columns out, so the live values have to survive the delete.
+                    const omit = table.omit || [];
+                    const liveRows = omit.length ? this.sqlite.prepare(
+                        `SELECT * FROM ${sqlIdentifier(table.name)} WHERE ${sqlIdentifier(guildColumn)} = ?`
+                    ).all(guild.id) : [];
                     if (mode === 'destructive') {
+                        const extra = table.where ? ` AND ${table.where}` : '';
                         removed.bytebot += this.sqlite.prepare(
-                            `DELETE FROM ${sqlIdentifier(table.name)} WHERE ${sqlIdentifier(guildColumn)} = ?`
+                            `DELETE FROM ${sqlIdentifier(table.name)} WHERE ${sqlIdentifier(guildColumn)} = ?${extra}`
                         ).run(guild.id).changes;
                     }
                     for (const original of backup.payload.bytebot[table.name] || []) {
                         const row = remap(original);
+                        const live = liveRows.find(item => table.keys.every(column => item[column] === row[column]));
+                        if (live) for (const column of omit) row[column] = live[column];
                         if (mode === 'merge') {
                             const where = table.keys.map(column => `${sqlIdentifier(column)} IS ?`).join(' AND ');
                             this.sqlite.prepare(`DELETE FROM ${sqlIdentifier(table.name)} WHERE ${where}`)

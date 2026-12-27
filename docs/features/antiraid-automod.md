@@ -24,6 +24,7 @@ AutoMod lives under `/security automod`:
 - `settings`, `toggle`, and `timeout`
 - `filter` for spam, caps, emoji, massmention, spoilers, images, invites, links, repetition, walloftext, keywords, musicfiles, nicknames, nsfw, and malicious
 - keyword, named-regex, domain-blacklist, allowed-link, and allowed-word lists
+- caps defaults to 70 percent capitals and walloftext to 1,000 characters; other thresholds default to 5
 - persistent `strikes` toggle/levels/decay/cap/view/reset/settings
 - user/role/channel `whitelist`
 - ownership-safe Discord native `migration` and `unmigrate`
@@ -67,7 +68,8 @@ publish a local classifier/provider contract. Native action events still apply
 configured strikes and punishments. External deletion or startup reconciliation
 clears stale ownership, and unmigrate deletes no rule ByteBot did not create.
 Local keyword checks remain active for messages Discord delivers, preventing a
-native-rule edit from becoming an enforcement bypass.
+native-rule edit from becoming an enforcement bypass. Keyword and allowed-word
+changes are copied to the migrated rule, and clearing the last keyword deletes it.
 
 The exact public-source contract, documented conflicts, explicit ByteBot
 defaults, and the NSFW provider boundary are recorded in

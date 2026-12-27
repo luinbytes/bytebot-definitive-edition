@@ -12,14 +12,11 @@ module.exports = {
         .setDMPermission(true), // Works in DMs
 
     cooldown: 3,
-    longRunning: true, // Manual defer with user preferences
 
     async execute(interaction, client) {
         // Manual defer with user preference support
-        const targetUser = interaction.targetUser;
         const isEphemeral = await shouldBeEphemeral(interaction, {
-            commandDefault: true, // Context menu defaults to ephemeral for privacy
-            targetUserId: targetUser.id
+            commandDefault: true // Context menu defaults to ephemeral for privacy
         });
         await interaction.deferReply({ flags: isEphemeral ? [MessageFlags.Ephemeral] : [] });
 

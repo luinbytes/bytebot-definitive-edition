@@ -131,6 +131,7 @@ function createAutomationCommand({ name, description, kind = name, actions, grou
         permissions: publicActions.length ? [] : [PermissionFlagsBits.ManageGuild],
         cooldown: 2,
         longRunning: true,
+        deferEphemeral: true,
         async execute(interaction, client) {
             const service = client.automationService;
             if (!service) return interaction.editReply({ content: 'Automation service is unavailable.', flags: [MessageFlags.Ephemeral] });
@@ -308,7 +309,7 @@ function createAutomationCommand({ name, description, kind = name, actions, grou
                 return interaction.editReply({ content: 'That role is managed or above ByteBot and cannot be assigned safely.', flags: [MessageFlags.Ephemeral] });
             }
             const now = Date.now();
-            const nextRunAt = kind === 'sticky' && action === 'add' ? now
+            const nextRunAt = kind === 'sticky' && ['add', 'update'].includes(action) ? now
                 : ['timer', 'revive', 'counter'].includes(kind) ? now + (config.intervalMs || 3600000) : existing?.nextRunAt || null;
             await service.upsert({ guildId, kind, key, config, enabled: removesVanityRole ? existing.enabled : true,
                 nextRunAt, createdBy: interaction.user.id });

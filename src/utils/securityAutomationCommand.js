@@ -148,8 +148,14 @@ function ruleSubcommand(sub, name, description, label) {
         .addBooleanOption(opt => opt.setName('confirm').setDescription('Required for clear'));
 }
 
+function respond(interaction, embed) {
+    return interaction.deferred
+        ? interaction.editReply({ embeds: [embed] })
+        : interaction.reply({ embeds: [embed], flags: [MessageFlags.Ephemeral] });
+}
+
 function reply(interaction, title, body) {
-    return interaction.reply({ embeds: [embeds.brand(title, body)], flags: [MessageFlags.Ephemeral] });
+    return respond(interaction, embeds.brand(title, body));
 }
 
 function requireAdministrator(interaction) {
@@ -299,7 +305,7 @@ async function executeAntiraid(interaction) {
         }
         return reply(interaction, 'AntiRaid Updated', antiraidSettings(guildId));
     } catch (error) {
-        return interaction.reply({ embeds: [embeds.error('AntiRaid Error', error.message)], flags: [MessageFlags.Ephemeral] });
+        return respond(interaction, embeds.error('AntiRaid Error', error.message));
     }
 }
 
@@ -388,19 +394,47 @@ function listRules(interaction, title, table, guildId, column = 'name', where = 
     return reply(interaction, title, body);
 }
 
+function nativeKeywordMetadata(guildId) {
+    const values = (kind, limit) => sqlite.prepare('SELECT value FROM automod_rules WHERE guild_id = ? AND kind = ? ORDER BY value LIMIT ?')
+        .all(guildId, kind, limit).map(row => row.value);
+    return { keywordFilter: values('keyword', 1000), allowList: values('allowword', 100) };
+}
+
+// Keeps the migrated Discord rule on the saved word lists. Discord refuses an empty keyword rule, so that one is deleted.
+async function syncKeywordRule(guild) {
+    const { native_rule_id: id } = automod.ensureConfig(guild.id);
+    if (!id) return;
+    const rule = await guild.autoModerationRules.fetch(id).catch(error => {
+        if (error.status === 404) return null;
+        throw error;
+    });
+    const triggerMetadata = nativeKeywordMetadata(guild.id);
+    if (triggerMetadata.keywordFilter.length) {
+        await rule?.edit({ triggerMetadata, reason: 'ByteBot keyword update' });
+        return;
+    }
+    await rule?.delete('ByteBot keyword list is empty');
+    sqlite.prepare('UPDATE automod_config SET native_rule_id = NULL WHERE guild_id = ?').run(guild.id);
+}
+
 async function manageRules(interaction, kind) {
     const action = option(interaction, 'String', 'action');
     const value = option(interaction, 'String', 'value');
+    const syncs = ['keyword', 'allowword'].includes(kind);
     if (action === 'list') return listRules(interaction, `AutoMod ${kind}`, 'automod_rules', interaction.guild.id, 'value', 'AND kind = ?', [kind]);
     if (action === 'clear') {
         if (!option(interaction, 'Boolean', 'confirm')) throw new Error('Set confirm:true to clear this list.');
         await recorded(interaction, `AUTOMOD_${kind.toUpperCase()}_CLEAR`, interaction.guild.id,
-            () => sqlite.prepare('DELETE FROM automod_rules WHERE guild_id = ? AND kind = ?').run(interaction.guild.id, kind));
+            async () => {
+                sqlite.prepare('DELETE FROM automod_rules WHERE guild_id = ? AND kind = ?').run(interaction.guild.id, kind);
+                if (syncs) await syncKeywordRule(interaction.guild);
+            });
     } else {
         if (!value) throw new Error('value is required.');
-        await recorded(interaction, `AUTOMOD_${kind.toUpperCase()}_${action.toUpperCase()}`, value, () => {
+        await recorded(interaction, `AUTOMOD_${kind.toUpperCase()}_${action.toUpperCase()}`, value, async () => {
             if (action === 'add') automod.addRule(interaction.guild.id, kind, value);
             else automod.removeRule(interaction.guild.id, kind, value);
+            if (syncs) await syncKeywordRule(interaction.guild);
         });
     }
     return reply(interaction, 'AutoMod Updated', automodSettings(interaction.guild.id));
@@ -490,21 +524,23 @@ async function manageStrikes(interaction) {
 
 async function cleanupRaid(interaction) {
     if (!option(interaction, 'Boolean', 'confirm')) throw new Error('Set confirm:true to run raid cleanup.');
-    const collection = await interaction.guild.members.list({ limit: 1000 });
-    const members = [...collection.values()].filter(member => !antiraid.isExempt(member));
+    await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
+    const members = [...(await interaction.guild.members.fetch()).values()].filter(member => !antiraid.isExempt(member))
+        .sort((a, b) => b.joinedTimestamp - a.joinedTimestamp);
     const mode = option(interaction, 'String', 'mode');
-    const selected = mode === 'recent'
-        ? members.sort((a, b) => b.joinedTimestamp - a.joinedTimestamp).slice(0, option(interaction, 'Integer', 'amount') || 0)
+    const matched = mode === 'recent'
+        ? members.slice(0, option(interaction, 'Integer', 'amount') || 0)
         : members.filter(member => member.joinedTimestamp >= Date.now() - (option(interaction, 'Integer', 'minutes') || 0) * 60000);
+    const selected = matched.slice(0, 1000);
     if (!selected.length) throw new Error('No members matched the cleanup selection.');
     const action = option(interaction, 'String', 'punishment').toUpperCase();
     const failures = [];
-    for (const member of selected.slice(0, 1000)) {
+    for (const member of selected) {
         try {
             await executeMemberAction({ guild: interaction.guild, executor: interaction.member, target: member, action, reason: 'Raid cleanup' });
         } catch (error) { failures.push(`${member.id}: ${error.message}`); }
     }
-    return reply(interaction, 'Raid Cleanup', `Processed **${selected.length - failures.length}/${selected.length}** members.${failures.length ? ` ${failures.length} failed.` : ''}`);
+    return reply(interaction, 'Raid Cleanup', `Processed **${selected.length - failures.length}/${selected.length}** members.${failures.length ? ` ${failures.length} failed.` : ''}${matched.length > selected.length ? ` ${matched.length - selected.length} more matched but were left alone, because one run is capped at 1000.` : ''}`);
 }
 
 async function manageMigration(interaction) {
@@ -520,8 +556,9 @@ async function manageMigration(interaction) {
         sqlite.prepare('UPDATE automod_config SET native_rule_id = NULL, native_nsfw_rule_id = NULL WHERE guild_id = ?').run(guildId);
         return;
     }
-    const keywords = sqlite.prepare("SELECT value FROM automod_rules WHERE guild_id = ? AND kind = 'keyword' ORDER BY value LIMIT 1000")
-        .all(guildId).map(row => row.value);
+    const triggerMetadata = nativeKeywordMetadata(guildId);
+    const keywords = triggerMetadata.keywordFilter;
+    if (!keywords.length) await syncKeywordRule(interaction.guild);
     const roles = sqlite.prepare("SELECT target_id FROM automod_exemptions WHERE guild_id = ? AND target_type = 'role' ORDER BY target_id LIMIT 20")
         .all(guildId).map(row => row.target_id);
     const channels = sqlite.prepare("SELECT target_id FROM automod_exemptions WHERE guild_id = ? AND target_type = 'channel' ORDER BY target_id LIMIT 50")
@@ -534,11 +571,9 @@ async function manageMigration(interaction) {
     }
     if (keywords.length) {
         let keywordRule = config.native_rule_id && await interaction.guild.autoModerationRules.fetch(config.native_rule_id).catch(() => null);
-        const allowList = sqlite.prepare("SELECT value FROM automod_rules WHERE guild_id = ? AND kind = 'allowword' ORDER BY value LIMIT 100")
-            .all(guildId).map(row => row.value);
         const payload = {
             name: 'ByteBot Keywords', eventType: AutoModerationRuleEventType.MessageSend,
-            triggerType: AutoModerationRuleTriggerType.Keyword, triggerMetadata: { keywordFilter: keywords, allowList },
+            triggerType: AutoModerationRuleTriggerType.Keyword, triggerMetadata,
             actions: [{ type: AutoModerationActionType.BlockMessage, metadata: { customMessage: 'Blocked by ByteBot AutoMod.' } }],
             exemptRoles: roles, exemptChannels: channels, enabled: Boolean(config.enabled && keywordsEnabled), reason: 'ByteBot keyword migration'
         };

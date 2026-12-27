@@ -159,7 +159,7 @@ function renderConditionals(template, values) {
             }
             return !['', 'false', 'no', '0', 'none', 'null'].includes(conditionalValue(branch.condition, values).toLowerCase());
         });
-        source = source.replace(match[0], chosen?.content || '');
+        source = source.replace(match[0], () => chosen?.content || '');
     }
     return source;
 }

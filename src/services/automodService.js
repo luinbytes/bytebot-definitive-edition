@@ -1,6 +1,7 @@
 const path = require('path');
 const { Worker } = require('worker_threads');
-const { PermissionFlagsBits } = require('discord.js');
+const { randomUUID } = require('crypto');
+const { AutoModerationActionType, PermissionFlagsBits } = require('discord.js');
 const { sqlite } = require('../database');
 const { executeMemberAction, executeRecordedAction } = require('./moderationService');
 
@@ -9,6 +10,8 @@ const FILTERS = [
     'repetition', 'walloftext', 'keywords', 'musicfiles', 'nicknames', 'nsfw', 'malicious'
 ];
 const ACTIONS = ['delete', 'timeout', 'warn', 'kick', 'ban', 'jail', 'strip', 'stripstaff'];
+// caps is a percentage and walloftext a character count, so the shared default of 5 would match ordinary messages.
+const FILTER_THRESHOLDS = { caps: 70, walloftext: 1000 };
 const RULE_LIMITS = { keyword: 1000, regex: 10, blacklist: 1000, allowlink: 100, allowword: 100 };
 const WINDOW_KEY_LIMIT = 10000;
 const REGEX_QUEUE_LIMIT = 100;
@@ -42,7 +45,8 @@ function upsertFilter(guildId, filter, changes) {
         throw new Error('AutoMod secondary thresholds must be between 0 and 2000.');
     }
     if (changes.action != null && !ACTIONS.includes(changes.action)) throw new Error('Unknown AutoMod action.');
-    sqlite.prepare('INSERT INTO automod_filters (guild_id, filter) VALUES (?, ?) ON CONFLICT DO NOTHING').run(guildId, filter);
+    sqlite.prepare('INSERT INTO automod_filters (guild_id, filter, threshold) VALUES (?, ?, ?) ON CONFLICT DO NOTHING')
+        .run(guildId, filter, FILTER_THRESHOLDS[filter] || 5);
     const columns = { enabled: 'enabled', threshold: 'threshold', secondaryThreshold: 'secondary_threshold', action: 'action' };
     const updates = Object.entries(changes).filter(([key]) => columns[key]);
     if (updates.length) {
@@ -385,7 +389,10 @@ async function handleMemberUpdate(oldMember, newMember, now = Date.now()) {
 async function handleNativeActionExecution(execution, now = Date.now()) {
     const guild = execution.guild;
     const config = sqlite.prepare('SELECT * FROM automod_config WHERE guild_id = ?').get(guild.id);
-    if (!config?.enabled || !execution.messageId) return null;
+    if (!config?.enabled) return null;
+    // Discord sends one event per rule action and no message ID for a blocked message, so only the block itself counts.
+    if (!execution.messageId && execution.action?.type !== AutoModerationActionType.BlockMessage) return null;
+    const messageId = execution.messageId || `native-${randomUUID()}`;
     const filterName = execution.ruleId === config.native_rule_id
         ? 'keywords' : execution.ruleId === config.native_nsfw_rule_id ? 'nsfw' : null;
     if (!filterName) return null;
@@ -397,7 +404,7 @@ async function handleNativeActionExecution(execution, now = Date.now()) {
     const inserted = sqlite.prepare(`
         INSERT INTO automod_incidents (guild_id, user_id, message_id, filter, action, status, created_at)
         VALUES (?, ?, ?, ?, ?, 'pending', ?) ON CONFLICT (guild_id, message_id) DO NOTHING
-    `).run(guild.id, member.id, execution.messageId, `native:${filterName}`, filter.action, now);
+    `).run(guild.id, member.id, messageId, `native:${filterName}`, filter.action, now);
     if (!inserted.changes) return null;
     let action = filter.action;
     let durationMs = config.timeout_ms;
@@ -420,7 +427,7 @@ async function handleNativeActionExecution(execution, now = Date.now()) {
         error = caught.message;
     }
     sqlite.prepare('UPDATE automod_incidents SET action = ?, status = ?, error = ? WHERE guild_id = ? AND message_id = ?')
-        .run(action, status, error, guild.id, execution.messageId);
+        .run(action, status, error, guild.id, messageId);
     return { filter: `native:${filterName}`, action, status, error };
 }
 
@@ -478,7 +485,7 @@ async function cleanup() {
 }
 
 module.exports = {
-    FILTERS, ACTIONS, ensureConfig, upsertFilter, addRule, removeRule, addRegex, testRegex, testRegexRules,
+    FILTERS, FILTER_THRESHOLDS, ACTIONS, ensureConfig, upsertFilter, addRule, removeRule, addRegex, testRegex, testRegexRules,
     getActiveStrikes, setStrikeLevel, isExempt, handleMessage, handleMemberUpdate,
     handleNativeActionExecution, reconcileNativeRules, forgetNativeRule, recoverPendingIncidents, cleanup
 };
