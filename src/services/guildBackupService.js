@@ -236,13 +236,21 @@ function liveMatch(guild, backup, section, item) {
     const live = guild[section]?.cache?.get(item.sourceId);
     if (!live) return null;
     if (section === 'roles') {
-        if (live.managed || live.id === guild.id || live.editable === false) return null;
+        if (live.managed || live.id === guild.id) return null;
+        // ByteBot can neither change nor grant a role above it, so that one is simply left alone.
+        if (live.editable === false) return live;
         // A role that gained permissions since the backup is not the same role any more.
         const gained = BigInt(live.permissions?.bitfield ?? 0n) & ~BigInt(item.permissions ?? 0);
         if (gained !== 0n) return null;
     }
     if (section === 'emojis' && live.managed) return null;
     return live;
+}
+
+// Only reuse a live role the actor could still manage, so grants never point above them.
+function reusableRole(guild, backup, role, actor) {
+    const match = liveMatch(guild, backup, 'roles', role);
+    return match && (actor.id === guild.ownerId || match.position < actor.roles?.highest?.position) ? match : null;
 }
 
 // Discord's maximum number of guild roles / channels reached.
@@ -388,7 +396,10 @@ class GuildBackupService {
             ...this.sqlite.prepare('SELECT permission FROM denied_role_permissions WHERE guild_id = ?').all(guild.id),
             ...(bytebot.denied_role_permissions || [])
         ];
-        const roles = [...roleIds].map(id => ({ id, role: savedRoles.get(id) || guild.roles.cache.get(id) }));
+        const roles = [...roleIds].map(id => {
+            const live = guild.roles.cache.get(id);
+            return { id, role: live?.editable === false ? live : savedRoles.get(id) || live };
+        });
         if (changesAchievementConfig || achievementIds.size) {
             const rewards = this.sqlite.prepare('SELECT achievement_id, role_id FROM achievement_roles WHERE guild_id = ?').all(guild.id);
             for (const reward of rewards) {
@@ -460,7 +471,9 @@ class GuildBackupService {
                     && (!Number.isFinite(actor.roles?.highest?.position) || role.position >= actor.roles.highest.position));
                 if (blocked) throw new Error(`Role ${blocked.name} is at or above your highest role and cannot be removed.`);
             }
-            const blocked = [...guild.roles.cache.values()].find(role => role.id !== guild.id && !role.managed && role.editable === false);
+            const kept = new Set(backup.guildId === guild.id ? backup.payload.roles.map(role => role.sourceId) : []);
+            const blocked = [...guild.roles.cache.values()].find(role => role.id !== guild.id && !role.managed
+                && role.editable === false && !kept.has(role.id));
             if (blocked) throw new Error(`Role ${blocked.name} is above ByteBot and cannot be removed.`);
         }
         if (mode === 'destructive' && sections.includes('channels')) {
@@ -482,6 +495,8 @@ class GuildBackupService {
         if (sections.includes('roles')) {
             const denied = this.sqlite.prepare('SELECT permission FROM denied_role_permissions WHERE guild_id = ?').all(guild.id);
             for (const role of backup.payload.roles) {
+                // Left alone below, so it does not have to be within ByteBot's reach.
+                if (reusableRole(guild, backup, role, actor)?.editable === false) continue;
                 const permissions = BigInt(role.permissions);
                 if (!owner && (!Number.isFinite(actor.roles?.highest?.position) || role.position >= actor.roles.highest.position)) {
                     throw new Error(`Role ${role.name} is at or above your highest role.`);
@@ -553,12 +568,9 @@ class GuildBackupService {
         }
 
         if (plan.sections.includes('roles')) {
-            const owner = actor.id === guild.ownerId;
             const waiting = [];
             const restoreOne = async (role, retrying = false) => {
-                const match = liveMatch(guild, backup, 'roles', role);
-                // Only reuse a live role the actor could still manage, so grants never point above them.
-                const live = match && (owner || match.position < actor.roles?.highest?.position) ? match : null;
+                const live = reusableRole(guild, backup, role, actor);
                 try {
                     if (live) {
                         roleIds.set(role.sourceId, live.id);

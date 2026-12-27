@@ -5,6 +5,7 @@ const https = require('https');
 const net = require('net');
 const os = require('os');
 const path = require('path');
+const { UserFacingError } = require('../utils/errorHandlerUtil');
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_IMAGE_EDGE = 4096;
@@ -115,7 +116,7 @@ function imageMetadata(buffer) {
             return { format: 'webp', width: buffer.readUInt16LE(26) & 0x3FFF, height: buffer.readUInt16LE(28) & 0x3FFF };
         }
     }
-    throw new Error('Image bytes are not a supported PNG, JPG, GIF, or WebP file.');
+    throw new UserFacingError('Image bytes are not a supported PNG, JPG, GIF, or WebP file.');
 }
 
 function validateMediaMetadata(input = {}, options = {}) {
@@ -128,15 +129,15 @@ function validateMediaMetadata(input = {}, options = {}) {
     const width = input.width;
     const height = input.height;
     const duration = input.duration ?? input.durationSecs ?? input.duration_secs;
-    if (size != null && (!Number.isFinite(size) || size < 0 || size > maxBytes)) throw new Error('Media cannot exceed 8 MB.');
-    if ((width == null) !== (height == null)) throw new Error('Media dimensions must include width and height.');
+    if (size != null && (!Number.isFinite(size) || size < 0 || size > maxBytes)) throw new UserFacingError('Media cannot exceed 8 MB.');
+    if ((width == null) !== (height == null)) throw new UserFacingError('Media dimensions must include width and height.');
     if (width != null && (!Number.isFinite(width) || !Number.isFinite(height)
         || width < 1 || height < 1 || width > maxEdge || height > maxEdge || width * height > maxPixels)) {
-        throw new Error('Media dimensions exceed the safe processing limit.');
+        throw new UserFacingError('Media dimensions exceed the safe processing limit.');
     }
-    if (duration == null && options.requireDuration) throw new Error('Media duration is required before processing.');
+    if (duration == null && options.requireDuration) throw new UserFacingError('Media duration is required before processing.');
     if (duration != null && (!Number.isFinite(duration) || duration < 0 || duration > maxDuration)) {
-        throw new Error('Media duration exceeds the safe processing limit.');
+        throw new UserFacingError('Media duration exceeds the safe processing limit.');
     }
 }
 
@@ -164,7 +165,7 @@ function resolveImageInput({ attachment, member, message, url, user } = {}) {
     if (url != null) return { url };
     const selfAvatar = avatar(user);
     if (selfAvatar) return { url: selfAvatar };
-    throw new Error('Provide an image attachment, member, reply, URL, or avatar.');
+    throw new UserFacingError('Provide an image attachment, member, reply, URL, or avatar.');
 }
 
 function discard(response) {
@@ -173,7 +174,7 @@ function discard(response) {
 
 function untilAbort(signal) {
     return new Promise((_, reject) => {
-        const fail = () => reject(new Error('Media download timed out.'));
+        const fail = () => reject(new UserFacingError('Media download timed out.'));
         if (signal.aborted) fail();
         else signal.addEventListener('abort', fail, { once: true });
     });
@@ -187,7 +188,7 @@ async function responseBuffer(response, maxBytes) {
             total += chunk.length;
             if (total > maxBytes) {
                 response.destroy?.();
-                throw new Error('Media cannot exceed 8 MB.');
+                throw new UserFacingError('Media cannot exceed 8 MB.');
             }
             chunks.push(Buffer.from(chunk));
         }
@@ -207,24 +208,32 @@ class MediaService {
 
     async image(input, options = {}) {
         validateMediaMetadata(typeof input === 'object' ? input : {}, options);
-        const url = new URL(typeof input === 'string' ? input : input?.url);
-        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
-            throw new Error('Images must use a public HTTP or HTTPS URL.');
+        const source = typeof input === 'string' ? input : input?.url;
+        const url = URL.canParse(source) ? new URL(source) : null;
+        if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+            throw new UserFacingError('Images must use a public HTTP or HTTPS URL.');
         }
         if (net.isIP(url.hostname.replace(/^\[|\]$/g, '')) && privateAddress(url.hostname)) {
-            throw new Error('Images must be hosted at a public address.');
+            throw new UserFacingError('Images must be hosted at a public address.');
         }
         const allowedFormats = new Set((options.formats || [...IMAGE_FORMATS])
             .map(format => String(format).toLowerCase().replace('jpg', 'jpeg')));
         const declaredFormat = normalizeType(input?.contentType ?? input?.content_type);
         if ((input?.contentType || input?.content_type) && (!declaredFormat || !allowedFormats.has(declaredFormat))) {
-            throw new Error('Images must use an allowed PNG, JPG, GIF, or WebP format.');
+            throw new UserFacingError('Images must use an allowed PNG, JPG, GIF, or WebP format.');
         }
         const signal = AbortSignal.timeout(this.timeoutMs);
-        const addresses = await Promise.race([this.lookup(url.hostname), untilAbort(signal)]);
+        const resolveHost = async () => {
+            try {
+                return await this.lookup(url.hostname);
+            } catch (cause) {
+                throw new UserFacingError('That image host could not be found.', { cause });
+            }
+        };
+        const addresses = await Promise.race([resolveHost(), untilAbort(signal)]);
         const resolved = Array.isArray(addresses) ? addresses : [addresses];
         if (!resolved.length || resolved.some(entry => privateAddress(entry.address || entry))) {
-            throw new Error('Images must be hosted at a public address.');
+            throw new UserFacingError('Images must be hosted at a public address.');
         }
         const destination = resolved[0];
         const address = destination.address || destination;
@@ -236,28 +245,28 @@ class MediaService {
         const status = response.statusCode;
         if (status < 200 || status >= 300) {
             discard(response);
-            throw new Error('Image download failed.');
+            throw new UserFacingError('Image download failed.');
         }
         const responseFormat = normalizeType(response.headers['content-type']);
         if (!responseFormat || !allowedFormats.has(responseFormat)) {
             discard(response);
-            throw new Error('Images must use an allowed PNG, JPG, GIF, or WebP format.');
+            throw new UserFacingError('Images must use an allowed PNG, JPG, GIF, or WebP format.');
         }
         const maxBytes = boundedLimit(options.maxBytes ?? MAX_IMAGE_BYTES, MAX_IMAGE_BYTES, 'Media byte limit');
         const length = Number(response.headers['content-length'] || 0);
         if (!Number.isFinite(length) || length < 0 || length > maxBytes) {
             discard(response);
-            throw new Error('Media cannot exceed 8 MB.');
+            throw new UserFacingError('Media cannot exceed 8 MB.');
         }
         const buffer = await responseBuffer(response, maxBytes);
         const metadata = imageMetadata(buffer);
         if (metadata.format !== responseFormat || (declaredFormat && metadata.format !== declaredFormat)) {
-            throw new Error('Image content type does not match its bytes.');
+            throw new UserFacingError('Image content type does not match its bytes.');
         }
         validateMediaMetadata({ ...metadata, size: buffer.length }, options);
         if (input?.width != null && input?.height != null
             && (input.width !== metadata.width || input.height !== metadata.height)) {
-            throw new Error('Image dimensions do not match the downloaded bytes.');
+            throw new UserFacingError('Image dimensions do not match the downloaded bytes.');
         }
         return { buffer, ...metadata, contentType: `image/${metadata.format}` };
     }
@@ -292,9 +301,9 @@ class ProcessingQueue {
     }
 
     run(task) {
-        if (!this.enabled) return Promise.reject(new Error('Media processing is disabled.'));
+        if (!this.enabled) return Promise.reject(new UserFacingError('Media processing is disabled.'));
         if (this.failed) return Promise.reject(this.failed);
-        if (this.pending >= this.maxPending) return Promise.reject(new Error('Media processing queue is full.'));
+        if (this.pending >= this.maxPending) return Promise.reject(new UserFacingError('Media processing queue is full.'));
         this.pending++;
         let resolveResult;
         let rejectResult;
@@ -332,10 +341,10 @@ class ProcessingQueue {
                 controller.abort();
                 this.stuck++;
                 if (this.stuck >= MAX_STUCK_TASKS && !this.failed) {
-                    this.failed = this.stuckFailure = new Error('Media processing is paused while earlier jobs that timed out finish.');
+                    this.failed = this.stuckFailure = new UserFacingError('Media processing is paused while earlier jobs that timed out finish.');
                     for (const reject of this.waiting) reject(this.failed);
                 }
-                fail(new Error('Media processing timed out.'));
+                fail(new UserFacingError('Media processing timed out.'));
                 work.finally(async () => {
                     this.stuck--;
                     if (this.failed && this.failed === this.stuckFailure && this.stuck < MAX_STUCK_TASKS) this.failed = null;
@@ -360,7 +369,7 @@ class ProcessingQueue {
     }
 
     async close() {
-        this.failed ||= new Error('Media processing queue is closed.');
+        this.failed ||= new UserFacingError('Media processing queue is closed.');
         this.controller?.abort();
         for (const reject of this.waiting) reject(this.failed);
         await this.tail;

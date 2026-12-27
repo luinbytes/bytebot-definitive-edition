@@ -191,7 +191,7 @@ async function executeMemberAction({ guild, executor, target, action, reason, du
         reason,
         durationMs,
         metadata: action === 'JAIL' || action === 'UNJAIL'
-            ? { jailRoleId: jailConfig.jail_role_id, previousRoleIds }
+            ? { jailRoleId: jailConfig.jail_role_id, previousRoleIds, jailCaseNumber: jailState?.case_number }
             : roleId
             ? { roleId, roleOperation: roleAction[1] }
             : strippedRoles.length ? { strippedRoleIds: strippedRoles.map(role => role.id) }
@@ -532,9 +532,12 @@ async function undoCase({ guild, executor, caseNumber, reason }) {
         } else if (moderationCase.action === 'WARN') {
             // Warning state is the case itself; marking it undone is the inverse.
         } else if (moderationCase.action === 'JAIL') {
-            const jail = sqlite.prepare(`SELECT state FROM moderation_jail_state WHERE guild_id = ? AND user_id = ?`)
+            const jail = sqlite.prepare(`SELECT state, case_number FROM moderation_jail_state WHERE guild_id = ? AND user_id = ?`)
                 .get(guild.id, moderationCase.target_id);
             if (!jail || !['active', 'pending'].includes(jail.state)) throw new Error('This member is no longer jailed.');
+            if (jail.case_number !== caseNumber) {
+                throw new Error(`This member is now jailed under case #${jail.case_number}. Undo that case instead.`);
+            }
             sqlite.prepare(`UPDATE moderation_jail_state SET state = 'removing' WHERE guild_id = ? AND user_id = ? AND state IN ('active', 'pending')`)
                 .run(guild.id, moderationCase.target_id);
             await target.roles.set(metadata.previousRoleIds, reason);
@@ -547,7 +550,8 @@ async function undoCase({ guild, executor, caseNumber, reason }) {
                 VALUES (?, ?, ?, ?, 'active', ?)
                 ON CONFLICT (guild_id, user_id) DO UPDATE SET case_number = excluded.case_number,
                     previous_role_ids = excluded.previous_role_ids, state = 'active', created_at = excluded.created_at
-            `).run(guild.id, moderationCase.target_id, caseNumber, JSON.stringify(metadata.previousRoleIds), Date.now());
+            `).run(guild.id, moderationCase.target_id, metadata.jailCaseNumber ?? caseNumber,
+                JSON.stringify(metadata.previousRoleIds), Date.now());
         } else if (metadata.strippedRoleIds) {
             const added = [];
             try {

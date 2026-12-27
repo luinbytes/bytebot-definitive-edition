@@ -37,6 +37,7 @@ async function handleGuildDelete(guild) {
             for (const table of VOICE_MASTER_TABLES) sqlite.prepare(`DELETE FROM ${table} WHERE guild_id = ?`).run(guild.id);
             sqlite.prepare('DELETE FROM bytepods WHERE guild_id = ? AND source_channel_id IS NOT NULL').run(guild.id);
         })()],
+        ['server listing', () => sqlite.prepare('DELETE FROM server_listings WHERE guild_id = ?').run(guild.id)],
         ['music service', () => guild.client.musicService?.purgeGuild(guild.id)],
         ['music config', () => db.delete(musicConfig).where(eq(musicConfig.guildId, guild.id))],
         ['community utilities', () => guild.client.communityUtilityService?.purgeGuild(guild.id)],

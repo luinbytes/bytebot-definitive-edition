@@ -15,7 +15,7 @@ module.exports = {
             if (!newMessage.guild || newMessage.author?.bot || oldMessage.content === newMessage.content) return;
             if (oldMessage.partial && Date.now() - (newMessage.editedTimestamp || 0) > EDIT_AGE_LIMIT_MS) return;
             if (captureSnipe) client.funService?.captureEdited(oldMessage, newMessage);
-            if (await handleMassMention(newMessage)) return;
+            if ((await handleMassMention(newMessage))?.status === 'punished') return;
             await handleMessage(newMessage);
         } catch (error) {
             logger.error(`Security message-update handler failed for ${newMessage.id}: ${error.message}`);

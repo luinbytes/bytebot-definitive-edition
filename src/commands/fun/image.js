@@ -1,6 +1,7 @@
 const { PermissionFlagsBits, SlashCommandBuilder } = require('discord.js');
 const { resolveImageInput } = require('../../services/mediaService');
 const { EFFECTS, ImageManipulationService, MAX_OUTPUT_BYTES } = require('../../services/imageManipulationService');
+const { UserFacingError } = require('../../utils/errorHandlerUtil');
 
 function source(subcommand) {
     return subcommand
@@ -52,7 +53,7 @@ module.exports = {
         const attachment = interaction.options.getAttachment('image');
         const user = interaction.options.getUser('user');
         const url = interaction.options.getString('url');
-        if ([attachment, user, url].filter(Boolean).length > 1) throw new Error('Provide only one image, user, or URL.');
+        if ([attachment, user, url].filter(Boolean).length > 1) throw new UserFacingError('Provide only one image, user, or URL.');
         const input = resolveImageInput({ attachment, member: user, url, user: interaction.user });
         const limit = Math.min(interaction.attachmentSizeLimit || MAX_OUTPUT_BYTES, MAX_OUTPUT_BYTES);
         const group = interaction.options.getSubcommandGroup();

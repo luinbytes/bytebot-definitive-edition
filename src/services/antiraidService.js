@@ -96,6 +96,7 @@ async function recordIncident(member, module, punishment, count = 1) {
     } catch (caught) {
         status = 'failed';
         error = caught.message;
+        logger.warn(`AntiRaid could not ${punishment} ${member.id} in ${member.guild.id} for ${module}: ${error}`);
     }
     sqlite.prepare('UPDATE antiraid_incidents SET status = ?, error = ? WHERE id = ?')
         .run(status, error, Number(result.lastInsertRowid));

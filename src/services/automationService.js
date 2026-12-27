@@ -234,6 +234,8 @@ class AutomationService {
         const rule = await this.get(member.guild.id, 'vanity', 'main');
         if (!rule?.enabled) return;
         const config = configOf(rule);
+        // Older versions could enable vanity with no text, which every status matches.
+        if (!config.vanity) return;
         const text = newPresence.activities?.map(activity => activity.state || activity.name).join(' ') || '';
         const oldText = oldPresence?.activities?.map(activity => activity.state || activity.name).join(' ') || '';
         const matches = config.strict ? text === config.vanity : text.toLowerCase().includes(String(config.vanity || '').toLowerCase());

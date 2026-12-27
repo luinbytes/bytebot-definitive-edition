@@ -258,6 +258,8 @@ class ActivityStreakService {
 
     async checkMissedDays() {
         try {
+            // A bot that was down on the 1st owes this month's freeze before any missed day is judged.
+            await this.resetMonthlyFreezes();
             const processedCount = await this.reconcileAllStreaks('checkMissedDays');
             if (processedCount > 0) {
                 logger.success(`Processed ${processedCount} missed streak check(s)`);
@@ -1325,25 +1327,27 @@ class ActivityStreakService {
         }
     }
 
-    async cleanupOrphanedRoles() {
+    /** Cleans one guild when asked to by hand, otherwise every guild that has not turned cleanup off. */
+    async cleanupOrphanedRoles(onlyGuildId = null) {
+        let totalCleaned = 0;
+        let totalDeleted = 0;
         try {
             logger.info('Starting orphaned achievement role cleanup...');
 
-            const guildsWithCleanup = await dbLog.select('achievementRoleConfig',
-                () => db.select()
-                    .from(achievementRoleConfig)
-                    .where(eq(achievementRoleConfig.cleanupOrphaned, true)),
+            // Cleanup is on by default, so a guild that never saved role settings has no config row but still counts.
+            const guildIds = onlyGuildId ? [onlyGuildId] : (await dbLog.select('achievementRoles',
+                () => db.selectDistinct({ guildId: achievementRoles.guildId })
+                    .from(achievementRoles)
+                    .leftJoin(achievementRoleConfig, eq(achievementRoleConfig.guildId, achievementRoles.guildId))
+                    .where(or(isNull(achievementRoleConfig.cleanupOrphaned), eq(achievementRoleConfig.cleanupOrphaned, true))),
                 { operation: 'cleanupOrphanedRoles' }
-            );
+            )).map(row => row.guildId);
 
-            let totalCleaned = 0;
-            let totalDeleted = 0;
-
-            for (const config of guildsWithCleanup) {
+            for (const guildId of guildIds) {
                 try {
-                    const guild = await this.client.guilds.fetch(config.guildId).catch(() => null);
+                    const guild = await this.client.guilds.fetch(guildId).catch(() => null);
                     if (!guild) {
-                        logger.debug(`Guild ${config.guildId} not found, skipping cleanup`);
+                        logger.debug(`Guild ${guildId} not found, skipping cleanup`);
                         continue;
                     }
 
@@ -1389,7 +1393,7 @@ class ActivityStreakService {
                     }
 
                 } catch (guildError) {
-                    logger.error(`Error cleaning up roles for guild ${config.guildId}:`, guildError);
+                    logger.error(`Error cleaning up roles for guild ${guildId}:`, guildError);
                 }
             }
 
@@ -1398,6 +1402,7 @@ class ActivityStreakService {
         } catch (error) {
             logger.error('Error during orphaned role cleanup:', error);
         }
+        return { cleaned: totalCleaned, deleted: totalDeleted };
     }
 
     cleanup() {

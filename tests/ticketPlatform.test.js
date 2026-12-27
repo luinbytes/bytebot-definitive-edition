@@ -31,8 +31,10 @@ describe('ticket platform', () => {
         const log = { send: jest.fn(async () => ({ id: 'log-message' })) };
         const opener = { send: jest.fn(async () => ({})) };
         const guild = {
+            roles: { cache: new Map([['support', { id: 'support' }]]) },
             channels: { cache: new Map([['channel1', channel], ['logs', log]]), fetch: jest.fn(async () => null) }
         };
+        channel.guild = guild;
         service.client = {
             user: { id: 'bot' }, guilds: { cache: new Map([['guild1', guild]]) },
             users: { fetch: jest.fn(async () => opener) }

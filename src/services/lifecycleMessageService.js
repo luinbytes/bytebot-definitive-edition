@@ -3,6 +3,7 @@ const { sqlite } = require('../database');
 const embeds = require('../utils/embeds');
 const logger = require('../utils/logger');
 const { fetchChannel, safeChannelSend } = require('../utils/discordApiUtil');
+const { UserFacingError } = require('../utils/errorHandlerUtil');
 
 const TYPES = new Set(['welcome', 'goodbye', 'boost', 'join_dm']);
 const DEFAULTS = {
@@ -107,18 +108,19 @@ function supportedVariables() {
 function variableNames(template) {
     return [...String(template).matchAll(/\{\{?([A-Za-z][\w.]*)\}\}?/g)]
         .map(match => match[1])
-        .filter(name => !EMBED_KEYS.has(name.toLowerCase()));
+        // {else} belongs to an {if} block, it is not a variable.
+        .filter(name => name.toLowerCase() !== 'else' && !EMBED_KEYS.has(name.toLowerCase()));
 }
 
 function validateTemplate(template) {
-    if (typeof template !== 'string' || !template.trim()) throw new Error('Message template cannot be empty.');
-    if (template.length > 2000) throw new Error('Message template cannot exceed 2000 characters.');
+    if (typeof template !== 'string' || !template.trim()) throw new UserFacingError('Message template cannot be empty.');
+    if (template.length > 2000) throw new UserFacingError('Message template cannot exceed 2000 characters.');
     if (/@everyone|@here|<@&\d+>|<@!?\d+>/.test(template)) {
-        throw new Error('Templates cannot contain literal mass, role, or user mentions; use {user} for the lifecycle member.');
+        throw new UserFacingError('Templates cannot contain literal mass, role, or user mentions; use {user} for the lifecycle member.');
     }
     const known = valuesFor({ id: '0', guild: { name: '', memberCount: 0 }, user: { username: '', createdAt: new Date(0) } });
     const unknown = variableNames(template).find(name => !Object.hasOwn(known, name));
-    if (unknown) throw new Error(`Unknown template variable: {${unknown}}`);
+    if (unknown) throw new UserFacingError(`Unknown template variable: {${unknown}}`);
     if (/\{embed\}/i.test(template) && !/\{(?:if |cscript:|cv2)/i.test(template)) parseEmbedScript(template, known);
     return template;
 }
@@ -181,7 +183,7 @@ function renderTemplate(template, member, channel = null, overrides = {}) {
 }
 
 function assertType(type) {
-    if (!TYPES.has(type)) throw new Error(`Unknown lifecycle message type: ${type}`);
+    if (!TYPES.has(type)) throw new UserFacingError(`Unknown lifecycle message type: ${type}`);
 }
 
 function getConfig(guildId, type) {
@@ -199,10 +201,10 @@ function getConfig(guildId, type) {
 function setConfig(guildId, type, changes) {
     assertType(type);
     if (changes.template !== undefined) validateTemplate(changes.template);
-    if (changes.format !== undefined && !['text', 'embed'].includes(changes.format)) throw new Error('Format must be text or embed.');
+    if (changes.format !== undefined && !['text', 'embed'].includes(changes.format)) throw new UserFacingError('Format must be text or embed.');
     if (changes.deleteAfterSeconds !== undefined && changes.deleteAfterSeconds !== null
         && (!Number.isInteger(changes.deleteAfterSeconds) || changes.deleteAfterSeconds < 1 || changes.deleteAfterSeconds > 30)) {
-        throw new Error('Auto-delete must be between 1 and 30 seconds.');
+        throw new UserFacingError('Auto-delete must be between 1 and 30 seconds.');
     }
     return sqlite.transaction(() => {
         const current = getConfig(guildId, type) || {};
@@ -218,7 +220,7 @@ function setConfig(guildId, type, changes) {
         const extra = sqlite.prepare('SELECT channel_id FROM lifecycle_message_channels WHERE guild_id = ? AND type = ?')
             .all(guildId, type).map(item => item.channel_id);
         if (new Set([row.channelId, ...extra].filter(Boolean)).size > MAX_LIFECYCLE_CHANNELS) {
-            throw new Error(`At most ${MAX_LIFECYCLE_CHANNELS} ${type} channels are allowed.`);
+            throw new UserFacingError(`At most ${MAX_LIFECYCLE_CHANNELS} ${type} channels are allowed.`);
         }
         sqlite.prepare(`
             INSERT INTO lifecycle_messages (guild_id, type, channel_id, template, enabled, format, delete_after_seconds, updated_at)
@@ -263,7 +265,7 @@ function addLifecycleChannel(guildId, type, channelId) {
     return sqlite.transaction(() => {
         const channels = listLifecycleChannels(guildId, type);
         if (channels.includes(channelId)) return channels;
-        if (channels.length >= MAX_LIFECYCLE_CHANNELS) throw new Error(`At most ${MAX_LIFECYCLE_CHANNELS} ${type} channels are allowed.`);
+        if (channels.length >= MAX_LIFECYCLE_CHANNELS) throw new UserFacingError(`At most ${MAX_LIFECYCLE_CHANNELS} ${type} channels are allowed.`);
         if (!channels.length) {
             setConfig(guildId, type, { channelId });
             return listLifecycleChannels(guildId, type);
@@ -295,13 +297,13 @@ function setLifecycleChannelTemplate(guildId, type, channelId, template) {
     if (getConfig(guildId, type)?.channel_id === channelId) return setConfig(guildId, type, { template });
     const changed = sqlite.prepare(`UPDATE lifecycle_message_channels SET template = ?
         WHERE guild_id = ? AND type = ? AND channel_id = ?`).run(template, guildId, type, channelId).changes;
-    if (!changed) throw new Error('That lifecycle channel is not configured.');
+    if (!changed) throw new UserFacingError('That lifecycle channel is not configured.');
     return template;
 }
 
 function httpUrl(value, message = 'URLs must use HTTP or HTTPS.') {
     const url = new URL(value);
-    if (!['http:', 'https:'].includes(url.protocol)) throw new Error(message);
+    if (!['http:', 'https:'].includes(url.protocol)) throw new UserFacingError(message);
     return url.toString();
 }
 
@@ -315,12 +317,12 @@ function parseEmbedScript(template, replacements = null) {
     let buttons = [];
     const flushButtons = () => {
         if (!buttons.length) return;
-        if (payload.components.length === 5) throw new Error('Embed scripts can contain at most 5 button rows.');
+        if (payload.components.length === 5) throw new UserFacingError('Embed scripts can contain at most 5 button rows.');
         payload.components.push(new ActionRowBuilder().addComponents(buttons.splice(0, 5)));
     };
     for (const token of tokens) {
         const match = token.match(/^\{([a-z]+)(?::\s*([\s\S]*))?\}$/i);
-        if (!match || !EMBED_KEYS.has(match[1].toLowerCase())) throw new Error(`Invalid embed directive: ${token.slice(0, 40)}`);
+        if (!match || !EMBED_KEYS.has(match[1].toLowerCase())) throw new UserFacingError(`Invalid embed directive: ${token.slice(0, 40)}`);
         const key = match[1].toLowerCase();
         const value = match[2] || '';
         if (key === 'embed') {
@@ -329,7 +331,7 @@ function parseEmbedScript(template, replacements = null) {
             payload.embeds.push(embed);
         } else if (key === 'content') payload.content = value.slice(0, 2000);
         else {
-            if (!embed) throw new Error(`{${key}} must follow {embed}.`);
+            if (!embed) throw new UserFacingError(`{${key}} must follow {embed}.`);
             if (key === 'title') embed.setTitle(value.slice(0, 256));
             else if (key === 'description') embed.setDescription(value.slice(0, 4096));
             else if (key === 'color') embed.setColor(value.startsWith('#') ? Number.parseInt(value.slice(1), 16) : Number(value));
@@ -342,20 +344,20 @@ function parseEmbedScript(template, replacements = null) {
                 embed.setAuthor({ name: name.slice(0, 256), ...(iconURL && { iconURL: httpUrl(iconURL) }), ...(url && { url: httpUrl(url) }) });
             } else if (key === 'field' || key === 'fields') {
                 const [name, fieldValue, inline] = value.split('&&').map(part => part.trim());
-                if (!name || !fieldValue) throw new Error('Embed fields require name && value.');
-                if ((embed.data.fields?.length || 0) === 25) throw new Error('Each embed can contain at most 25 fields.');
+                if (!name || !fieldValue) throw new UserFacingError('Embed fields require name && value.');
+                if ((embed.data.fields?.length || 0) === 25) throw new UserFacingError('Each embed can contain at most 25 fields.');
                 embed.addFields({ name: name.slice(0, 256), value: fieldValue.slice(0, 1024), inline: inline === 'true' });
             } else if (key === 'footer') {
                 const [text, iconURL] = value.split('&&').map(part => part.trim());
                 embed.setFooter({ text: text.slice(0, 2048), ...(iconURL && { iconURL: httpUrl(iconURL) }) });
             } else if (key === 'button') {
                 const [label, styleOrUrl, emoji, disabled] = value.split('&&').map(part => part.trim());
-                if (!label || !styleOrUrl) throw new Error('Buttons require label && style or URL.');
+                if (!label || !styleOrUrl) throw new UserFacingError('Buttons require label && style or URL.');
                 const button = new ButtonBuilder().setLabel(label.slice(0, 80));
                 if (/^https?:\/\//i.test(styleOrUrl)) button.setStyle(ButtonStyle.Link).setURL(httpUrl(styleOrUrl));
                 else {
                     const style = { blurple: ButtonStyle.Primary, green: ButtonStyle.Success, grey: ButtonStyle.Secondary, gray: ButtonStyle.Secondary, red: ButtonStyle.Danger }[styleOrUrl.toLowerCase()];
-                    if (!style) throw new Error(`Unknown button style: ${styleOrUrl}`);
+                    if (!style) throw new UserFacingError(`Unknown button style: ${styleOrUrl}`);
                     button.setStyle(style).setCustomId(`lifecycle:${payload.components.length}:${buttons.length}`).setDisabled(true);
                 }
                 if (emoji) button.setEmoji(emoji);
@@ -366,15 +368,15 @@ function parseEmbedScript(template, replacements = null) {
         }
     }
     flushButtons();
-    if (!payload.embeds.length) throw new Error('Embed scripts must contain {embed}.');
-    if (payload.embeds.length > 10) throw new Error('Embed scripts can contain at most 10 embeds.');
+    if (!payload.embeds.length) throw new UserFacingError('Embed scripts must contain {embed}.');
+    if (payload.embeds.length > 10) throw new UserFacingError('Embed scripts can contain at most 10 embeds.');
     const totalCharacters = payload.embeds.reduce((sum, item) => {
         const json = item.toJSON();
         return sum + [json.title, json.description, json.footer?.text, json.author?.name,
             ...(json.fields || []).flatMap(field => [field.name, field.value])]
             .filter(Boolean).reduce((count, value) => count + value.length, 0);
     }, 0);
-    if (totalCharacters > 6000) throw new Error('Embed scripts can contain at most 6000 text characters.');
+    if (totalCharacters > 6000) throw new UserFacingError('Embed scripts can contain at most 6000 text characters.');
     return payload;
 }
 
@@ -456,9 +458,9 @@ async function sendJoinDm(member, { test = false } = {}) {
                 + (component.components || []).reduce((sum, child) => sum + count(child), 0)
                 + (component.accessory ? count(component.accessory) : 0);
             const total = (payload.components || []).map(component => component.toJSON()).reduce((sum, component) => sum + count(component), 0);
-            if (total > 38) throw new Error('Join DM Components V2 scripts may use at most 38 components because Server Info is always attached.');
+            if (total > 38) throw new UserFacingError('Join DM Components V2 scripts may use at most 38 components because Server Info is always attached.');
         } else if ((payload.components?.length || 0) >= 5) {
-            throw new Error('Join DM scripts may use at most four component rows because Server Info is always attached.');
+            throw new UserFacingError('Join DM scripts may use at most four component rows because Server Info is always attached.');
         }
         payload.components = [...(payload.components || []), new ActionRowBuilder().addComponents(
             new ButtonBuilder().setCustomId(`join_dm:info:${member.guild.id}:${member.id}`).setLabel('Server Info').setStyle(ButtonStyle.Secondary)

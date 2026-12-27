@@ -14,7 +14,8 @@ module.exports = {
         }
         try {
             const incident = await handleMemberJoin(member);
-            if (incident) return;
+            // Someone who could not be punished stays, so they are welcomed and checked like anyone else.
+            if (incident?.status === 'punished') return;
             let automodIncident;
             try {
                 automodIncident = await handleAutomodMemberUpdate({ displayName: null, nickname: null }, member);

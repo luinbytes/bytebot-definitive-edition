@@ -23,10 +23,14 @@ module.exports = {
                 executorId: interaction.user.id,
                 action: 'CLEAR',
                 reason: `Delete up to ${amount} messages`,
-                perform: async () => interaction.channel.bulkDelete(amount, true)
+                perform: async () => {
+                    // Our own "thinking" reply is already in the channel, so only take messages sent before it.
+                    const reply = await interaction.fetchReply();
+                    const messages = await interaction.channel.messages.fetch({ limit: amount, before: reply.id });
+                    return interaction.channel.bulkDelete(messages, true);
+                }
             });
 
-            // Reply AFTER deletion to avoid our reply being caught in bulkDelete
             await interaction.editReply({
                 embeds: [embeds.success('Messages Cleared', `Successfully deleted **${deleted.size}** messages.`)]
             });

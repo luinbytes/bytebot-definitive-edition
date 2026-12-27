@@ -42,8 +42,8 @@ module.exports = {
                 `**To fix:**\n` +
                 `1. Use \`/clear scope:Both\` to remove all commands\n` +
                 `2. Choose ONE deployment strategy:\n` +
-                `   • Global (production): \`/deploy scope:Global\`\n` +
-                `   • Guild (development): \`/deploy scope:Guild\`\n\n` +
+                `   • Global (production): \`/bot deploy scope:Global\`\n` +
+                `   • Guild (development): \`/bot deploy scope:Guild\`\n\n` +
                 `Proceeding with \`${scope}\` deployment will **not** fix duplicates.`
             );
 

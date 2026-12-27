@@ -1,5 +1,6 @@
 const sharp = require('../utils/sharp');
 const { MAX_IMAGE_PIXELS, MediaService } = require('./mediaService');
+const { UserFacingError } = require('../utils/errorHandlerUtil');
 
 const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
 const FORMATS = new Set(['png', 'jpeg', 'webp', 'gif']);
@@ -16,7 +17,7 @@ function outputLimit(value) {
 
 function integer(value, name, minimum, maximum) {
     if (!Number.isInteger(value) || value < minimum || value > maximum) {
-        throw new Error(`Image ${name} must be ${minimum}-${maximum}.`);
+        throw new UserFacingError(`Image ${name} must be ${minimum}-${maximum}.`);
     }
     return value;
 }
@@ -31,7 +32,7 @@ function encoder(pipeline, format, quality = 88) {
         case 'jpeg': return pipeline.jpeg({ quality, mozjpeg: true });
         case 'webp': return pipeline.webp({ quality, effort: 4 });
         case 'gif': return pipeline.gif({ effort: 3, colours: 256 });
-        default: throw new Error('Unsupported image output format.');
+        default: throw new UserFacingError('Unsupported image output format.');
     }
 }
 
@@ -56,7 +57,7 @@ async function bounded(pipeline, format, limit, signal, quality = 88) {
         result = await buffered(encoder(image(result.data).resize({ width }), format,
             Math.max(35, quality - ((attempt + 1) * 8))), signal);
     }
-    if (result.data.length > limit) throw new Error('Processed image exceeds Discord\'s upload limit.');
+    if (result.data.length > limit) throw new UserFacingError('Processed image exceeds Discord\'s upload limit.');
     return {
         buffer: result.data,
         filename: `bytebot.${format === 'jpeg' ? 'jpg' : format}`,
@@ -75,31 +76,63 @@ function escapeXml(value) {
 
 function text(value, name) {
     value = String(value || '').trim();
-    if (!value || value.length > 120) throw new Error(`${name} text must be 1-120 characters.`);
+    if (!value || value.length > 120) throw new UserFacingError(`${name} text must be 1-120 characters.`);
     return value;
 }
 
-function lines(value, width) {
-    const maximum = Math.max(8, Math.floor(width / 18));
-    const words = String(value).split(/\s+/);
-    const result = [];
-    for (const word of words) {
-        if (!result.length || `${result.at(-1)} ${word}`.length > maximum) result.push(word);
-        else result[result.length - 1] += ` ${word}`;
+const LINE_SPACING = 1.2;
+
+/** A safe upper estimate, in ems, of how wide bold sans-serif text renders. */
+function textWidth(value) {
+    let total = 0;
+    for (const character of value) {
+        if (/[ .,:;'"!|()ijlIftr]/.test(character)) total += 0.5;
+        else if (/[mwMW@%&]/.test(character) || character > '\u2000') total += 1.15;
+        else total += /[a-z]/.test(character) ? 0.72 : 0.86;
     }
-    return result.slice(0, 5);
+    return total;
 }
 
-function labelSvg(value, width, height, background = '#000000') {
-    const rows = lines(value, width);
-    const fontSize = Math.max(18, Math.min(52, Math.floor(width / 11)));
-    const start = Math.max(fontSize, (height - ((rows.length - 1) * fontSize * 1.15)) / 2);
-    const spans = rows.map((row, index) =>
-        `<tspan x="50%" y="${Math.round(start + (index * fontSize * 1.15))}">${escapeXml(row)}</tspan>`).join('');
-    return Buffer.from(`<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
-        <rect width="100%" height="100%" fill="${background}"/>
-        <text text-anchor="middle" font-family="sans-serif" font-size="${fontSize}" font-weight="700" fill="#ffffff">${spans}</text>
-    </svg>`);
+/** Wraps to a width in ems, splitting a word only when it cannot fit on a line by itself. */
+function wrap(value, maximum) {
+    const rows = [];
+    for (const word of value.split(/\s+/)) {
+        if (rows.length && textWidth(`${rows.at(-1)} ${word}`) <= maximum) {
+            rows[rows.length - 1] += ` ${word}`;
+            continue;
+        }
+        rows.push('');
+        for (const character of word) {
+            if (textWidth(rows.at(-1) + character) > maximum && rows.at(-1)) rows.push('');
+            rows[rows.length - 1] += character;
+        }
+    }
+    return rows;
+}
+
+/** The largest font, up to the preferred one, at which every word fits in the height allowed. */
+function fitLabel(value, width, preferred, maxHeight = preferred * LINE_SPACING * 5) {
+    for (let fontSize = preferred; ; fontSize -= 2) {
+        const rows = wrap(value, (width * 0.95) / fontSize);
+        const height = rows.length * fontSize * LINE_SPACING;
+        if (height <= maxHeight || fontSize <= 10) return { rows, fontSize, height };
+    }
+}
+
+function labelText({ rows, fontSize, height }, x, boxHeight) {
+    const start = (boxHeight - height) / 2 + fontSize;
+    return rows.map((row, index) => `<text x="${x}" y="${Math.round(start + index * fontSize * LINE_SPACING)}" text-anchor="middle"
+        font-family="sans-serif" font-size="${fontSize}" font-weight="700" fill="#ffffff">${escapeXml(row)}</text>`).join('');
+}
+
+function captionBand(value, width) {
+    const label = fitLabel(value, width, Math.max(18, Math.min(52, Math.floor(width / 11))));
+    const height = Math.max(72, Math.ceil(label.height) + 24);
+    return {
+        height,
+        svg: Buffer.from(`<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
+            <rect width="100%" height="100%" fill="#000000"/>${labelText(label, width / 2, height)}</svg>`)
+    };
 }
 
 async function normalized(buffer, width, height, signal) {
@@ -122,16 +155,16 @@ class ImageManipulationService {
             if (options.height != null) integer(options.height, 'height', 1, 4096);
         } else if (operation === 'rotate') {
             if (!Number.isFinite(options.angle) || options.angle < -360 || options.angle > 360) {
-                return Promise.reject(new Error('Image angle must be between -360 and 360.'));
+                return Promise.reject(new UserFacingError('Image angle must be between -360 and 360.'));
             }
         } else if (operation === 'compress') {
             format = 'webp';
             quality = options.quality == null ? 75 : integer(options.quality, 'quality', 1, 100);
         } else if (operation === 'convert') {
             format = String(options.format || '').replace('jpg', 'jpeg');
-            if (!FORMATS.has(format)) return Promise.reject(new Error('Unsupported image output format.'));
+            if (!FORMATS.has(format)) return Promise.reject(new UserFacingError('Unsupported image output format.'));
         } else {
-            return Promise.reject(new Error('Unknown image transform.'));
+            return Promise.reject(new UserFacingError('Unknown image transform.'));
         }
 
         return this.media.processImage(input, async (source, _directory, signal) => {
@@ -147,9 +180,13 @@ class ImageManipulationService {
 
     async effect(input, effect, maxBytes = MAX_OUTPUT_BYTES) {
         outputLimit(maxBytes);
-        if (!EFFECTS.has(effect)) return Promise.reject(new Error('Unknown image effect.'));
+        if (!EFFECTS.has(effect)) return Promise.reject(new UserFacingError('Unknown image effect.'));
         return this.media.processImage(input, async (source, _directory, signal) => {
             let pipeline = image(source.buffer).autoOrient();
+            // The source size is the stored one; autoOrient turns photos with these orientations on their side.
+            const sideways = (await image(source.buffer).metadata()).orientation >= 5;
+            const width = sideways ? source.height : source.width;
+            const height = sideways ? source.width : source.height;
             switch (effect) {
                 case 'blur': pipeline.blur(4); break;
                 case 'deepfry': pipeline.modulate({ saturation: 2 }).linear(1.4, -20).sharpen(); break;
@@ -164,12 +201,12 @@ class ImageManipulationService {
                 ]); break;
                 case 'sharpen': pipeline.sharpen(); break;
                 case 'shear': pipeline.affine([[1, 0.25], [0, 1]], { background: '#00000000' }); break;
-                case 'stretch': pipeline.resize({ width: Math.min(4096, Math.round(source.width * 1.5)), height: source.height, fit: 'fill' }); break;
+                case 'stretch': pipeline.resize({ width: Math.min(4096, Math.round(width * 1.5)), height, fit: 'fill' }); break;
                 case 'threshold': pipeline.threshold(128); break;
                 case 'tint': pipeline.tint('#ff69b4'); break;
                 case 'pixelate': {
-                    const small = await buffered(pipeline.resize({ width: Math.min(48, source.width), kernel: 'nearest' }).png(), signal);
-                    pipeline = image(small.data).resize({ width: source.width, height: source.height, kernel: 'nearest', fit: 'fill' });
+                    const small = await buffered(pipeline.resize({ width: Math.min(48, width), kernel: 'nearest' }).png(), signal);
+                    pipeline = image(small.data).resize({ width, height, kernel: 'nearest', fit: 'fill' });
                     break;
                 }
                 case 'half-invert': {
@@ -186,7 +223,7 @@ class ImageManipulationService {
 
     async meme(input, kind, options = {}, maxBytes = MAX_OUTPUT_BYTES) {
         outputLimit(maxBytes);
-        if (!['caption', 'compare'].includes(kind)) return Promise.reject(new Error('Unknown image meme.'));
+        if (!['caption', 'compare'].includes(kind)) return Promise.reject(new UserFacingError('Unknown image meme.'));
         const first = text(options.first, 'First');
         const second = kind === 'caption' && !options.second ? null : text(options.second, 'Second');
         return this.media.processImage(input, async (source, _directory, signal) => {
@@ -194,8 +231,7 @@ class ImageManipulationService {
                 const tile = await normalized(source.buffer, 320, 320, signal);
                 const labels = Buffer.from(`<svg width="640" height="80" xmlns="http://www.w3.org/2000/svg">
                     <rect width="320" height="80" fill="#b42318"/><rect x="320" width="320" height="80" fill="#067647"/>
-                    <text x="160" y="50" text-anchor="middle" font-family="sans-serif" font-size="28" font-weight="700" fill="white">${escapeXml(first)}</text>
-                    <text x="480" y="50" text-anchor="middle" font-family="sans-serif" font-size="28" font-weight="700" fill="white">${escapeXml(second)}</text>
+                    ${labelText(fitLabel(first, 320, 28, 72), 160, 80)}${labelText(fitLabel(second, 320, 28, 72), 480, 80)}
                 </svg>`);
                 const pipeline = sharp({ create: { width: 640, height: 400, channels: 4, background: '#111111' } })
                     .composite([{ input: labels, left: 0, top: 0 }, { input: tile, left: 0, top: 80 }, { input: tile, left: 320, top: 80 }]);
@@ -204,12 +240,12 @@ class ImageManipulationService {
             const width = Math.max(320, Math.min(1024, source.width));
             const base = await normalized(source.buffer, width, null, signal);
             const metadata = await image(base).metadata();
-            const topHeight = Math.max(72, lines(first, metadata.width).length * 44 + 24);
-            const bottomHeight = second ? Math.max(72, lines(second, metadata.width).length * 44 + 24) : 0;
-            const pipeline = image(base).extend({ top: topHeight, bottom: bottomHeight, background: '#000000' })
+            const top = captionBand(first, metadata.width);
+            const bottom = second ? captionBand(second, metadata.width) : null;
+            const pipeline = image(base).extend({ top: top.height, bottom: bottom?.height || 0, background: '#000000' })
                 .composite([
-                    { input: labelSvg(first, metadata.width, topHeight), left: 0, top: 0 },
-                    ...(second ? [{ input: labelSvg(second, metadata.width, bottomHeight), left: 0, top: topHeight + metadata.height }] : [])
+                    { input: top.svg, left: 0, top: 0 },
+                    ...(bottom ? [{ input: bottom.svg, left: 0, top: top.height + metadata.height }] : [])
                 ]);
             return bounded(pipeline, 'png', maxBytes, signal);
         });

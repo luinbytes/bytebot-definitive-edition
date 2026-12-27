@@ -1,12 +1,13 @@
 const {
     ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelSelectMenuBuilder, ChannelType,
-    EmbedBuilder, MessageFlags, PermissionFlagsBits, RoleSelectMenuBuilder, StringSelectMenuBuilder,
+    EmbedBuilder, MessageFlags, OverwriteType, PermissionFlagsBits, RoleSelectMenuBuilder, StringSelectMenuBuilder,
     ModalBuilder, TextInputBuilder, TextInputStyle
 } = require('discord.js');
 const logger = require('../utils/logger');
 const { renderScript, SAFE_MENTIONS } = require('./richContentService');
 const boundedList = require('../utils/boundedList');
 
+const WARNING_RETRY_MS = 3600000;
 const ACTIVE_STATES = ['pending', 'open', 'claimed', 'closed', 'deleting'];
 const CONFIG_COLUMNS = {
     defaultCategoryId: 'default_category_id',
@@ -59,8 +60,12 @@ function renderTranscriptMessage(message) {
     const attachments = [...(message.attachments?.values?.() || [])]
         .filter(file => /^https:\/\//i.test(file.url || ''))
         .map(file => `<a href="${escapeHtml(file.url)}">${escapeHtml(file.name || 'attachment')}</a>`).join(' ');
+    const embeds = (message.embeds || []).map(embed => `<blockquote>${embed.title ? `<h2>${escapeHtml(embed.title)}</h2>` : ''}`
+        + `${embed.description ? `<p>${escapeHtml(embed.description)}</p>` : ''}`
+        + `${embed.fields?.length ? `<dl>${embed.fields.map(field => `<dt>${escapeHtml(field.name)}</dt><dd>${escapeHtml(field.value)}</dd>`).join('')}</dl>` : ''}`
+        + `${embed.footer?.text ? `<small>${escapeHtml(embed.footer.text)}</small>` : ''}</blockquote>`).join('');
     return `<article><header>${escapeHtml(display)} (${escapeHtml(message.author?.id || '')}) · ${escapeHtml(new Date(message.createdTimestamp || 0).toISOString())}</header>`
-        + `${roles ? `<small>${escapeHtml(roles)}</small>` : ''}<p>${escapeHtml(message.content)}</p>${attachments}</article>`;
+        + `${roles ? `<small>${escapeHtml(roles)}</small>` : ''}<p>${escapeHtml(message.content)}</p>${embeds}${attachments}</article>`;
 }
 
 function renderTranscriptDocument(ticket, rows) {
@@ -516,14 +521,19 @@ class TicketService {
         const closed = ticket.status === 'closed';
         const explicit = [{ target_type: 'member', target_id: ticket.openerId },
             ...this.sqlite.prepare('SELECT target_type, target_id FROM ticket_members WHERE ticket_id = ?').all(ticket.id)];
+        // The type is explicit because discord.js can only guess it for cached users and roles. The ticket status is
+        // already saved, so one overwrite Discord refuses must not stop the others or the close message.
+        const edit = (targetId, type, permissions, reason) => channel.permissionOverwrites.edit(targetId, permissions, { type, reason })
+            .catch(error => logger.warn(`Ticket #${ticket.number} access update for ${targetId} failed: ${error.message}`));
         for (const target of explicit) {
-            await channel.permissionOverwrites.edit(target.target_id,
+            await edit(target.target_id, target.target_type === 'role' ? OverwriteType.Role : OverwriteType.Member,
                 { ViewChannel: !closed, SendMessages: !closed, ReadMessageHistory: !closed },
-                { reason: `Reconcile ticket #${ticket.number} ${ticket.status}` });
+                `Reconcile ticket #${ticket.number} ${ticket.status}`);
         }
-        for (const roleId of [...new Set([...this.supportRoleIds(ticket), ...this.traineeRoleIds(ticket)])]) {
-            await channel.permissionOverwrites.edit(roleId, { ViewChannel: true, SendMessages: true, ReadMessageHistory: true },
-                { reason: `Reconcile ticket #${ticket.number} staff access` });
+        for (const roleId of new Set([...this.supportRoleIds(ticket), ...this.traineeRoleIds(ticket)])) {
+            if (!channel.guild.roles.cache.has(roleId)) continue;
+            await edit(roleId, OverwriteType.Role, { ViewChannel: true, SendMessages: true, ReadMessageHistory: true },
+                `Reconcile ticket #${ticket.number} staff access`);
         }
     }
 
@@ -1393,6 +1403,18 @@ class TicketService {
         }
     }
 
+    markLost(ticketId) {
+        this.sqlite.prepare("UPDATE tickets SET status = 'lost', updated_at = ? WHERE id = ?").run(this.now(), ticketId);
+        this.recordAction(ticketId, this.client.user.id, 'channel_lost');
+    }
+
+    handleChannelDelete(channel) {
+        const row = this.sqlite.prepare(`SELECT id FROM tickets WHERE channel_id = ?
+            AND status IN ('open', 'claimed', 'closed', 'deleting')`).get(channel.id);
+        // A deletion ByteBot is running itself records its own outcome.
+        if (row && !this.deletions.has(row.id)) this.markLost(row.id);
+    }
+
     async reconcile() {
         if (!this.client) return { adopted: 0, lost: 0, ambiguous: 0 };
         let adopted = 0;
@@ -1427,8 +1449,7 @@ class TicketService {
             const ticket = this.getTicket(row.id);
             if (!ticket || !['open', 'claimed', 'closed', 'deleting'].includes(ticket.status)) continue;
             if (!channel) {
-                this.sqlite.prepare("UPDATE tickets SET status = 'lost', updated_at = ? WHERE id = ?").run(this.now(), row.id);
-                this.recordAction(row.id, this.client.user.id, 'channel_lost');
+                this.markLost(row.id);
                 lost++;
             } else {
                 if (ticket.status === 'deleting') {
@@ -1484,14 +1505,21 @@ class TicketService {
                 const ticket = rowToTicket(row);
                 const guild = this.client.guilds.cache.get(ticket.guildId);
                 const channel = guild?.channels.cache.get(ticket.channelId);
-                if (!channel) continue;
-                await channel.send({
+                const sent = await channel?.send({
                     content: '⚠️ This ticket is inactive. Staff may close or delete it.',
                     components: [new ActionRowBuilder().addComponents(
                         new ButtonBuilder().setCustomId(`ticket:action:close:${ticket.id}`).setLabel('Close').setStyle(ButtonStyle.Secondary),
                         new ButtonBuilder().setCustomId(`ticket:action:delete:${ticket.id}`).setLabel('Delete').setStyle(ButtonStyle.Danger)
                     )], allowedMentions: SAFE_MENTIONS
+                }).catch(error => {
+                    logger.warn(`Ticket #${ticket.number} inactivity warning failed: ${error.message}`);
                 });
+                if (!sent) {
+                    // Oldest deadlines go first, so an unreachable ticket would otherwise hold up every later one.
+                    this.sqlite.prepare('UPDATE tickets SET inactivity_deadline = ? WHERE id = ? AND inactivity_deadline = ?')
+                        .run(this.now() + WARNING_RETRY_MS, ticket.id, ticket.inactivityDeadline);
+                    continue;
+                }
                 this.sqlite.prepare('UPDATE tickets SET warned_at = ?, inactivity_deadline = NULL, updated_at = ? WHERE id = ? AND warned_at IS NULL')
                     .run(this.now(), this.now(), ticket.id);
                 this.recordAction(ticket.id, this.client.user.id, 'inactive');

@@ -83,7 +83,7 @@ describe('server presentation', () => {
             id: 'guild1',
             members: {
                 me: {
-                    nickname: 'Bytey', bio: 'Server helper',
+                    nickname: 'Bytey',
                     avatarURL: jest.fn(() => 'https://cdn.discordapp.com/avatar.png'),
                     bannerURL: jest.fn(() => null)
                 },
@@ -92,15 +92,17 @@ describe('server presentation', () => {
         };
 
         expect(service.createPreset(guild, 'Community', 'admin1')).toMatchObject({
-            id: 'preset-1', guildId: 'guild1', name: 'Community', nickname: 'Bytey', bio: 'Server helper'
+            id: 'preset-1', guildId: 'guild1', name: 'Community', nickname: 'Bytey'
         });
         expect(service.listPresets('guild1')).toEqual([expect.objectContaining({ id: 'preset-1' })]);
         expect(service.previewPreset('guild1', 'preset-1')).toEqual(expect.objectContaining({
-            nickname: 'Bytey', avatar: 'https://cdn.discordapp.com/avatar.png', banner: null, bio: 'Server helper'
+            nickname: 'Bytey', avatar: 'https://cdn.discordapp.com/avatar.png', banner: null
         }));
         await expect(service.applyPreset(guild, 'preset-1', false)).rejects.toThrow('confirmation');
         await service.applyPreset(guild, 'preset-1', true);
         expect(editMe).toHaveBeenCalledWith(expect.objectContaining({ nick: 'Bytey', avatar: IMAGE_BUFFER }));
+        // Discord never says what the bio is, so applying a preset must not send one and wipe it.
+        expect(editMe.mock.calls[0][0]).not.toHaveProperty('bio');
         expect(service.removePreset('guild1', 'preset-1')).toBe(true);
         expect(service.listPresets('guild1')).toEqual([]);
     });

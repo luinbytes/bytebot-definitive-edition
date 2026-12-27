@@ -203,11 +203,15 @@ async function handleView(interaction, userId, client) {
     }
 
     if (bookmark.attachmentUrls) {
-        const urls = bookmark.attachmentUrls.split(',');
-        const attachmentLinks = urls.map((url, index) => `[Attachment ${index + 1}](${url})`).join(' • ');
-        viewEmbed.addFields([
-            { name: 'Attachments', value: attachmentLinks }
-        ]);
+        const links = bookmark.attachmentUrls.split(',').map((url, index) => `[Attachment ${index + 1}](${url})`);
+        // Signed links are long, so five of them can pass the 1024 characters one field holds.
+        const values = [];
+        for (const link of links.filter(entry => entry.length <= 1024)) {
+            const joined = values.length ? `${values.at(-1)} • ${link}` : link;
+            if (joined.length <= 1024) values.splice(-1, 1, joined);
+            else values.push(link);
+        }
+        viewEmbed.addFields(values.map((value, index) => ({ name: index ? 'Attachments (continued)' : 'Attachments', value })));
     }
 
     if (bookmark.messageDeleted) {

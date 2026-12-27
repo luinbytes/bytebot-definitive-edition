@@ -159,7 +159,8 @@ module.exports = {
         const suggestion = findSuggestion(interaction.guild.id, id);
         if (!suggestion) return interaction.editReply(suggestionNotFound(id));
 
-        if (suggestion.status !== 'pending') {
+        const canImplement = newStatus === 'implemented' && suggestion.status === 'approved';
+        if (suggestion.status !== 'pending' && !canImplement) {
             return interaction.editReply({
                 embeds: [embeds.warn(
                     'Already Reviewed',

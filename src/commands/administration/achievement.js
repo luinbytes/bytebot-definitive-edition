@@ -314,11 +314,11 @@ async function handleCleanup(interaction, client) {
             });
         }
 
-        await client.activityStreakService.cleanupOrphanedRoles();
+        const { cleaned, deleted } = await client.activityStreakService.cleanupOrphanedRoles(interaction.guild.id);
 
         const embed = embeds.success(
             '🧹 Cleanup Complete',
-            'Orphaned achievement roles have been cleaned up. Check the console logs for details.'
+            `Deleted ${deleted} unused achievement role(s) and forgot ${cleaned} that no longer exist.`
         );
 
         await interaction.editReply({ embeds: [embed] });

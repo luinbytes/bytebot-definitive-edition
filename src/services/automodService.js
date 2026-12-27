@@ -16,13 +16,15 @@ const RULE_LIMITS = { keyword: 1000, regex: 10, blacklist: 1000, allowlink: 100,
 const WINDOW_KEY_LIMIT = 10000;
 const REGEX_QUEUE_LIMIT = 100;
 const GUILD_REGEX_QUEUE_LIMIT = 10;
+const REGEX_STARTUP_TIMEOUT_MS = 5000;
 const REGEX_VALIDATION_TIMEOUT_MS = 1000;
 const REGEX_PROBE_TIMEOUT_MS = 100;
 // Long runs that end in a mismatch expose catastrophic backtracking, which an empty string never does.
 const REGEX_PROBES = ['a', '1', ' ', 'ab', 'a1', 'a ', '.', '-'].map(unit => `${unit.repeat(Math.ceil(2000 / unit.length))}`.slice(0, 1999) + '!');
 const spamWindows = new Map();
 const repetitionWindows = new Map();
-let regexWorker;
+let regexWorker = null;
+let regexWorkerReady = false;
 let regexRequestId = 0;
 let regexQueue = Promise.resolve();
 let regexPending = 0;
@@ -100,14 +102,23 @@ async function addRegex(guildId, name, pattern) {
     return addRule(guildId, 'regex', normalized, name);
 }
 
+function startRegexWorker() {
+    const worker = new Worker(path.join(__dirname, '../workers/regexWorker.js'));
+    const retire = () => { if (regexWorker === worker) regexWorker = null; };
+    regexWorker = worker;
+    regexWorkerReady = false;
+    worker.on('message', result => { if (result.ready && regexWorker === worker) regexWorkerReady = true; });
+    worker.on('error', retire);
+    worker.on('exit', retire);
+    worker.unref();
+    return worker;
+}
+
 function evaluateRegex(patterns, text, timeoutMs) {
     return new Promise(resolve => {
-        if (!regexWorker) {
-            regexWorker = new Worker(path.join(__dirname, '../workers/regexWorker.js'));
-            regexWorker.unref();
-        }
-        const worker = regexWorker;
+        const worker = regexWorker || startRegexWorker();
         const id = ++regexRequestId;
+        let timer;
         const finish = result => {
             clearTimeout(timer);
             worker.off('message', onMessage);
@@ -115,25 +126,30 @@ function evaluateRegex(patterns, text, timeoutMs) {
             worker.off('exit', onExit);
             resolve(result);
         };
-        const onMessage = result => { if (result.id === id) finish(result); };
-        const onError = error => {
-            regexWorker = null;
-            finish({ matched: false, error: error.message });
-        };
-        const onExit = code => {
-            if (regexWorker === worker) regexWorker = null;
-            finish({ matched: false, error: `Regex worker exited with code ${code}.` });
-        };
-        const timer = setTimeout(() => {
-            regexWorker = null;
+        const abandon = result => {
+            finish(result);
             worker.terminate().catch(() => {});
-            finish({ timedOut: true, matched: false });
-        }, timeoutMs);
-        timer.unref?.();
+            startRegexWorker();
+        };
+        // The pattern's time limit starts once the worker can run it; a slow thread start is not a slow pattern.
+        const send = () => {
+            clearTimeout(timer);
+            timer = setTimeout(() => abandon({ timedOut: true, matched: false }), timeoutMs);
+            timer.unref?.();
+            worker.postMessage({ id, patterns, text: String(text).slice(0, 2000) });
+        };
+        const onMessage = result => {
+            if (result.ready) send();
+            else if (result.id === id) finish(result);
+        };
+        const onError = error => finish({ matched: false, error: error.message });
+        const onExit = code => finish({ matched: false, error: `Regex worker exited with code ${code}.` });
         worker.on('message', onMessage);
         worker.once('error', onError);
         worker.once('exit', onExit);
-        worker.postMessage({ id, patterns, text: String(text).slice(0, 2000) });
+        if (regexWorkerReady) return send();
+        timer = setTimeout(() => abandon({ matched: false, error: 'Regex worker did not start.' }), REGEX_STARTUP_TIMEOUT_MS);
+        timer.unref?.();
     });
 }
 

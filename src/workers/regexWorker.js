@@ -15,3 +15,5 @@ parentPort.on('message', ({ id, patterns, text }) => {
         parentPort.postMessage({ id, matched: false, error: error.message });
     }
 });
+
+parentPort.postMessage({ ready: true });

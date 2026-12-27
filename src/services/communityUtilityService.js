@@ -8,6 +8,7 @@ const { sqlite } = require('../database');
 const { canReadThread } = require('../utils/messageAccess');
 const logger = require('../utils/logger');
 const { escapeXml } = require('./imageManipulationService');
+const { UserFacingError } = require('../utils/errorHandlerUtil');
 
 const SAFE_MENTIONS = { parse: [], repliedUser: false };
 const LINK_PATTERN = /(?:https?:\/\/|www\.|discord(?:app)?\.com\/invite|discord\.gg\/)/i;
@@ -19,23 +20,23 @@ const CONFESSION_CANCELLED = 'Confession submission was cancelled. Please try ag
 
 function parsePollDuration(value) {
     const match = /^\s*(\d+)\s*([smhd])\s*$/i.exec(String(value || ''));
-    if (!match) throw new Error('Invalid duration. Use a value such as 10s, 30m, 1h, or 2d.');
+    if (!match) throw new UserFacingError('Invalid duration. Use a value such as 10s, 30m, 1h, or 2d.');
     const duration = Number(match[1]) * { s: 1000, m: 60000, h: 3600000, d: 86400000 }[match[2].toLowerCase()];
-    if (duration < POLL_MIN_MS || duration > POLL_MAX_MS) throw new Error('Poll duration must be between 10 seconds and 7 days.');
+    if (duration < POLL_MIN_MS || duration > POLL_MAX_MS) throw new UserFacingError('Poll duration must be between 10 seconds and 7 days.');
     return duration;
 }
 
 function parsePollOptions(value) {
     const options = String(value || '').split(',').map(item => item.trim()).filter(Boolean);
-    if (options.length < 2 || options.length > 10) throw new Error('Provide between 2 and 10 comma-separated options.');
-    if (options.some(option => option.length > 55)) throw new Error('Poll options cannot exceed 55 characters.');
-    if (new Set(options.map(option => option.toLocaleLowerCase())).size !== options.length) throw new Error('Poll options must be unique.');
+    if (options.length < 2 || options.length > 10) throw new UserFacingError('Provide between 2 and 10 comma-separated options.');
+    if (options.some(option => option.length > 55)) throw new UserFacingError('Poll options cannot exceed 55 characters.');
+    if (new Set(options.map(option => option.toLocaleLowerCase())).size !== options.length) throw new UserFacingError('Poll options must be unique.');
     return options;
 }
 
 function normalizePhrase(value, maximum = 100) {
     const phrase = String(value || '').trim().replace(/\s+/g, ' ');
-    if (!phrase || phrase.length > maximum) throw new Error(`Text must be between 1 and ${maximum} characters.`);
+    if (!phrase || phrase.length > maximum) throw new UserFacingError(`Text must be between 1 and ${maximum} characters.`);
     return { phrase, key: phrase.toLocaleLowerCase() };
 }
 
@@ -44,7 +45,7 @@ function messageIdFrom(value) {
     const link = /discord(?:app)?\.com\/channels\/(\d+)\/(\d+)\/(\d+)/i.exec(raw);
     if (link) return { guildId: link[1], channelId: link[2], messageId: link[3] };
     if (/^\d{16,22}$/.test(raw)) return { messageId: raw };
-    throw new Error('Provide a Discord message link or message ID.');
+    throw new UserFacingError('Provide a Discord message link or message ID.');
 }
 
 function wrapText(value, width = 54) {
@@ -187,7 +188,7 @@ class CommunityUtilityService {
         }
         if (this.confessionCategories(guildId).length >= 24
             && !this.sqlite.prepare('SELECT 1 FROM confession_categories WHERE guild_id = ? AND name_key = ?').get(guildId, normalized.key)) {
-            throw new Error('Confession categories are limited to 24 plus General.');
+            throw new UserFacingError('Confession categories are limited to 24 plus General.');
         }
         this.sqlite.prepare(`INSERT INTO confession_categories (guild_id, name, name_key, channel_id, created_at)
             VALUES (?, ?, ?, ?, ?) ON CONFLICT (guild_id, name_key) DO UPDATE SET name = excluded.name, channel_id = excluded.channel_id`)
@@ -208,11 +209,11 @@ class CommunityUtilityService {
 
     setConfessionEmojis(guildId, action, up, down) {
         const config = this.confessionConfig(guildId);
-        if (!config) throw new Error('Configure confessions first.');
+        if (!config) throw new UserFacingError('Configure confessions first.');
         if (action === 'reset') [up, down] = ['👍', '👎'];
         if (action === 'set') {
             for (const value of [up, down]) {
-                if (!value || value.length > 64 || (value !== 'none' && /\s/.test(value))) throw new Error('Each emoji must be one emoji, a custom emoji, or `none`.');
+                if (!value || value.length > 64 || (value !== 'none' && /\s/.test(value))) throw new UserFacingError('Each emoji must be one emoji, a custom emoji, or `none`.');
             }
         }
         if (action !== 'view') this.sqlite.prepare('UPDATE confession_configs SET up_emoji = ?, down_emoji = ?, updated_at = ? WHERE guild_id = ?')
@@ -226,7 +227,7 @@ class CommunityUtilityService {
 
     muteConfessionAuthor(guildId, number, actorId, reason) {
         const confession = this.confessionByNumber(guildId, number);
-        if (!confession) throw new Error('That confession was not found.');
+        if (!confession) throw new UserFacingError('That confession was not found.');
         this.sqlite.prepare(`INSERT INTO confession_mutes (guild_id, user_id, muted_by, reason, created_at) VALUES (?, ?, ?, ?, ?)
             ON CONFLICT (guild_id, user_id) DO UPDATE SET muted_by = excluded.muted_by, reason = excluded.reason, created_at = excluded.created_at`)
             .run(guildId, confession.author_id, actorId, reason || null, this.now());
@@ -235,28 +236,28 @@ class CommunityUtilityService {
     unmuteConfessionAuthor(guildId, number, all) {
         if (all) return this.sqlite.prepare('DELETE FROM confession_mutes WHERE guild_id = ?').run(guildId).changes;
         const confession = this.confessionByNumber(guildId, number);
-        if (!confession) throw new Error('That confession was not found.');
+        if (!confession) throw new UserFacingError('That confession was not found.');
         return this.sqlite.prepare('DELETE FROM confession_mutes WHERE guild_id = ? AND user_id = ?').run(guildId, confession.author_id).changes;
     }
 
     validateConfessionText(guildId, userId, content, reply = false) {
         const text = String(content || '').trim();
-        if (!text || text.length > 2000) throw new Error('Confession text must be between 1 and 2000 characters.');
-        if (LINK_PATTERN.test(text)) throw new Error('Links are not allowed in confessions or anonymous replies.');
+        if (!text || text.length > 2000) throw new UserFacingError('Confession text must be between 1 and 2000 characters.');
+        if (LINK_PATTERN.test(text)) throw new UserFacingError('Links are not allowed in confessions or anonymous replies.');
         if (this.sqlite.prepare('SELECT 1 FROM confession_mutes WHERE guild_id = ? AND user_id = ?').get(guildId, userId)) {
-            throw new Error('You are muted from confessions and anonymous replies.');
+            throw new UserFacingError('You are muted from confessions and anonymous replies.');
         }
         const lower = text.toLocaleLowerCase();
         const blocked = this.sqlite.prepare('SELECT phrase FROM confession_blacklist WHERE guild_id = ?').all(guildId)
             .find(row => lower.includes(row.phrase.toLocaleLowerCase()));
-        if (blocked) throw new Error('That text contains a blocked phrase.');
+        if (blocked) throw new UserFacingError('That text contains a blocked phrase.');
         const cutoff = this.now() - 60000;
         const recent = reply
             ? this.sqlite.prepare(`SELECT 1 FROM confession_replies replies
                 JOIN confessions ON confessions.id = replies.confession_id
                 WHERE confessions.guild_id = ? AND replies.replier_id = ? AND replies.created_at > ? LIMIT 1`).get(guildId, userId, cutoff)
             : this.sqlite.prepare('SELECT 1 FROM confessions WHERE guild_id = ? AND author_id = ? AND created_at > ? LIMIT 1').get(guildId, userId, cutoff);
-        if (recent) throw new Error('Please wait 60 seconds before submitting again.');
+        if (recent) throw new UserFacingError('Please wait 60 seconds before submitting again.');
         return text;
     }
 
@@ -269,7 +270,7 @@ class CommunityUtilityService {
 
     async openConfession(interaction, categoryId = 0) {
         const config = this.confessionConfig(interaction.guildId);
-        if (!config?.enabled) throw new Error('Confessions are not configured in this server.');
+        if (!config?.enabled) throw new UserFacingError('Confessions are not configured in this server.');
         if (!categoryId) {
             const categories = this.confessionCategories(interaction.guildId);
             if (categories.length) {
@@ -294,9 +295,9 @@ class CommunityUtilityService {
         const userId = interaction.user.id;
         let queue = this.confessionSubmissions.get(guildId);
         if (this.confessionsClosed || queue?.cancelled) throw new Error(CONFESSION_CANCELLED);
-        if (queue?.entries.has(userId)) throw new Error('You already have a pending confession. Please wait for it to finish before submitting again.');
+        if (queue?.entries.has(userId)) throw new UserFacingError('You already have a pending confession. Please wait for it to finish before submitting again.');
         if (queue?.entries.size >= CONFESSION_GUILD_LIMIT || this.confessionSubmissionCount >= CONFESSION_GLOBAL_LIMIT) {
-            throw new Error('Confessions are busy. Please try again in a minute.');
+            throw new UserFacingError('Confessions are busy. Please try again in a minute.');
         }
         if (!queue) {
             queue = { entries: new Map(), active: null, cancelled: false };
@@ -359,17 +360,17 @@ class CommunityUtilityService {
 
     async publishConfession(interaction, categoryId, queue) {
         const config = this.confessionConfig(interaction.guildId);
-        if (!config?.enabled) throw new Error('Confessions are not configured in this server.');
+        if (!config?.enabled) throw new UserFacingError('Confessions are not configured in this server.');
         const content = this.validateConfessionText(interaction.guildId, interaction.user.id, interaction.fields.getTextInputValue('content'));
         const category = categoryId ? this.sqlite.prepare('SELECT * FROM confession_categories WHERE id = ? AND guild_id = ?').get(categoryId, interaction.guildId) : null;
-        if (categoryId && !category) throw new Error('That confession category no longer exists.');
+        if (categoryId && !category) throw new UserFacingError('That confession category no longer exists.');
         const channelId = category?.channel_id || config.channel_id;
         const channel = await interaction.guild.channels.fetch(channelId).catch(() => null);
         if (queue?.cancelled) throw new Error(CONFESSION_CANCELLED);
-        if (!channel?.isTextBased()) throw new Error('The confession channel is unavailable.');
+        if (!channel?.isTextBased()) throw new UserFacingError('The confession channel is unavailable.');
         const row = this.sqlite.transaction(() => {
             const current = this.confessionConfig(interaction.guildId);
-            if (!current?.enabled) throw new Error('Confessions were disabled.');
+            if (!current?.enabled) throw new UserFacingError('Confessions were disabled.');
             this.sqlite.prepare('UPDATE confession_configs SET next_number = next_number + 1, updated_at = ? WHERE guild_id = ?').run(this.now(), interaction.guildId);
             return this.sqlite.prepare(`INSERT INTO confessions (guild_id, number, category_id, channel_id, author_id, content, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *`).get(interaction.guildId, current.next_number, category?.id || null, channelId, interaction.user.id, content, this.now());
@@ -402,7 +403,7 @@ class CommunityUtilityService {
     async submitAnonymousReply(interaction, confessionId) {
         await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
         const confession = this.sqlite.prepare("SELECT * FROM confessions WHERE id = ? AND guild_id = ? AND status = 'published'").get(confessionId, interaction.guildId);
-        if (!confession || confession.message_id !== interaction.message?.id && interaction.message) throw new Error('That confession is no longer available.');
+        if (!confession || confession.message_id !== interaction.message?.id && interaction.message) throw new UserFacingError('That confession is no longer available.');
         const content = this.validateConfessionText(interaction.guildId, interaction.user.id, interaction.fields.getTextInputValue('content'), true);
         const result = this.sqlite.prepare(`INSERT INTO confession_replies (confession_id, replier_id, content, created_at)
             VALUES (?, ?, ?, ?) RETURNING id`).get(confession.id, interaction.user.id, content, this.now());
@@ -412,19 +413,19 @@ class CommunityUtilityService {
             allowedMentions: SAFE_MENTIONS
         }).then(() => true).catch(() => false);
         this.sqlite.prepare('UPDATE confession_replies SET delivered = ? WHERE id = ?').run(Number(Boolean(delivered)), result.id);
-        if (!delivered) throw new Error('The author could not receive the anonymous reply.');
+        if (!delivered) throw new UserFacingError('The author could not receive the anonymous reply.');
         return interaction.editReply({ content: 'Your reply was delivered anonymously.' });
     }
 
     submitConfessionReport(interaction, confessionId) {
         const confession = this.sqlite.prepare("SELECT * FROM confessions WHERE id = ? AND guild_id = ? AND status = 'published'").get(confessionId, interaction.guildId);
-        if (!confession) throw new Error('That confession is no longer available.');
+        if (!confession) throw new UserFacingError('That confession is no longer available.');
         const reason = normalizePhrase(interaction.fields.getTextInputValue('reason'), 500).phrase;
         this.sqlite.transaction(() => {
             const duplicate = this.sqlite.prepare(`SELECT 1 FROM moderation_logs
                 WHERE guild_id = ? AND executor_id = ? AND action = 'CONFESSION_REPORT' AND reason LIKE ? LIMIT 1`)
                 .get(interaction.guildId, interaction.user.id, `Confession #${confession.number}: %`);
-            if (duplicate) throw new Error('You have already reported this confession.');
+            if (duplicate) throw new UserFacingError('You have already reported this confession.');
             this.sqlite.prepare(`INSERT INTO moderation_logs (guild_id, target_id, executor_id, action, reason, timestamp)
                 VALUES (?, ?, ?, 'CONFESSION_REPORT', ?, ?)`).run(interaction.guildId, `confession:${confession.id}`, interaction.user.id, `Confession #${confession.number}: ${reason}`, this.now());
         }).immediate();
@@ -471,7 +472,7 @@ class CommunityUtilityService {
 
     async createPoll(interaction, question, options, duration) {
         const cleanQuestion = String(question || '').trim();
-        if (!cleanQuestion || cleanQuestion.length > 300) throw new Error('Poll questions must be between 1 and 300 characters.');
+        if (!cleanQuestion || cleanQuestion.length > 300) throw new UserFacingError('Poll questions must be between 1 and 300 characters.');
         const values = Array.isArray(options) ? options : parsePollOptions(options);
         const durationMs = duration == null ? null : parsePollDuration(duration);
         await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
@@ -502,21 +503,21 @@ class CommunityUtilityService {
     }
 
     async vote(interaction, pollId, optionIndex) {
-        if (!interaction.member || interaction.user.bot) throw new Error('Only current server members can vote.');
+        if (!interaction.member || interaction.user.bot) throw new UserFacingError('Only current server members can vote.');
         let poll;
         try {
             poll = this.sqlite.transaction(() => {
                 const current = pollFromRow(this.sqlite.prepare('SELECT * FROM community_polls WHERE id = ?').get(pollId));
                 if (!current || current.status !== 'active' || current.guild_id !== interaction.guildId || current.channel_id !== interaction.channelId
-                    || current.message_id !== interaction.message?.id) throw new Error('This poll control is stale or does not belong to this message.');
-                if (current.ends_at && current.ends_at <= this.now()) throw new Error('This poll has ended.');
-                if (!Number.isInteger(optionIndex) || optionIndex < 0 || optionIndex >= current.options.length) throw new Error('That poll option does not exist.');
+                    || current.message_id !== interaction.message?.id) throw new UserFacingError('This poll control is stale or does not belong to this message.');
+                if (current.ends_at && current.ends_at <= this.now()) throw new UserFacingError('This poll has ended.');
+                if (!Number.isInteger(optionIndex) || optionIndex < 0 || optionIndex >= current.options.length) throw new UserFacingError('That poll option does not exist.');
                 this.sqlite.prepare('INSERT INTO community_poll_votes (poll_id, user_id, option_index, created_at) VALUES (?, ?, ?, ?)')
                     .run(current.id, interaction.user.id, optionIndex, this.now());
                 return current;
             }).immediate();
         } catch (error) {
-            if (String(error.code).startsWith('SQLITE_CONSTRAINT')) throw new Error('You have already voted in this poll.');
+            if (String(error.code).startsWith('SQLITE_CONSTRAINT')) throw new UserFacingError('You have already voted in this poll.');
             throw error;
         }
         await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
@@ -528,9 +529,9 @@ class CommunityUtilityService {
     async finishPoll(id) {
         const row = this.sqlite.prepare("UPDATE community_polls SET status = 'ending' WHERE id = ? AND status = 'active' RETURNING *").get(id);
         const poll = pollFromRow(row || this.sqlite.prepare('SELECT * FROM community_polls WHERE id = ?').get(id));
-        if (!poll) throw new Error('Poll not found.');
+        if (!poll) throw new UserFacingError('Poll not found.');
         if (poll.status === 'ended') return poll;
-        if (!row) throw new Error('Poll ending is already in progress.');
+        if (!row) throw new UserFacingError('Poll ending is already in progress.');
         try {
             const guild = await this.client.guilds.fetch(poll.guild_id);
             const channel = await guild.channels.fetch(poll.channel_id);
@@ -578,14 +579,14 @@ class CommunityUtilityService {
 
     async endPoll(interaction, messageTarget) {
         const parsed = messageIdFrom(messageTarget);
-        if (parsed.guildId && parsed.guildId !== interaction.guildId) throw new Error('The poll must be in this server.');
+        if (parsed.guildId && parsed.guildId !== interaction.guildId) throw new UserFacingError('The poll must be in this server.');
         const poll = this.getPollByMessage(interaction.guildId, parsed.messageId);
-        if (!poll) throw new Error('That active ByteBot poll was not found.');
-        if (parsed.channelId && parsed.channelId !== poll.channel_id) throw new Error('That message link does not match the poll channel.');
+        if (!poll) throw new UserFacingError('That active ByteBot poll was not found.');
+        if (parsed.channelId && parsed.channelId !== poll.channel_id) throw new UserFacingError('That message link does not match the poll channel.');
         if (poll.creator_id !== interaction.user.id) {
             const channel = await interaction.guild.channels.fetch(poll.channel_id).catch(() => null);
             if (!channel || !interaction.member?.permissionsIn(channel)?.has(PermissionFlagsBits.ManageMessages)) {
-                throw new Error('Only the poll creator or a moderator in the poll channel can end this poll.');
+                throw new UserFacingError('Only the poll creator or a moderator in the poll channel can end this poll.');
             }
         }
         await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
@@ -614,25 +615,25 @@ class CommunityUtilityService {
 
     async resolveMessage(interaction, target) {
         const parsed = messageIdFrom(target);
-        if (parsed.guildId && parsed.guildId !== interaction.guildId) throw new Error('The message must be in this server.');
+        if (parsed.guildId && parsed.guildId !== interaction.guildId) throw new UserFacingError('The message must be in this server.');
         const channel = parsed.channelId ? await interaction.guild.channels.fetch(parsed.channelId).catch(() => null) : interaction.channel;
-        if (!channel?.isTextBased()) throw new Error('The message channel is unavailable.');
+        if (!channel?.isTextBased()) throw new UserFacingError('The message channel is unavailable.');
         const permissions = interaction.member?.permissionsIn(channel);
         if (!permissions?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory])) {
-            throw new Error(`You need View Channel and Read Message History in ${channel}.`);
+            throw new UserFacingError(`You need View Channel and Read Message History in ${channel}.`);
         }
         if (!interaction.guild.members.me.permissionsIn(channel).has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory])) {
-            throw new Error(`I need View Channel and Read Message History in ${channel}.`);
+            throw new UserFacingError(`I need View Channel and Read Message History in ${channel}.`);
         }
-        if (!await canReadThread(channel, interaction.member, permissions)) throw new Error('You need to be in that private thread.');
+        if (!await canReadThread(channel, interaction.member, permissions)) throw new UserFacingError('You need to be in that private thread.');
         const message = await channel.messages.fetch(parsed.messageId).catch(() => null);
-        if (!message) throw new Error('The message was not found.');
+        if (!message) throw new UserFacingError('The message was not found.');
         return message;
     }
 
     choose(values) {
         const options = String(values || '').split(',').map(value => value.trim()).filter(Boolean);
-        if (options.length < 2 || options.length > 100) throw new Error('Provide between 2 and 100 comma-separated choices.');
+        if (options.length < 2 || options.length > 100) throw new UserFacingError('Provide between 2 and 100 comma-separated choices.');
         return options[this.randomInt(options.length)];
     }
 
@@ -651,12 +652,12 @@ class CommunityUtilityService {
             await refresh.promise;
         }
         const members = [...guild.members.cache.values()].filter(member => !member.user.bot);
-        if (!members.length) throw new Error('This server has no eligible non-bot members.');
+        if (!members.length) throw new UserFacingError('This server has no eligible non-bot members.');
         return members[this.randomInt(members.length)];
     }
 
     async quoteImage(message) {
-        if (!message.content?.trim()) throw new Error('The quoted message must contain text.');
+        if (!message.content?.trim()) throw new UserFacingError('The quoted message must contain text.');
         const lines = wrapText(message.content);
         const height = Math.max(360, 250 + lines.length * 48);
         let avatar = null;
@@ -684,7 +685,7 @@ class CommunityUtilityService {
             const action = parts[2];
             const id = Number(parts[3]);
             if (action === 'o') {
-                if (this.confessionConfig(interaction.guildId)?.panel_message_id !== interaction.message?.id) throw new Error('That confession panel is stale.');
+                if (this.confessionConfig(interaction.guildId)?.panel_message_id !== interaction.message?.id) throw new UserFacingError('That confession panel is stale.');
                 return await this.openConfession(interaction);
             }
             if (action === 'c') return interaction.showModal(this.confessionModal(`community:cf:s:${interaction.values[0]}`));

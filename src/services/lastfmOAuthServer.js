@@ -24,7 +24,9 @@ class LastfmOAuthServer {
             }
         });
         return new Promise((resolve, reject) => {
-            this.server = app.listen(this.port, this.host, () => {
+            this.server = app.listen(this.port, this.host, error => {
+                // Express 5 hands listen errors to this callback instead of leaving them to the 'error' event.
+                if (error) return reject(error);
                 this.server.unref?.();
                 resolve(true);
             });

@@ -10,8 +10,7 @@ function rowToPreset(row) {
         name: row.name,
         nickname: row.nickname,
         avatar: row.avatar_url,
-        banner: row.banner_url,
-        bio: row.bio
+        banner: row.banner_url
     };
 }
 
@@ -98,10 +97,10 @@ class ServerPresentationService {
             const now = this.now();
             const id = this.randomUUID();
             this.sqlite.prepare(`INSERT INTO customization_presets
-                (id, guild_id, name, nickname, avatar_url, banner_url, bio, created_by, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+                (id, guild_id, name, nickname, avatar_url, banner_url, created_by, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
                 .run(id, guild.id, cleanName, member.nickname || null, member.avatarURL?.() || null,
-                    member.bannerURL?.() || null, member.bio || null, actorId, now, now);
+                    member.bannerURL?.() || null, actorId, now, now);
             return this.previewPreset(guild.id, id);
         }).immediate();
     }
@@ -127,7 +126,7 @@ class ServerPresentationService {
             nick: preset.nickname,
             avatar: preset.avatar ? await this.image(preset.avatar) : null,
             banner: preset.banner ? await this.image(preset.banner) : null,
-            bio: preset.bio,
+            // No bio: Discord never returns the bot's server bio, so a preset cannot save it and must not clear it.
             reason: `Apply ByteBot customization preset ${preset.name}`
         });
     }
@@ -165,8 +164,8 @@ class ServerPresentationService {
         return rowToListing(this.sqlite.prepare('SELECT * FROM server_listings WHERE guild_id = ?').get(guildId));
     }
 
-    listListings(query = '') {
-        const needle = String(query).trim().toLowerCase();
+    listListings(query) {
+        const needle = String(query ?? '').trim().toLowerCase();
         return this.sqlite.prepare('SELECT * FROM server_listings ORDER BY bumped_at DESC LIMIT 100').all()
             .map(rowToListing)
             .filter(listing => !needle || `${listing.name} ${listing.description || ''} ${listing.tags.join(' ')}`.toLowerCase().includes(needle))

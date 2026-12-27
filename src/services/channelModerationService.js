@@ -71,14 +71,18 @@ async function collectMessages(channel, options) {
     let before = ['before', 'between'].includes(options.filter)
         ? (options.filter === 'between' ? options.endId : options.startId)
         : undefined;
+    // Cleanup's amount is how many messages to look at. Every other filter's amount is how many to delete.
+    const scanLimit = options.filter === 'cleanup' ? options.amount : MAX_PURGE;
     let scanned = 0;
-    while (selected.length < options.amount && scanned < MAX_PURGE) {
-        const page = await channel.messages.fetch({ limit: Math.min(100, MAX_PURGE - scanned), before });
+    while (selected.length < options.amount && scanned < scanLimit) {
+        // One extra, because our own reply can be on the page and does not count.
+        const page = await channel.messages.fetch({ limit: Math.min(100, scanLimit - scanned + 1), before });
         const messages = [...page.values()];
         if (!messages.length) break;
-        scanned += messages.length;
         for (const message of messages) {
             if (message.interaction?.id === options.interactionId) continue;
+            if (scanned === scanLimit) break;
+            scanned++;
             if (['after', 'between'].includes(options.filter) && BigInt(message.id) <= BigInt(options.startId)) {
                 return selected;
             }

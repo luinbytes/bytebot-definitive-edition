@@ -66,12 +66,11 @@ async function restoreMemberRoles({ guild, executor, member, reason }) {
         perform: async () => {
             let restored = 0;
             for (const role of roles) {
+                if (member.roles.cache.has(role.id)) continue;
                 validateManageableRole(executor, guild, role, { adding: true });
-                if (!member.roles.cache.has(role.id)) {
-                    const result = await RoleManager.addRole(member, role, { reason, logContext: 'moderation:role:restore' });
-                    if (!result.success) throw new Error(`Restored ${restored} roles; ${result.error}. Retry is safe.`);
-                    restored++;
-                }
+                const result = await RoleManager.addRole(member, role, { reason, logContext: 'moderation:role:restore' });
+                if (!result.success) throw new Error(`Restored ${restored} roles; ${result.error}. Retry is safe.`);
+                restored++;
             }
             sqlite.prepare('DELETE FROM member_role_snapshots WHERE guild_id = ? AND user_id = ?').run(guild.id, member.id);
             return restored;

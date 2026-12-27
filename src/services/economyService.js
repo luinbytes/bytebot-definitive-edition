@@ -501,11 +501,13 @@ class EconomyService {
         const { interactive } = games[game];
         return this.sqlite.transaction(() => {
             const scope = { scopeType: 'guild', scopeId: guildId };
-            const account = this.guildAccount(guildId, userId);
-            if (interactive && this.#prepare(`SELECT 1 FROM economy_game_sessions
-                WHERE guild_id = ? AND user_id = ? AND status = 'active'`).get(guildId, userId)) {
-                throw new Error('Finish your active economy game first.');
+            const active = interactive && this.#prepare(`SELECT * FROM economy_game_sessions
+                WHERE guild_id = ? AND user_id = ? AND status = 'active'`).get(guildId, userId);
+            if (active) {
+                if (active.expires_at > this.now()) throw new Error('Finish your active economy game first.');
+                this.settleGame(active, 'refunded', 1);
             }
+            const account = this.guildAccount(guildId, userId);
             if (account.wallet < bet) throw new Error('Insufficient wallet balance.');
             const transactionId = this.randomUUID();
             const debited = this.apply(account, {
@@ -578,41 +580,46 @@ class EconomyService {
                 return this.gameSession(this.#prepare('SELECT * FROM economy_game_sessions WHERE id = ?').get(sessionId));
             }
             const state = JSON.parse(row.state_json);
+            const save = () => this.#prepare(`UPDATE economy_game_sessions SET state_json = ?
+                WHERE id = ? AND status = 'active' RETURNING *`).get(JSON.stringify(state), row.id);
+            // Saved first so the final board shows the move that ended the game.
+            const settle = (status, baseReturn) => {
+                save();
+                return this.settleGame(row, status, baseReturn);
+            };
             if (row.game === 'ladder') {
-                if (action === 'cashout' && state.rung > 0) return this.settleGame(row, 'cashed_out', LADDER_RETURNS[state.rung - 1]);
+                if (action === 'cashout' && state.rung > 0) return settle('cashed_out', LADDER_RETURNS[state.rung - 1]);
                 if (action !== 'climb') throw new Error('Choose climb or cash out.');
                 const rung = state.rung + 1;
-                if (this.randomInt(1, 101) > LADDER_SURVIVAL[rung - 1]) return this.settleGame(row, 'lost', 0);
+                if (this.randomInt(1, 101) > LADDER_SURVIVAL[rung - 1]) return settle('lost', 0);
                 state.rung = rung;
-                if (rung === LADDER_RETURNS.length) return this.settleGame(row, 'won', LADDER_RETURNS.at(-1));
+                if (rung === LADDER_RETURNS.length) return settle('won', LADDER_RETURNS.at(-1));
             } else if (row.game === 'crash') {
-                if (action === 'cashout') return this.settleGame(row, 'cashed_out', state.current / 100);
+                if (action === 'cashout') return settle('cashed_out', state.current / 100);
                 if (action !== 'advance') throw new Error('Choose advance or cash out.');
                 const next = CRASH_STEPS.find(step => step > state.current);
-                if (!next || next >= state.crashPoint) return this.settleGame(row, 'lost', 0);
+                if (!next || next >= state.crashPoint) return settle('lost', 0);
                 state.current = next;
             } else if (row.game === 'bombs') {
-                if (action === 'cashout' && state.revealed.length) return this.settleGame(row, 'cashed_out', bombsReturn(state.revealed.length));
+                if (action === 'cashout' && state.revealed.length) return settle('cashed_out', bombsReturn(state.revealed.length));
                 if (action !== 'reveal' || !Number.isInteger(value) || value < 0 || value > 24) throw new Error('Choose an unrevealed cell.');
                 if (state.revealed.includes(value)) throw new Error('That cell is already revealed.');
-                if (state.bombs.includes(value)) return this.settleGame(row, 'lost', 0);
+                if (state.bombs.includes(value)) return settle('lost', 0);
                 state.revealed.push(value);
-                if (state.revealed.length === BOMBS_CELLS - BOMBS_COUNT) return this.settleGame(row, 'won', BOMBS_MAX_RETURN);
+                if (state.revealed.length === BOMBS_CELLS - BOMBS_COUNT) return settle('won', BOMBS_MAX_RETURN);
             } else {
                 if (action === 'hit') {
                     state.player.push(state.deck.pop());
-                    if (this.handValue(state.player) > 21) return this.settleGame(row, 'lost', 0);
+                    if (this.handValue(state.player) > 21) return settle('lost', 0);
                 } else if (action === 'stand') {
                     while (this.handValue(state.dealer) < 17) state.dealer.push(state.deck.pop());
                     const player = this.handValue(state.player);
                     const dealer = this.handValue(state.dealer);
-                    return this.settleGame(row, dealer > 21 || player > dealer ? 'won' : player === dealer ? 'cashed_out' : 'lost',
+                    return settle(dealer > 21 || player > dealer ? 'won' : player === dealer ? 'cashed_out' : 'lost',
                         dealer > 21 || player > dealer ? 2 : player === dealer ? 1 : 0);
                 } else throw new Error('Choose hit or stand.');
             }
-            const updated = this.#prepare(`UPDATE economy_game_sessions SET state_json = ?
-                WHERE id = ? AND status = 'active' RETURNING *`).get(JSON.stringify(state), row.id);
-            return this.gameSession(updated);
+            return this.gameSession(save());
         }).immediate();
     }
 

@@ -235,7 +235,7 @@ async function executeAntiraid(interaction) {
         } else if (sub === 'username') {
             const action = interaction.options.getString('action');
             const pattern = interaction.options.getString('pattern')?.trim().toLowerCase();
-            if (action === 'list') return listRules(interaction, 'AntiRaid Username Patterns', 'antiraid_username_patterns', guildId, 'pattern');
+            if (action === 'list') return await listRules(interaction, 'AntiRaid Username Patterns', 'antiraid_username_patterns', guildId, 'pattern');
             if (action === 'punishment') {
                 const punishment = interaction.options.getString('punishment');
                 if (!punishment) throw new Error('punishment is required.');
@@ -291,13 +291,15 @@ async function executeAntiraid(interaction) {
             }
         } else if (sub === 'lockdown') {
             const enabled = interaction.options.getBoolean('enabled');
+            // Editing every channel can outlast the three seconds Discord allows for a first reply.
+            await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
             await lockdownAll({ guild: interaction.guild, executor: interaction.member, reason: 'Manual AntiRaid lockdown', unlock: !enabled });
             antiraid.ensureConfig(guildId);
             sqlite.prepare('UPDATE antiraid_config SET lockdown_enabled = ?, lockdown_expires_at = NULL WHERE guild_id = ?').run(Number(enabled), guildId);
         } else if (sub === 'whitelist') {
-            return manageExemptions(interaction, 'antiraid_exemptions', 'AntiRaid Whitelist');
+            return await manageExemptions(interaction, 'antiraid_exemptions', 'AntiRaid Whitelist');
         } else if (sub === 'cleanup') {
-            return cleanupRaid(interaction);
+            return await cleanupRaid(interaction);
         }
         return reply(interaction, 'AntiRaid Updated', antiraidSettings(guildId));
     } catch (error) {
@@ -348,7 +350,10 @@ async function executeAutomod(interaction) {
             const filter = interaction.options.getString('filter');
             if (action === 'view') return reply(interaction, `AutoMod: ${filter}`, JSON.stringify(automod.upsertFilter(guildId, filter, {}), null, 2));
             const changes = {};
-            if (action === 'toggle') changes.enabled = Number(interaction.options.getBoolean('enabled'));
+            if (action === 'toggle') {
+                const enabled = interaction.options.getBoolean('enabled');
+                changes.enabled = enabled == null ? null : Number(enabled);
+            }
             if (action === 'threshold') {
                 changes.threshold = interaction.options.getInteger('threshold');
                 const secondary = interaction.options.getInteger('secondary');
@@ -366,19 +371,19 @@ async function executeAutomod(interaction) {
                 }
             });
         } else if (['keywords', 'blacklist', 'allowlinks', 'allowwords'].includes(sub)) {
-            return manageRules(interaction, { keywords: 'keyword', blacklist: 'blacklist', allowlinks: 'allowlink', allowwords: 'allowword' }[sub]);
+            return await manageRules(interaction, { keywords: 'keyword', blacklist: 'blacklist', allowlinks: 'allowlink', allowwords: 'allowword' }[sub]);
         } else if (sub === 'regex') {
-            return manageRegex(interaction);
+            return await manageRegex(interaction);
         } else if (sub === 'strikes') {
-            return manageStrikes(interaction);
+            return await manageStrikes(interaction);
         } else if (sub === 'whitelist') {
-            return manageExemptions(interaction, 'automod_exemptions', 'AutoMod Whitelist');
+            return await manageExemptions(interaction, 'automod_exemptions', 'AutoMod Whitelist');
         } else if (sub === 'migration') {
             await recorded(interaction, 'AUTOMOD_MIGRATION', guildId, () => manageMigration(interaction));
         }
         return reply(interaction, 'AutoMod Updated', automodSettings(guildId));
     } catch (error) {
-        return interaction.reply({ embeds: [embeds.error('AutoMod Error', error.message)], flags: [MessageFlags.Ephemeral] });
+        return respond(interaction, embeds.error('AutoMod Error', error.message));
     }
 }
 
@@ -506,8 +511,9 @@ async function manageStrikes(interaction) {
         await recorded(interaction, 'AUTOMOD_STRIKES_LEVEL', String(level),
             () => automod.setStrikeLevel(guildId, level, punishment, (interaction.options.getInteger('minutes') || 5) * 60000));
     } else {
+        const enabled = interaction.options.getBoolean('enabled');
         const values = {
-            toggle: ['strikes_enabled', Number(interaction.options.getBoolean('enabled'))],
+            toggle: ['strikes_enabled', enabled == null ? null : Number(enabled)],
             decay: ['strike_decay_hours', interaction.options.getInteger('hours')],
             cap: ['strike_cap', interaction.options.getInteger('cap')]
         }[action];

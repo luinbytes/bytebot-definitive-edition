@@ -1,5 +1,6 @@
 const { MessageFlags, PermissionFlagsBits } = require('discord.js');
 const { sqlite } = require('../database');
+const boundedList = require('./boundedList');
 const { ServerPresentationService } = require('../services/serverPresentationService');
 
 function addPresentationGroups(builder) {
@@ -49,7 +50,7 @@ async function respond(interaction, content, ephemeral = true) {
 }
 
 function presetText(preset) {
-    return `\`${preset.id}\` **${preset.name}** · nickname: ${preset.nickname || 'default'} · avatar: ${preset.avatar ? 'custom' : 'default'} · banner: ${preset.banner ? 'custom' : 'default'} · bio: ${preset.bio || 'default'}`;
+    return `\`${preset.id}\` **${preset.name}** · nickname: ${preset.nickname || 'default'} · avatar: ${preset.avatar ? 'custom' : 'default'} · banner: ${preset.banner ? 'custom' : 'default'} · bio: not saved`;
 }
 
 function listingText(listing) {
@@ -115,7 +116,9 @@ async function executeDiscovery(interaction) {
     try {
         if (action === 'list') {
             const listings = service.listListings(interaction.options.getString('query'));
-            return respond(interaction, listings.length ? listings.map(listingText).join('\n\n') : 'No public ByteBot server listings matched.', false);
+            return await respond(interaction, boundedList(listings.map(listing => `${listingText(listing)}\n`), 'No public ByteBot server listings matched.', {
+                limit: 2000, more: count => `… ${count} more. Add a query to narrow the list.`
+            }), false);
         }
         if (action === 'view') {
             const listing = service.getListing(interaction.guild.id);

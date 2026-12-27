@@ -1,6 +1,8 @@
+const { rm } = require('node:fs/promises');
 const { REST, Routes, SlashCommandBuilder } = require('discord.js');
 const embeds = require('../../utils/embeds');
 const logger = require('../../utils/logger');
+const { COMMAND_CACHE_FILE } = require('../../utils/commandRegistration');
 const { confirmThen } = require('../../utils/confirmPrompt');
 
 module.exports = {
@@ -32,12 +34,12 @@ module.exports = {
             '**This will:**\n' +
             `• Remove all slash commands from Discord\n` +
             `• Commands will disappear from the UI\n` +
-            `• You'll need to re-deploy after clearing\n\n` +
+            `• Restarting ByteBot registers them again\n\n` +
             '**To fix duplicates:**\n' +
             '1. Clear both global and guild commands\n' +
-            '2. Choose ONE deployment strategy:\n' +
-            '   • Global: `/deploy scope:Global` (production)\n' +
-            '   • Guild: `/deploy scope:Guild` (development)\n\n' +
+            '2. Restart ByteBot ONE way:\n' +
+            '   • Global: with `--deploy-global` (production)\n' +
+            '   • Guild: with `--deploy` (development)\n\n' +
             'Are you sure you want to proceed?'
         );
 
@@ -73,10 +75,13 @@ module.exports = {
                     }
                 }
 
+                // The saved hash says Discord already has these commands, so a restart would skip registering them.
+                await rm(COMMAND_CACHE_FILE, { force: true });
+
                 await button.editReply({
                     embeds: [hasErrors
                         ? embeds.warn('Partially Completed', results.join('\n\n'))
-                        : embeds.success('Commands Cleared', results.join('\n\n') + '\n\n**Next Step:** Re-deploy using `/deploy scope:<Global|Guild>`')]
+                        : embeds.success('Commands Cleared', results.join('\n\n') + '\n\n**Next Step:** Restart ByteBot with `--deploy-global` or `--deploy` to register them again.')]
                 });
             }
         });

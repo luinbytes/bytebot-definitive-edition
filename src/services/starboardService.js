@@ -399,7 +399,11 @@ class StarboardService {
             const starboardChannel = await this.client.channels.fetch(config.channelId).catch(() => null);
             if (!starboardChannel) return;
 
-            const starboardMsg = await starboardChannel.messages.fetch(starboardMessageId).catch(() => null);
+            const starboardMsg = await starboardChannel.messages.fetch(starboardMessageId).catch(error => {
+                // Only a deleted post is posted again; after an outage or rate limit that would leave a duplicate.
+                if (error?.code !== 10008) throw error;
+                return null;
+            });
 
             if (!starboardMsg) {
                 await this.repost(message, starCount, config, 'recreateDeleted');

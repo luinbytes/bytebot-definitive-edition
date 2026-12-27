@@ -11,6 +11,7 @@ const { automationRules } = require('../database/schema');
 const { createKeyedLock } = require('../utils/guildLifecycle');
 const { configOf } = require('./automationService');
 const { httpUrl, parseEmbedScript, renderTemplate } = require('./lifecycleMessageService');
+const { UserFacingError } = require('../utils/errorHandlerUtil');
 
 const SAFE_MENTIONS = { parse: [], repliedUser: false };
 
@@ -76,7 +77,7 @@ function nodes(source) {
             else break;
         }
         if (index >= source.length) break;
-        if (source[index] !== '{') throw new Error(`Unexpected script content near ${source.slice(index, index + 20)}`);
+        if (source[index] !== '{') throw new UserFacingError(`Unexpected script content near ${source.slice(index, index + 20)}`);
         const start = ++index;
         let depth = 1;
         while (index < source.length && depth) {
@@ -84,7 +85,7 @@ function nodes(source) {
             else if (source[index] === '}') depth -= 1;
             index += 1;
         }
-        if (depth) throw new Error('Script contains an unclosed directive.');
+        if (depth) throw new UserFacingError('Script contains an unclosed directive.');
         const body = source.slice(start, index - 1);
         const colon = body.indexOf(':');
         result.push({ name: (colon < 0 ? body : body.slice(0, colon)).trim().toLowerCase(), value: colon < 0 ? '' : body.slice(colon + 1).trim() });
@@ -96,14 +97,14 @@ function nodes(source) {
 function validateLegacy(directives) {
     const limits = { title: 256, description: 4096, footer: 2048, author: 256 };
     for (const node of directives) {
-        if (node.name === 'content' && node.value.length > 2000) throw new Error('Message content cannot exceed 2000 characters.');
+        if (node.name === 'content' && node.value.length > 2000) throw new UserFacingError('Message content cannot exceed 2000 characters.');
         if (limits[node.name] && node.value.split('&&')[0].trim().length > limits[node.name]) {
-            throw new Error(`Embed ${node.name} cannot exceed ${limits[node.name]} characters.`);
+            throw new UserFacingError(`Embed ${node.name} cannot exceed ${limits[node.name]} characters.`);
         }
         if (node.name === 'field' || node.name === 'fields') {
             const [name = '', value = ''] = node.value.split('&&').map(part => part.trim());
-            if (name.length > 256) throw new Error('Embed field names cannot exceed 256 characters.');
-            if (value.length > 1024) throw new Error('Embed field values cannot exceed 1024 characters.');
+            if (name.length > 256) throw new UserFacingError('Embed field names cannot exceed 256 characters.');
+            if (value.length > 1024) throw new UserFacingError('Embed field values cannot exceed 1024 characters.');
         }
     }
 }
@@ -128,17 +129,17 @@ function buttonFor({ parts, options }, context) {
     if (unsupportedUrl) httpUrl(unsupportedUrl);
     const label = options.label || parts.find(part => !part.includes(':') && part !== url);
     const custom = options.custom || options.custom_id || options.id;
-    if (!label && !custom) throw new Error('Buttons require a label.');
+    if (!label && !custom) throw new UserFacingError('Buttons require a label.');
     const button = new ButtonBuilder().setLabel((label || custom).slice(0, 80));
     if (url) return button.setStyle(ButtonStyle.Link).setURL(httpUrl(url));
-    if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(custom || '')) throw new Error('Custom button names must be 1-32 lowercase letters, digits, underscores, or hyphens.');
+    if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(custom || '')) throw new UserFacingError('Custom button names must be 1-32 lowercase letters, digits, underscores, or hyphens.');
     const style = {
         primary: ButtonStyle.Primary, blurple: ButtonStyle.Primary,
         secondary: ButtonStyle.Secondary, grey: ButtonStyle.Secondary, gray: ButtonStyle.Secondary,
         success: ButtonStyle.Success, green: ButtonStyle.Success,
         danger: ButtonStyle.Danger, red: ButtonStyle.Danger
     }[String(options.style || 'secondary').toLowerCase()];
-    if (!style) throw new Error(`Unknown button style: ${options.style}`);
+    if (!style) throw new UserFacingError(`Unknown button style: ${options.style}`);
     const guild = context?.customButtonGuildId ? `${context.customButtonGuildId}:` : '';
     return button.setStyle(style).setCustomId(`rich:custom:${guild}${custom}`)
         .setDisabled(parts.includes('disabled') || !context?.customScripts?.has(custom));
@@ -158,9 +159,9 @@ function galleryFor(value) {
         if (/^(?:https?:\/\/|attachment:\/\/)/i.test(part)) items.push(new MediaGalleryItemBuilder().setURL(mediaUrl(part)));
         else if (part.toLowerCase() === 'spoiler' && items.length) items.at(-1).setSpoiler(true);
         else if (/^description\s*:/i.test(part) && items.length) items.at(-1).setDescription(part.slice(part.indexOf(':') + 1).trim().slice(0, 1024));
-        else throw new Error(`Invalid gallery option: ${part}`);
+        else throw new UserFacingError(`Invalid gallery option: ${part}`);
     }
-    if (!items.length || items.length > 10) throw new Error('Galleries require 1-10 valid HTTP(S) images.');
+    if (!items.length || items.length > 10) throw new UserFacingError('Galleries require 1-10 valid HTTP(S) images.');
     return new MediaGalleryBuilder().addItems(...items);
 }
 
@@ -176,7 +177,7 @@ function selectFor(value) {
         options.push({ label: part.slice(0, 100), value: part.slice(0, 100) });
     }
     if (!options.length || options.length > 25 || options.some(option => !option.label || !option.value)) {
-        throw new Error('Display selects require 1-25 label:value options.');
+        throw new UserFacingError('Display selects require 1-25 label:value options.');
     }
     return new StringSelectMenuBuilder()
         .setCustomId(`rich:display:${crypto.createHash('sha256').update(value).digest('hex').slice(0, 12)}`)
@@ -203,7 +204,7 @@ function componentFor(node, context) {
             return new ActionRowBuilder().addComponents(selectFor(children[0].value));
         }
         if (!children.length || children.length > 5 || children.some(child => child.name !== 'button')) {
-            throw new Error('Action rows require 1-5 buttons or one display select.');
+            throw new UserFacingError('Action rows require 1-5 buttons or one display select.');
         }
         return new ActionRowBuilder().addComponents(...children.map(child => buttonFor(optionsFor(child.value), context)));
     }
@@ -212,7 +213,7 @@ function componentFor(node, context) {
         const text = children.filter(child => child.name === 'text');
         const accessories = children.filter(child => ['button', 'thumbnail'].includes(child.name));
         if (!text.length || text.length > 3 || accessories.length !== 1 || children.length !== text.length + 1) {
-            throw new Error('Sections require 1-3 text blocks and exactly one button or thumbnail.');
+            throw new UserFacingError('Sections require 1-3 text blocks and exactly one button or thumbnail.');
         }
         const section = new SectionBuilder().addTextDisplayComponents(...text.map(child => componentFor(child, context)));
         const accessory = componentFor(accessories[0], context);
@@ -220,17 +221,17 @@ function componentFor(node, context) {
     }
     if (node.name === 'container') {
         const { options, children } = splitChildren(node.value);
-        if (!children.length) throw new Error('Containers require at least one child.');
+        if (!children.length) throw new UserFacingError('Containers require at least one child.');
         const container = new ContainerBuilder();
         const accent = options.accent || options.accent_color || options.accent_colour;
         if (accent) {
-            if (!/^#?[\da-f]{6}$/i.test(accent)) throw new Error('Container accents must be six-digit hex colors.');
+            if (!/^#?[\da-f]{6}$/i.test(accent)) throw new UserFacingError('Container accents must be six-digit hex colors.');
             container.setAccentColor(Number.parseInt(accent.replace('#', ''), 16));
         }
         container.spliceComponents(0, 0, ...componentsFor(children, context));
         return container;
     }
-    throw new Error(`Unknown Components V2 directive: ${node.name}`);
+    throw new UserFacingError(`Unknown Components V2 directive: ${node.name}`);
 }
 
 function componentsFor(sourceNodes, context) {
@@ -254,13 +255,13 @@ function componentsFor(sourceNodes, context) {
 
 function renderComponents(script, context) {
     const components = componentsFor(nodes(script.replace(/^\s*\{cv2(?::)?\}/i, '')), context);
-    if (!components.length) throw new Error('Components V2 scripts must render at least one component.');
+    if (!components.length) throw new UserFacingError('Components V2 scripts must render at least one component.');
     const count = component => 1
         + (component.components || []).reduce((sum, child) => sum + count(child), 0)
         + (component.accessory ? count(component.accessory) : 0);
     const json = components.map(component => component.toJSON());
     if (json.reduce((sum, component) => sum + count(component), 0) > 40) {
-        throw new Error('Components V2 messages can contain at most 40 components.');
+        throw new UserFacingError('Components V2 messages can contain at most 40 components.');
     }
     return { components, flags: MessageFlags.IsComponentsV2, allowedMentions: SAFE_MENTIONS };
 }
@@ -286,7 +287,7 @@ function renderLegacy(script, context) {
     for (const button of customButtons) {
         let row = payload.components.at(-1);
         if (!row || row.components.length === 5) {
-            if (payload.components.length === 5) throw new Error('Embed scripts can contain at most 5 button rows.');
+            if (payload.components.length === 5) throw new UserFacingError('Embed scripts can contain at most 5 button rows.');
             row = new ActionRowBuilder();
             payload.components.push(row);
         }
@@ -308,11 +309,11 @@ function renderScript(script, context) {
     if (/\{embed\}/i.test(rendered)) payload = renderLegacy(rendered, context);
     else if (/^\s*\{content\s*:/i.test(rendered)) {
         const directives = nodes(rendered);
-        if (directives.length !== 1 || directives[0].name !== 'content') throw new Error('Content scripts must contain one content directive.');
-        if (directives[0].value.length > 2000) throw new Error('Message content cannot exceed 2000 characters.');
+        if (directives.length !== 1 || directives[0].name !== 'content') throw new UserFacingError('Content scripts must contain one content directive.');
+        if (directives[0].value.length > 2000) throw new UserFacingError('Message content cannot exceed 2000 characters.');
         payload = { content: directives[0].value };
     } else {
-        if (rendered.length > 2000) throw new Error('Message content cannot exceed 2000 characters.');
+        if (rendered.length > 2000) throw new UserFacingError('Message content cannot exceed 2000 characters.');
         payload = { content: rendered };
     }
     if (payload.embeds?.some(embed => embed.data?.color == null)) {
@@ -326,7 +327,7 @@ function renderScript(script, context) {
 function normalizedName(name) {
     const normalized = String(name || '').trim().toLowerCase();
     if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(normalized)) {
-        throw new Error('Names must be 1-32 letters, digits, underscores, or hyphens.');
+        throw new UserFacingError('Names must be 1-32 letters, digits, underscores, or hyphens.');
     }
     return normalized;
 }
@@ -337,19 +338,19 @@ function expandCustomScripts(source, lookup) {
         /\{cscript:([a-z0-9][a-z0-9_-]{0,31})\}/gi,
         (_token, rawName) => {
             references += 1;
-            if (references > 20) throw new Error('Level-up scripts can reference at most 20 custom scripts.');
-            if (depth >= 5) throw new Error('Custom script expansion exceeds five nested levels.');
+            if (references > 20) throw new UserFacingError('Level-up scripts can reference at most 20 custom scripts.');
+            if (depth >= 5) throw new UserFacingError('Custom script expansion exceeds five nested levels.');
             const name = normalizedName(rawName);
-            if (stack.includes(name)) throw new Error(`Custom script cycle detected at ${name}.`);
+            if (stack.includes(name)) throw new UserFacingError(`Custom script cycle detected at ${name}.`);
             const rule = lookup(name);
-            if (!rule) throw new Error(`Custom script ${name} was not found.`);
+            if (!rule) throw new UserFacingError(`Custom script ${name} was not found.`);
             const expanded = expand(configOf(rule).script || '', [...stack, name], depth + 1);
-            if (expanded.length > 32000) throw new Error('Expanded level-up script exceeds 32000 characters.');
+            if (expanded.length > 32000) throw new UserFacingError('Expanded level-up script exceeds 32000 characters.');
             return expanded;
         }
     );
     const result = expand(source);
-    if (result.length > 32000) throw new Error('Expanded level-up script exceeds 32000 characters.');
+    if (result.length > 32000) throw new UserFacingError('Expanded level-up script exceeds 32000 characters.');
     return result;
 }
 
@@ -367,9 +368,9 @@ function renameRule(guildId, kind, name, newName, label, checkOwner) {
     const scope = ruleScope(guildId, kind);
     return db.transaction(tx => {
         const existing = findRule(tx, scope, oldKey);
-        if (!existing) throw new Error(`${label} ${oldKey} was not found.`);
+        if (!existing) throw new UserFacingError(`${label} ${oldKey} was not found.`);
         checkOwner?.(existing);
-        if (findRule(tx, scope, nextKey)) throw new Error(`${label} ${nextKey} already exists.`);
+        if (findRule(tx, scope, nextKey)) throw new UserFacingError(`${label} ${nextKey} already exists.`);
         tx.insert(automationRules).values({ ...existing, id: undefined, key: nextKey, updatedAt: Date.now() }).run();
         tx.delete(automationRules).where(eq(automationRules.id, existing.id)).run();
         return { ...existing, key: nextKey };
@@ -399,7 +400,7 @@ function messageToScript(message) {
             if (button.type === 2 && button.url) parts.push(`{button: ${button.label || 'Link'} && ${button.url}${button.emoji?.name ? ` && ${button.emoji.name}` : ''}}`);
         }
     }
-    if (!parts.length) throw new Error('That message has no scriptable content.');
+    if (!parts.length) throw new UserFacingError('That message has no scriptable content.');
     return parts.join('$v');
 }
 
@@ -439,7 +440,7 @@ class RichContentService {
 
     renderLevel(script, context = {}) {
         const guildId = context.guild?.id;
-        if (!guildId) throw new Error('Level-up scripts require a server context.');
+        if (!guildId) throw new UserFacingError('Level-up scripts require a server context.');
         const level = context.level || {};
         const memberId = context.member?.id || context.member?.user?.id || context.user?.id;
         const expanded = expandCustomScripts(script, name => this.getCustom(guildId, name));
@@ -463,11 +464,11 @@ class RichContentService {
 
     async saveTag(authorId, name, script) {
         const key = normalizedName(name);
-        if (!String(script || '').trim()) throw new Error('Tag content cannot be empty.');
+        if (!String(script || '').trim()) throw new UserFacingError('Tag content cannot be empty.');
         return db.transaction(() => {
             const existing = this.getTag(key);
             if (existing && existing.createdBy !== authorId && !config.developers.includes(authorId)) {
-                throw new Error('You do not have permission to edit this tag.');
+                throw new UserFacingError('You do not have permission to edit this tag.');
             }
             return this.automation.upsert({
                 guildId: 'global', kind: 'tag', key, config: { script: String(script) },
@@ -486,7 +487,7 @@ class RichContentService {
             const existing = this.getTag(name);
             if (!existing) return null;
             if (existing.createdBy !== actorId && !config.developers.includes(actorId)) {
-                throw new Error('You do not have permission to remove this tag.');
+                throw new UserFacingError('You do not have permission to remove this tag.');
             }
             return this.automation.remove('global', 'tag', existing.key);
         });
@@ -494,7 +495,7 @@ class RichContentService {
 
     async renameTag(actorId, name, newName) {
         return renameRule('global', 'tag', name, newName, 'Tag', existing => {
-            if (existing.createdBy !== actorId && !config.developers.includes(actorId)) throw new Error('You do not have permission to rename this tag.');
+            if (existing.createdBy !== actorId && !config.developers.includes(actorId)) throw new UserFacingError('You do not have permission to rename this tag.');
         });
     }
 
@@ -514,12 +515,12 @@ class RichContentService {
 
     async saveCustom(guildId, authorId, name, script) {
         const key = normalizedName(name);
-        if (!String(script || '').trim()) throw new Error('Custom script content cannot be empty.');
+        if (!String(script || '').trim()) throw new UserFacingError('Custom script content cannot be empty.');
         const scope = ruleScope(guildId, 'custom-script');
         return db.transaction(tx => {
             const existing = findRule(tx, scope, key);
             if (!existing && tx.select({ total: count() }).from(automationRules).where(scope).get().total >= 100) {
-                throw new Error('This server has reached the 100-script limit.');
+                throw new UserFacingError('This server has reached the 100-script limit.');
             }
             const now = Date.now();
             const config = JSON.stringify({ script: String(script), useCount: configOf(existing).useCount || 0 });
@@ -612,7 +613,7 @@ class RichContentService {
 
     async saveEmbed(ownerId, name, script) {
         const key = normalizedName(name);
-        if (!String(script || '').trim()) throw new Error('Embed script cannot be empty.');
+        if (!String(script || '').trim()) throw new UserFacingError('Embed script cannot be empty.');
         return this.automation.upsert({
             guildId: `user:${ownerId}`, kind: 'saved-embed', key,
             config: { script: String(script) }, createdBy: ownerId
@@ -630,14 +631,14 @@ class RichContentService {
     async publishEmbed(ownerId, name, category, description = '') {
         const key = normalizedName(name);
         const saved = await this.getEmbed(ownerId, key);
-        if (!saved) throw new Error(`Saved embed ${key} was not found.`);
+        if (!saved) throw new UserFacingError(`Saved embed ${key} was not found.`);
         const publishedKey = `${ownerId}:${key}`;
         const scope = ruleScope('global', 'published-embed');
         return db.transaction(tx => {
             const existing = findRule(tx, scope, publishedKey);
             if (!existing && tx.select({ total: count() }).from(automationRules)
                 .where(and(scope, eq(automationRules.createdBy, ownerId))).get().total >= 10) {
-                throw new Error('You have reached the 10-published limit.');
+                throw new UserFacingError('You have reached the 10-published limit.');
             }
             const now = Date.now();
             const config = JSON.stringify({
@@ -668,7 +669,7 @@ class RichContentService {
         const key = String(publishedKey || '').trim().toLowerCase();
         return db.transaction(tx => {
             const published = findRule(tx, ruleScope('global', 'published-embed'), key);
-            if (!published) throw new Error('Published embed not found.');
+            if (!published) throw new UserFacingError('Published embed not found.');
             const publishedConfig = configOf(published);
             const savedKey = normalizedName(saveAs || publishedConfig.name);
             const now = Date.now();
@@ -703,8 +704,8 @@ class RichContentService {
     }
 
     setEmbedColor(guildId, type, color, actorId) {
-        if (!['information', 'success', 'error', 'warning'].includes(type)) throw new Error('Unknown embed color type.');
-        if (!/^#?[\da-f]{6}$/i.test(color)) throw new Error('Use a six-digit hex color.');
+        if (!['information', 'success', 'error', 'warning'].includes(type)) throw new UserFacingError('Unknown embed color type.');
+        if (!/^#?[\da-f]{6}$/i.test(color)) throw new UserFacingError('Use a six-digit hex color.');
         const colors = { ...this.getEmbedColors(guildId), [type]: `#${color.replace('#', '').toUpperCase()}` };
         return this.automation.upsert({ guildId, kind: 'embed-colors', key: 'main', config: colors, createdBy: actorId });
     }
@@ -722,9 +723,9 @@ class RichContentService {
     }
 
     async setupPagination(message, actorId) {
-        if (message.author?.id !== this.client.user?.id) throw new Error('Pagination can only use ByteBot-authored messages.');
-        if (!message.embeds?.length) throw new Error('Pagination requires a message containing an embed.');
-        if (this.getPagination(message.guild.id, message.id)) throw new Error('That message already has pagination.');
+        if (message.author?.id !== this.client.user?.id) throw new UserFacingError('Pagination can only use ByteBot-authored messages.');
+        if (!message.embeds?.length) throw new UserFacingError('Pagination requires a message containing an embed.');
+        if (this.getPagination(message.guild.id, message.id)) throw new UserFacingError('That message already has pagination.');
         const rule = this.automation.upsert({ guildId: message.guild.id, kind: 'pagination', key: message.id,
             config: { channelId: message.channel.id, pages: [messageToScript(message)], page: 0 }, createdBy: actorId });
         try {
@@ -738,9 +739,9 @@ class RichContentService {
 
     addPaginationPage(message, script) {
         const payload = this.render(script, { guild: message.guild, channel: message.channel });
-        if (!payload.embeds?.length || payload.flags === MessageFlags.IsComponentsV2) throw new Error('Pagination pages must be embed scripts.');
+        if (!payload.embeds?.length || payload.flags === MessageFlags.IsComponentsV2) throw new UserFacingError('Pagination pages must be embed scripts.');
         return this.changePaginationPages(message, config => {
-            if (config.pages.length >= 10) throw new Error('Pagination supports at most 10 pages.');
+            if (config.pages.length >= 10) throw new UserFacingError('Pagination supports at most 10 pages.');
             config.pages.push(String(script));
             return config.pages.length;
         });
@@ -748,17 +749,17 @@ class RichContentService {
 
     updatePaginationPage(message, page, script) {
         const payload = this.render(script, { guild: message.guild, channel: message.channel });
-        if (!payload.embeds?.length || payload.flags === MessageFlags.IsComponentsV2) throw new Error('Pagination pages must be embed scripts.');
+        if (!payload.embeds?.length || payload.flags === MessageFlags.IsComponentsV2) throw new UserFacingError('Pagination pages must be embed scripts.');
         return this.changePaginationPages(message, config => {
-            if (page < 1 || page > config.pages.length) throw new Error(`Page must be between 1 and ${config.pages.length}.`);
+            if (page < 1 || page > config.pages.length) throw new UserFacingError(`Page must be between 1 and ${config.pages.length}.`);
             config.pages[page - 1] = String(script);
         });
     }
 
     removePaginationPage(message, page) {
         return this.changePaginationPages(message, config => {
-            if (config.pages.length === 1) throw new Error('Delete pagination instead of removing its only page.');
-            if (page < 1 || page > config.pages.length) throw new Error(`Page must be between 1 and ${config.pages.length}.`);
+            if (config.pages.length === 1) throw new UserFacingError('Delete pagination instead of removing its only page.');
+            if (page < 1 || page > config.pages.length) throw new UserFacingError(`Page must be between 1 and ${config.pages.length}.`);
             config.pages.splice(page - 1, 1);
             config.page = Math.min(config.page || 0, config.pages.length - 1);
         });
@@ -767,7 +768,7 @@ class RichContentService {
     changePaginationPages(message, mutate) {
         return db.transaction(tx => {
             const rule = findRule(tx, ruleScope(message.guild.id, 'pagination'), message.id);
-            if (!rule) throw new Error('That message is not set up for pagination.');
+            if (!rule) throw new UserFacingError('That message is not set up for pagination.');
             const config = configOf(rule);
             const result = mutate(config);
             tx.update(automationRules).set({ config: JSON.stringify(config), updatedAt: Date.now() })
@@ -778,7 +779,7 @@ class RichContentService {
 
     async deletePagination(message) {
         const removed = this.automation.remove(message.guild.id, 'pagination', message.id);
-        if (!removed) throw new Error('That message is not set up for pagination.');
+        if (!removed) throw new UserFacingError('That message is not set up for pagination.');
         for (const emoji of ['⬅️', '➡️']) {
             await message.reactions?.cache?.get(emoji)?.users?.remove(this.client.user?.id).catch(() => null);
         }
@@ -818,15 +819,15 @@ class RichContentService {
 
     async createWebhook(guild, channel, name, actorId) {
         const normalized = String(name || '').trim();
-        if (!normalized || normalized.length > 80 || /clyde|discord/i.test(normalized)) throw new Error('Use a valid webhook name up to 80 characters.');
-        if (!channel?.createWebhook || !channel?.fetchWebhooks) throw new Error('Webhooks cannot be created in that channel.');
+        if (!normalized || normalized.length > 80 || /clyde|discord/i.test(normalized)) throw new UserFacingError('Use a valid webhook name up to 80 characters.');
+        if (!channel?.createWebhook || !channel?.fetchWebhooks) throw new UserFacingError('Webhooks cannot be created in that channel.');
         if (this.listWebhooks(guild.id).some(rule => {
             const config = configOf(rule);
             return config.channelId === channel.id && String(config.name).toLowerCase() === normalized.toLowerCase();
-        })) throw new Error('A managed webhook with that name already exists in this channel.');
+        })) throw new UserFacingError('A managed webhook with that name already exists in this channel.');
         let webhook;
         try { webhook = await channel.createWebhook({ name: normalized, reason: `Managed webhook created by ${actorId}` }); }
-        catch { throw new Error('Discord could not create that webhook.'); }
+        catch { throw new UserFacingError('Discord could not create that webhook.'); }
         try {
             let key;
             do { key = crypto.randomBytes(5).toString('base64url').slice(0, 7).toLowerCase(); }
@@ -841,17 +842,17 @@ class RichContentService {
 
     async managedWebhook(guild, shortId) {
         const rule = this.automation.get(guild.id, 'managed-webhook', String(shortId || '').toLowerCase());
-        if (!rule) throw new Error('Managed webhook not found.');
+        if (!rule) throw new UserFacingError('Managed webhook not found.');
         const config = configOf(rule);
         const channel = guild.channels.cache.get(config.channelId) || await guild.channels.fetch(config.channelId).catch(() => null);
-        if (!channel?.fetchWebhooks) throw new Error('Managed webhook channel is unavailable.');
+        if (!channel?.fetchWebhooks) throw new UserFacingError('Managed webhook channel is unavailable.');
         let webhooks;
         try { webhooks = await channel.fetchWebhooks(); }
-        catch { throw new Error('Discord could not retrieve that managed webhook.'); }
+        catch { throw new UserFacingError('Discord could not retrieve that managed webhook.'); }
         const webhook = webhooks.get(config.webhookId);
         if (!webhook) {
             this.automation.remove(guild.id, 'managed-webhook', rule.key);
-            throw new Error('Managed webhook was deleted from Discord.');
+            throw new UserFacingError('Managed webhook was deleted from Discord.');
         }
         return { rule, config, channel, webhook };
     }
@@ -861,32 +862,32 @@ class RichContentService {
         const payload = this.render(script, { ...context, guild, channel: managed.channel });
         let message;
         try { message = await managed.webhook.send(payload); }
-        catch { throw new Error('Discord could not send the managed webhook message.'); }
+        catch { throw new UserFacingError('Discord could not send the managed webhook message.'); }
         try {
             this.automation.upsert({ guildId: guild.id, kind: 'webhook-message', key: `${managed.channel.id}:${message.id}`,
                 config: { shortId: managed.rule.key, webhookId: managed.config.webhookId, channelId: managed.channel.id },
                 createdBy: managed.rule.createdBy });
         } catch {
             await managed.webhook.deleteMessage(message.id).catch(() => null);
-            throw new Error('The webhook message could not be tracked and was removed.');
+            throw new UserFacingError('The webhook message could not be tracked and was removed.');
         }
         return message;
     }
 
     async editWebhookMessage(guild, channel, messageId, script, context = {}) {
         const tracked = this.automation.get(guild.id, 'webhook-message', `${channel.id}:${messageId}`);
-        if (!tracked) throw new Error('No tracked managed-webhook message was found.');
+        if (!tracked) throw new UserFacingError('No tracked managed-webhook message was found.');
         const trackedConfig = configOf(tracked);
         const managed = await this.managedWebhook(guild, trackedConfig.shortId);
         const payload = this.render(script, { ...context, guild, channel });
         try { return await managed.webhook.editMessage(messageId, payload); }
-        catch { throw new Error('Discord could not edit the managed webhook message.'); }
+        catch { throw new UserFacingError('Discord could not edit the managed webhook message.'); }
     }
 
     async deleteWebhook(guild, shortId) {
         const managed = await this.managedWebhook(guild, shortId);
         try { await managed.webhook.delete('Managed webhook removed through ByteBot'); }
-        catch { throw new Error('Discord could not delete that managed webhook.'); }
+        catch { throw new UserFacingError('Discord could not delete that managed webhook.'); }
         this.automation.remove(guild.id, 'managed-webhook', managed.rule.key);
         for (const rule of this.automation.list(guild.id, 'webhook-message')) {
             if (configOf(rule).shortId === managed.rule.key) this.automation.remove(guild.id, 'webhook-message', rule.key);
@@ -896,15 +897,15 @@ class RichContentService {
 
     async setWebhookAvatar(guild, shortId, attachment) {
         if (!attachment || attachment.size > 8 * 1024 * 1024 || !attachment.contentType?.startsWith('image/')) {
-            throw new Error('Webhook avatars must be images up to 8 MiB.');
+            throw new UserFacingError('Webhook avatars must be images up to 8 MiB.');
         }
         const url = new URL(attachment.url);
         if (url.protocol !== 'https:' || !['cdn.discordapp.com', 'media.discordapp.net'].includes(url.hostname)) {
-            throw new Error('Webhook avatars must be Discord-hosted HTTPS attachments.');
+            throw new UserFacingError('Webhook avatars must be Discord-hosted HTTPS attachments.');
         }
         const managed = await this.managedWebhook(guild, shortId);
         try { return await managed.webhook.edit({ avatar: url.toString(), reason: 'Managed webhook avatar update' }); }
-        catch { throw new Error('Discord could not update that managed webhook avatar.'); }
+        catch { throw new UserFacingError('Discord could not update that managed webhook avatar.'); }
     }
 }
 

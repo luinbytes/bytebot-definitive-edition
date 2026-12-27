@@ -567,7 +567,7 @@ describe('LevelAnalyticsService', () => {
                 id: 'guild1', members: { me: { permissions, roles: { highest } } },
                 roles: { cache: new Map([[reward.id, reward]]) }
             },
-            member: { permissions, roles: { highest } },
+            member: { permissions, roles: { highest } }, user: { id: 'admin1' },
             options: {
                 getSubcommandGroup: () => 'reward', getSubcommand: () => 'add',
                 getRole: () => reward, getInteger: () => 2
@@ -600,7 +600,7 @@ describe('LevelAnalyticsService', () => {
         };
         for (const [level, role] of [[1, safe], [2, blocked]]) {
             await service.execute({
-                guildId: guild.id, guild, member: { permissions, roles: { highest } },
+                guildId: guild.id, guild, member: { permissions, roles: { highest } }, user: { id: 'admin1' },
                 options: { getSubcommandGroup: () => 'reward', getSubcommand: () => 'add',
                     getRole: () => role, getInteger: () => level }, reply: jest.fn()
             });
