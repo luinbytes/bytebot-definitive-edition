@@ -78,6 +78,18 @@ test('channel joins count without a BytePod hub, but not for the hub itself or a
     expect(recordChannelJoin).toHaveBeenCalledTimes(1);
 });
 
+test('leaving voice checks achievements even when the stay earned no voice time, without touching the streak', async () => {
+    const service = { recordCommittedActivity: jest.fn(), checkAllAchievements: jest.fn() };
+    client.activityStreakService = service;
+    client.levelAnalyticsService = { reconcileVoiceState: jest.fn(() => ({ settledSeconds: 0 })) };
+    const muted = { channelId: 'lounge', channel: { id: 'lounge', members: new Map() }, member: { ...human('a'), guild }, guild, client };
+    await voiceStateUpdate.execute(muted, muted);
+    expect(service.checkAllAchievements).not.toHaveBeenCalled();
+    await voiceStateUpdate.execute(muted, { ...muted, channelId: null, channel: null });
+    expect(service.checkAllAchievements).toHaveBeenCalledWith('a', 'guild');
+    expect(service.recordCommittedActivity).not.toHaveBeenCalled();
+});
+
 test('two last leavers delete the pod once and archive one summary', async () => {
     await Promise.all([leave(human('a')), leave(human('b'))]);
 

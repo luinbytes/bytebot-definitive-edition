@@ -467,6 +467,9 @@ module.exports = {
             }
             if (activity?.settledSeconds > 0) {
                 await newState.client.activityStreakService?.recordCommittedActivity(member.id, guild.id);
+            } else if (activity && oldState.channelId && oldState.channelId !== newState.channelId) {
+                // A muted or lone stay earns no voice time, but its length can still complete Voice Marathon.
+                await newState.client.activityStreakService?.checkAllAchievements(member.id, guild.id);
             }
         } catch (error) {
             logger.error(`Level voice analytics failed for ${member.id}: ${error.message}`);
