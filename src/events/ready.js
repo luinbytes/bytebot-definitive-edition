@@ -14,6 +14,7 @@ const { reconcileForcedNicknamesWithRetry } = require('../services/roleModeratio
 const { recoverPendingIncidents } = require('../services/antinukeService');
 const { recoverLockdowns, recoverPendingIncidents: recoverPendingAntiraidIncidents } = require('../services/antiraidService');
 const { reconcileNativeRules, recoverPendingIncidents: recoverPendingAutomodIncidents } = require('../services/automodService');
+const { sweep } = require('../services/voiceMasterRetirement');
 
 const readyTasks = new WeakMap();
 
@@ -94,23 +95,15 @@ module.exports = {
             }
         })();
 
-        try {
-            const { VoiceMasterService } = require('../services/voiceMasterService');
-            const service = client.voiceMasterService = new VoiceMasterService({ client, sqlite });
-            const recovery = await service.reconcile();
-            if (state.closed) return;
-            service.startCleanup();
-            if (recovery.active || recovery.deleted || recovery.lost || recovery.ambiguous) {
-                logger.info(`VoiceMaster recovery: ${recovery.active} active, ${recovery.deleted} deleted, ${recovery.lost} lost, ${recovery.ambiguous} ambiguous`);
-            }
-            recovery.failures.forEach(failure => logger.warn(`VoiceMaster recovery failed for ${failure.channelId}: ${failure.error}`));
-            logger.success('VoiceMaster service initialized');
-        } catch (error) {
-            logger.error(`Failed to initialize VoiceMaster service: ${error.message}`);
-        }
+        const sweepVoiceMaster = () => sweep(client)
+            .catch(error => logger.error(`VoiceMaster retirement sweep failed: ${error.message}`));
+        // Awaited so giveaway draws below never count a join role that is due to be taken back.
+        await sweepVoiceMaster();
         if (state.closed) return;
+        scheduleReadyTask(client, sweepVoiceMaster, 10 * 60 * 1000, true);
 
         await recoverAntinuke(client);
+        if (state.closed) return;
 
         const interruptedSecurityIncidents = recoverPendingAntiraidIncidents() + recoverPendingAutomodIncidents();
         if (interruptedSecurityIncidents) logger.warn(`Marked ${interruptedSecurityIncidents} interrupted security incidents as failed.`);

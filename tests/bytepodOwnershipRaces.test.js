@@ -86,7 +86,7 @@ const isRevoke = perms => perms.ManageChannels === null;
 
 const member = id => ({ id, user: { bot: false } });
 // Voice events through the real handler. `service` holds the handler at its first await.
-const clientWith = service => (service ? { voiceMasterService: { handleVoiceState: () => service.promise } } : {});
+const clientWith = service => (service ? { levelAnalyticsService: { reconcileVoiceState: () => service.promise } } : {});
 const join = (pod, id, service) => voiceStateUpdate.execute({ channelId: null }, {
     member: member(id), guild: pod.guild, channelId: 'pod', channel: pod.channel, client: clientWith(service)
 });

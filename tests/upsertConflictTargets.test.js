@@ -98,7 +98,6 @@ describe('upsert conflict targets', () => {
         expect(targets.filter(({ table, columns }) => !table || columns.some(column => !column))).toEqual([]);
         expect(targets).toEqual(expect.arrayContaining([
             expect.objectContaining({ table: 'activity_logs', columns: ['user_id', 'guild_id', 'activity_date'] }),
-            expect.objectContaining({ table: 'voice_master_access', columns: ['guild_id', 'channel_id', 'user_id'] }),
             expect.objectContaining({ table: 'bytepod_user_settings', columns: ['user_id', 'guild_id'] })
         ]));
     });
