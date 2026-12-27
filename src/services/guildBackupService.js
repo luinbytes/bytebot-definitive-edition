@@ -40,7 +40,7 @@ const BYTEBOT_TABLES = [
     { name: 'denied_role_permissions', keys: ['guild_id', 'permission'] },
     { name: 'protected_targets', keys: ['guild_id', 'target_type', 'target_id'] },
     { name: 'birthday_config', keys: ['guild_id'], omit: ['last_check'] },
-    { name: 'auto_responses', keys: ['guild_id', 'trigger', 'channel_id', 'match_type'] },
+    { name: 'auto_responses', keys: ['guild_id', 'trigger', 'match_type', 'channel_id', 'channel_ids', 'require_role_id', 'role_ids'] },
     { name: 'automation_rules', keys: ['guild_id', 'kind', 'key'], omit: ['last_run_at', 'last_message_id', 'run_count', 'lease_token', 'lease_expires_at'],
         where: "kind NOT IN ('delete-message', 'temp-role', 'booster-lost')" },
     { name: 'starboard_config', keys: ['guild_id'] },

@@ -943,6 +943,24 @@ describe('guild backups', () => {
             .map(saved => saved.command_path)).toEqual(expected);
     });
 
+    test('merging a backup keeps responders that share a trigger but not a channel or role', async () => {
+        const guild = {
+            id: 'guild1', ownerId: 'admin1', members: { fetch: jest.fn().mockResolvedValue({ id: 'admin1' }), me: { permissions: { has: jest.fn(() => true) }, roles: { highest: { position: 100 } } } },
+            roles: { everyone: { id: 'guild1' }, cache: new Map(), create: jest.fn() },
+            channels: { cache: new Map(), create: jest.fn() },
+            emojis: { cache: new Map(), create: jest.fn() }, stickers: { cache: new Map(), create: jest.fn() }
+        };
+        const add = database.sqlite.prepare("INSERT INTO auto_responses (guild_id, trigger, response, creator_id, channel_ids, role_ids) VALUES ('guild1', 'hello', ?, 'admin1', ?, ?)");
+        add.run('one', '["c1"]', '[]');
+        add.run('two', '["c2"]', '[]');
+        add.run('three', '["c2"]', '["r1"]');
+        const { id } = service.create({ guild, creatorId: 'admin1', name: 'Responders' });
+        database.sqlite.prepare("UPDATE auto_responses SET response = 'changed'").run();
+        add.run('added later', '["c3"]', '[]');
+        await service.restore({ guild, creatorId: 'admin1', id, mode: 'merge', sections: ['bytebot'], confirmed: true });
+        expect(database.sqlite.prepare('SELECT response FROM auto_responses ORDER BY response').pluck().all()).toEqual(['added later', 'one', 'three', 'two']);
+    });
+
     test('requires a fresh preview code bound to the exact restore plan', () => {
         let now = 1000;
         const timers = [];
