@@ -1295,10 +1295,12 @@ class TicketService {
                     .get(guildId, openerId, topicId, ...ACTIVE_STATES);
                 if (existing) throw new Error('You already have an open ticket for that topic.');
             }
-            const number = config.next_number;
+            const { highest } = this.sqlite.prepare('SELECT MAX(number) AS highest FROM tickets WHERE guild_id = ?').get(guildId);
+            // A reset or restored config starts at 1 again while older tickets keep their numbers.
+            const number = Math.max(config.next_number, (highest || 0) + 1);
             const now = this.now();
             const deadline = config.inactivity_hours ? now + config.inactivity_hours * 3600000 : null;
-            this.sqlite.prepare('UPDATE ticket_configs SET next_number = next_number + 1, updated_at = ? WHERE guild_id = ?').run(now, guildId);
+            this.sqlite.prepare('UPDATE ticket_configs SET next_number = ?, updated_at = ? WHERE guild_id = ?').run(number + 1, now, guildId);
             const row = this.sqlite.prepare(`
                 INSERT INTO tickets
                     (guild_id, number, opener_id, panel_id, option_id, topic_id, topic_name, status, form_snapshot, access_snapshot, inactivity_deadline, created_at, updated_at)

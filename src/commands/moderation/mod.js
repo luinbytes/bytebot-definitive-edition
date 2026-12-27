@@ -419,7 +419,9 @@ function caseDescription(moderationCase) {
         + `Status: **${moderationCase.status}**\n`
         + `Target: <@${moderationCase.target_id}>\n`
         + `Moderator: <@${moderationCase.executor_id}>\n`
-        + `Reason: ${reason}`;
+        + `Reason: ${reason}`
+        + (moderationCase.keptManagedRoleIds
+            ? `\nNot removed, Discord manages them: ${moderationCase.keptManagedRoleIds.map(id => `<@&${id}>`).join(', ')}` : '');
 }
 
 async function handleChannelModeration(interaction, subcommand) {

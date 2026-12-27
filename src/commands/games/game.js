@@ -68,12 +68,12 @@ module.exports = {
             .addSubcommand(sub => robloxSubcommand(sub, 'groups', 'Show a Roblox user’s public groups'))
             .addSubcommand(sub => robloxSubcommand(sub, 'outfits', 'Show a Roblox user’s public outfits'))),
 
-    longRunning: true,
     sourceCategories: ['Games'],
 
     async execute(interaction, client) {
         const group = interaction.options.getSubcommandGroup(false);
         if (group === 'roblox') {
+            await interaction.deferReply();
             const action = interaction.options.getSubcommand();
             const username = interaction.options.getString('username', true);
             const service = client.informationLookupService;

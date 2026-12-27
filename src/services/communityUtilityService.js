@@ -5,6 +5,7 @@ const {
     TextInputBuilder, TextInputStyle
 } = require('discord.js');
 const { sqlite } = require('../database');
+const { canReadThread } = require('../utils/messageAccess');
 const logger = require('../utils/logger');
 
 const SAFE_MENTIONS = { parse: [], repliedUser: false };
@@ -644,6 +645,7 @@ class CommunityUtilityService {
         if (!interaction.guild.members.me.permissionsIn(channel).has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory])) {
             throw new Error(`I need View Channel and Read Message History in ${channel}.`);
         }
+        if (!await canReadThread(channel, interaction.member, permissions)) throw new Error('You need to be in that private thread.');
         const message = await channel.messages.fetch(parsed.messageId).catch(() => null);
         if (!message) throw new Error('The message was not found.');
         return message;

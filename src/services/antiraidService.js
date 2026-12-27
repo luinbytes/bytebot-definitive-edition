@@ -147,7 +147,7 @@ async function handleMemberJoin(member, now = Date.now()) {
     if (massjoin.lock_channels && results.some(result => result.status === 'punished')) {
         try {
             await lockdownAll({ guild: member.guild, executor: member.guild.members.me, reason: 'AntiRaid mass-join lockdown' });
-            sqlite.prepare('UPDATE antiraid_config SET lockdown_enabled = 1 WHERE guild_id = ?').run(member.guild.id);
+            sqlite.prepare('UPDATE antiraid_config SET lockdown_enabled = 1, lockdown_expires_at = NULL WHERE guild_id = ?').run(member.guild.id);
         } catch (error) {
             logger.error(`AntiRaid lockdown failed in ${member.guild.id}: ${error.message}`);
         }
@@ -179,18 +179,24 @@ async function handleMassMention(message) {
     return incident;
 }
 
-function scheduleLockdownRelease(guild, expiresAt) {
+// expiresAt names the lockdown this timer may end. runAt differs from it only when a release is retried.
+function scheduleLockdownRelease(guild, expiresAt, runAt = expiresAt) {
     clearTimeout(lockdownTimers.get(guild.id));
     const timer = setTimeout(async () => {
         try {
+            const current = sqlite.prepare('SELECT lockdown_expires_at FROM antiraid_config WHERE guild_id = ?').get(guild.id);
+            if (current?.lockdown_expires_at !== expiresAt) {
+                if (lockdownTimers.get(guild.id) === timer) lockdownTimers.delete(guild.id);
+                return;
+            }
             await lockdownAll({ guild, executor: guild.members.me, reason: 'AntiRaid timed lockdown ended', unlock: true });
             sqlite.prepare('UPDATE antiraid_config SET lockdown_enabled = 0, lockdown_expires_at = NULL WHERE guild_id = ?').run(guild.id);
             lockdownTimers.delete(guild.id);
         } catch (error) {
             logger.error(`AntiRaid timed unlock failed in ${guild.id}: ${error.message}`);
-            scheduleLockdownRelease(guild, Date.now() + 30000);
+            scheduleLockdownRelease(guild, expiresAt, Date.now() + 30000);
         }
-    }, Math.max(0, expiresAt - Date.now()));
+    }, Math.max(0, runAt - Date.now()));
     timer.unref?.();
     lockdownTimers.set(guild.id, timer);
 }
@@ -211,7 +217,7 @@ async function recoverLockdowns(client) {
         } catch (error) {
             failures.push(`${row.guild_id}: ${error.message}`);
             const guild = client.guilds.cache.get(row.guild_id);
-            if (guild) scheduleLockdownRelease(guild, Date.now() + 30000);
+            if (guild) scheduleLockdownRelease(guild, row.lockdown_expires_at, Date.now() + 30000);
         }
     }
     return { recovered: rows.length - failures.length, failures };
