@@ -8,4 +8,4 @@ Templates and named presets reuse ByteBot's rich-message scripts. They may provi
 
 Winner claims, candidate/exclusion snapshots, and rounds are persisted transactionally. Deadline polling and startup reconciliation reuse the stored first round, so retries cannot choose a second first winner. Missing exact messages are marked lost rather than guessed. The complete source mapping and limits are in [the giveaway and counter compatibility contract](../research/greed-giveaway-counter-contract.md).
 
-Startup processes expired giveaways and pending rerolls before future giveaways. Draws wait for VoiceMaster role recovery so restored role memberships count toward eligibility. Ticket recovery runs independently. Recovery remains serial within each service, so a slow Discord request can delay later work in that service.
+Startup processes expired giveaways and pending rerolls before future giveaways. Ticket recovery runs independently. Recovery remains serial within each service, so a slow Discord request can delay later work in that service.

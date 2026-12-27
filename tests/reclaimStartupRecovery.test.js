@@ -158,7 +158,7 @@ describe('stale BytePod reclaim reservations on startup', () => {
 
     afterEach(() => {
         client.stopReadyTasks?.();
-        for (const name of ['voiceMasterService', 'giveawayService', 'ticketService', 'levelAnalyticsService',
+        for (const name of ['giveawayService', 'ticketService', 'levelAnalyticsService',
             'eventLoggingService', 'communityUtilityService', 'automationService', 'funService']) {
             client[name]?.cleanup();
         }

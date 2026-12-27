@@ -33,7 +33,7 @@ policy, Discord, or small-VPS boundary.
 | Antinuke, Antiraid, Automod, Moderation, Fake Permissions, Honeypot | #36-#40 and their frozen security/moderation contracts | Implemented and verified; Discord-owned AutoMod substitutes only where the source contract records it. |
 | Starboard, Bump Reminder, Reaction Triggers, Username Tracking | #42-#43 and `greed-automation-contract.md` | Implemented and verified. |
 | Welcome, Leave, Join DM, Boost Messages, AutoPFP | #41, #64 and `greed-lifecycle-messaging-contract.md` | Lifecycle and Join DM behavior map to `/server`; AutoPFP has an explicit terminal provider/licensing boundary because no public category pool or lawful API is identified. |
-| VoiceMaster | #59 and `greed-voice-master-contract.md` | Implemented within Discord's application-command and voice-channel constraints. |
+| VoiceMaster | #59 | Removed 2026-12-27 in favour of BytePods. |
 | Levels and Logging | #50 and `greed-levels-analytics-contract.md` | Implemented with real retained rows; unpublished XP algorithms and unavailable historical backfill are explicit ByteBot-owned boundaries. |
 | Custom Scripts and scripting permissions | #44 and `greed-rich-content-contract.md` | Implemented as a bounded non-executable script language. |
 | Tickets | #45 and `greed-ticket-contract.md` | Implemented and verified. |
@@ -81,8 +81,6 @@ and the cumulative tests now enforce it:
   one primary plus added destinations may total at most four, delivery is
   attempted independently to every configured channel, and reset/guild removal
   purge all destinations;
-- VoiceMaster permits four configured hubs total (the primary plus at most
-  three active or pending secondary join channels), without a billing gate;
 - `/server welcome dm action:enable|disable|message|view text:<template>` owns
   Join DM configuration because no exact current Greed command grammar is
   public. It reuses the validated welcome template variables, runs only after

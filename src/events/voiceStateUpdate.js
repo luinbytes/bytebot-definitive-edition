@@ -16,6 +16,7 @@ const { createSummaryEmbed } = require('../utils/bytepodSummaryUtil');
 const { getRandomPodName } = require('../utils/podNameGenerator');
 const { sendControlPanel, postPanelForNewOwner } = require('../utils/voice/bytepodPanel');
 const { MAX_PRESETS, listPresets } = require('../utils/bytepodPresets');
+const { handleVoiceLeave } = require('../services/voiceMasterRetirement');
 
 // --- OWNERSHIP TRANSFER SYSTEM ---
 // In-memory map to track pending ownership transfers: channelId -> timeoutId
@@ -464,12 +465,7 @@ module.exports = {
         }
 
         newState.client.musicService?.handleVoiceStateUpdate(oldState, newState);
-        await newState.client.voiceMasterService?.handleVoiceState(oldState, newState).catch(error => {
-            logger.errorContext('VoiceMaster voice-state failure', error, {
-                guildId: guild?.id, userId: member?.id,
-                oldChannelId: oldState.channelId, newChannelId: newState.channelId
-            });
-        });
+        await handleVoiceLeave(oldState, newState);
 
         if (member.user.bot) {
             // The last one out of a pod may be the music bot; humans run this from the leave branch below.

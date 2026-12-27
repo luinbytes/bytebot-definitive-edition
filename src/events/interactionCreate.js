@@ -181,42 +181,12 @@ module.exports = {
             return;
         }
 
-        if (interaction.customId?.startsWith('voicemaster:')
-            && (interaction.isButton() || interaction.isModalSubmit())) {
-            if (!client.voiceMasterService) {
-                return interaction.reply({
-                    content: 'VoiceMaster is temporarily unavailable.',
-                    flags: [MessageFlags.Ephemeral]
-                }).catch(() => null);
-            }
-            try {
-                const command = client.commands.get('voicemaster');
-                const rawAction = interaction.customId.split(':')[2];
-                const action = rawAction === 'rename-submit' ? 'rename'
-                    : ['increase', 'decrease'].includes(rawAction) ? 'limit' : rawAction;
-                const permissionInteraction = new Proxy(interaction, {
-                    get(target, property) {
-                        if (property === 'commandName') return 'voicemaster';
-                        if (property === 'options') return {
-                            getSubcommandGroup: () => false,
-                            getSubcommand: () => action
-                        };
-                        return target[property];
-                    }
-                });
-                const { checkUserPermissions } = require('../utils/permissions');
-                const { allowed, error } = await checkUserPermissions(permissionInteraction, command);
-                if (!allowed) return interaction.reply({ embeds: [error], flags: [MessageFlags.Ephemeral] });
-                await client.voiceMasterService.handleInteraction(interaction);
-            } catch (error) {
-                logger.errorContext('VoiceMaster Interaction Error', error, {
-                    customId: interaction.customId, userId: interaction.user?.id, guildId: interaction.guildId
-                });
-                if (!interaction.replied && !interaction.deferred) {
-                    await interaction.reply({ content: 'That VoiceMaster action failed.', flags: [MessageFlags.Ephemeral] }).catch(() => null);
-                }
-            }
-            return;
+        // Old VoiceMaster interfaces are still posted in servers that used it.
+        if (interaction.customId?.startsWith('voicemaster:')) {
+            return interaction.reply({
+                content: 'VoiceMaster has been replaced by BytePods. A server administrator can turn them on with `/pod setup`.',
+                flags: [MessageFlags.Ephemeral]
+            }).catch(() => null);
         }
 
         if (interaction.customId) {

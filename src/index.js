@@ -71,7 +71,6 @@ const shutdown = async (signal) => {
         await client.automationService?.cleanup?.();
         client.giveawayService?.cleanup?.();
         client.ticketService?.cleanup?.();
-        client.voiceMasterService?.cleanup?.();
         client.eventLoggingService?.cleanup?.();
         client.levelAnalyticsService?.cleanup?.();
         await client.musicService?.cleanup?.();

@@ -13,6 +13,9 @@ const LEVEL_TABLES = [
     'level_live_boards', 'level_role_jobs', 'server_daily_metrics', 'analytics_events',
     'reaction_placements', 'level_voice_sessions', 'member_presence', 'activity_logs'
 ];
+const VOICE_MASTER_TABLES = [
+    'voice_master_access', 'voice_master_join_roles', 'voice_master_creations', 'voice_master_sources', 'voice_master_configs'
+];
 const LOG_TABLES = ['event_log_outbox', 'event_log_ignores', 'event_log_channels'];
 
 async function purgeServiceOrTables(service, guildId, tables) {
@@ -34,7 +37,10 @@ async function handleGuildDelete(guild) {
     const cleanup = [
         ['giveaways', () => guild.client.giveawayService?.purgeGuild(guild.id)],
         ['tickets', () => guild.client.ticketService?.purgeGuild(guild.id)],
-        ['VoiceMaster', () => guild.client.voiceMasterService?.purgeGuild(guild.id)],
+        ['VoiceMaster', () => sqlite.transaction(() => {
+            for (const table of VOICE_MASTER_TABLES) sqlite.prepare(`DELETE FROM ${table} WHERE guild_id = ?`).run(guild.id);
+            sqlite.prepare('DELETE FROM bytepods WHERE guild_id = ? AND source_channel_id IS NOT NULL').run(guild.id);
+        })()],
         ['music service', () => guild.client.musicService?.purgeGuild(guild.id)],
         ['music config', () => db.delete(musicConfig).where(eq(musicConfig.guildId, guild.id))],
         ['community utilities', () => guild.client.communityUtilityService?.purgeGuild(guild.id)],
