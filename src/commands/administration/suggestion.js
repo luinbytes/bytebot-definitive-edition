@@ -1,4 +1,4 @@
-const { SlashCommandBuilder, PermissionFlagsBits, ChannelType, MessageFlags } = require('discord.js');
+const { SlashCommandBuilder, PermissionFlagsBits, MessageFlags } = require('discord.js');
 const { db } = require('../../database');
 const { suggestions, suggestionConfig } = require('../../database/schema');
 const { eq, and, desc } = require('drizzle-orm');
@@ -6,6 +6,7 @@ const embeds = require('../../utils/embeds');
 const { dbLog } = require('../../utils/dbLogger');
 const { fetchChannel, safeMessageFetch } = require('../../utils/discordApiUtil');
 const { STATUS_EMOJIS, suggestionEmbed, updateSuggestionVotes } = require('../../utils/moderation/suggestionVotes');
+const addSubcommands = require('../../utils/common/addSubcommands');
 
 function getSuggestionConfig(guildId) {
     return db.select().from(suggestionConfig).where(eq(suggestionConfig.guildId, guildId)).get();
@@ -28,100 +29,18 @@ function cannotPostIn(guild, channel) {
 
 module.exports = {
     register: false,
-    data: new SlashCommandBuilder()
+    data: addSubcommands(new SlashCommandBuilder()
         .setName('suggestion')
-        .setDescription('Manage the suggestion system')
-        .addSubcommand(sub =>
-            sub.setName('setup')
-                .setDescription('Configure the suggestion system (Admin only)')
-                .addChannelOption(opt => opt
-                    .setName('channel')
-                    .setDescription('Channel where suggestions will be posted')
-                    .addChannelTypes(ChannelType.GuildText)
-                    .setRequired(true))
-                .addRoleOption(opt => opt
-                    .setName('review_role')
-                    .setDescription('Role that can approve/deny suggestions (defaults to Admin only)'))
-                .addBooleanOption(opt => opt
-                    .setName('allow_anonymous')
-                    .setDescription('Allow users to submit anonymous suggestions (default: false)')))
-        .addSubcommand(sub =>
-            sub.setName('approve')
-                .setDescription('Approve a suggestion')
-                .addIntegerOption(opt => opt
-                    .setName('id')
-                    .setDescription('Suggestion ID to approve')
-                    .setRequired(true))
-                .addStringOption(opt => opt
-                    .setName('reason')
-                    .setDescription('Optional reason for approval')
-                    .setMaxLength(500)))
-        .addSubcommand(sub =>
-            sub.setName('deny')
-                .setDescription('Deny a suggestion')
-                .addIntegerOption(opt => opt
-                    .setName('id')
-                    .setDescription('Suggestion ID to deny')
-                    .setRequired(true))
-                .addStringOption(opt => opt
-                    .setName('reason')
-                    .setDescription('Optional reason for denial')
-                    .setMaxLength(500)))
-        .addSubcommand(sub =>
-            sub.setName('implement')
-                .setDescription('Mark a suggestion as implemented')
-                .addIntegerOption(opt => opt
-                    .setName('id')
-                    .setDescription('Suggestion ID to mark as implemented')
-                    .setRequired(true))
-                .addStringOption(opt => opt
-                    .setName('note')
-                    .setDescription('Optional implementation note')
-                    .setMaxLength(500)))
-        .addSubcommand(sub =>
-            sub.setName('view')
-                .setDescription('View a specific suggestion')
-                .addIntegerOption(opt => opt
-                    .setName('id')
-                    .setDescription('Suggestion ID to view')
-                    .setRequired(true)))
-        .addSubcommand(sub =>
-            sub.setName('list')
-                .setDescription('List suggestions by status')
-                .addStringOption(opt => opt
-                    .setName('status')
-                    .setDescription('Filter by status')
-                    .addChoices(
-                        { name: 'Pending', value: 'pending' },
-                        { name: 'Approved', value: 'approved' },
-                        { name: 'Denied', value: 'denied' },
-                        { name: 'Implemented', value: 'implemented' }
-                    ))
-                .addIntegerOption(opt => opt
-                    .setName('limit')
-                    .setDescription('Number of suggestions to show (default: 10)')
-                    .setMinValue(1)
-                    .setMaxValue(25)))
-        .addSubcommand(sub =>
-            sub.setName('leaderboard')
-                .setDescription('View top suggestions by votes')
-                .addIntegerOption(opt => opt
-                    .setName('limit')
-                    .setDescription('Number of suggestions to show (default: 10)')
-                    .setMinValue(1)
-                    .setMaxValue(25)))
-        .addSubcommand(sub =>
-            sub.setName('submit')
-                .setDescription('Submit a suggestion to the server')
-                .addStringOption(opt => opt
-                    .setName('idea')
-                    .setDescription('Your suggestion')
-                    .setMaxLength(2000)
-                    .setRequired(true))
-                .addBooleanOption(opt => opt
-                    .setName('anonymous')
-                    .setDescription('Submit anonymously (if enabled by admins)')
-                    .setRequired(false))),
+        .setDescription('Manage the suggestion system'), [
+        ['setup', 'Configure the suggestion system (Admin only)'],
+        ['approve', 'Approve a suggestion'],
+        ['deny', 'Deny a suggestion'],
+        ['implement', 'Mark a suggestion as implemented'],
+        ['view', 'View a specific suggestion'],
+        ['list', 'List suggestions by status'],
+        ['leaderboard', 'View top suggestions by votes'],
+        ['submit', 'Submit a suggestion to the server']
+    ]),
 
     cooldown: 5,
 

@@ -3,6 +3,7 @@ const embeds = require('../../utils/embeds');
 const logger = require('../../utils/logger');
 const { handleCommandError } = require('../../utils/errorHandlerUtil');
 const { shouldBeEphemeral } = require('../../utils/ephemeralHelper');
+const addSubcommands = require('../../utils/common/addSubcommands');
 
 const BASE_URL = 'https://api.openf1.org/v1';
 const API_TIMEOUT = 10000;
@@ -86,41 +87,14 @@ function formatDate(dateStr, gmtOffset) {
 
 module.exports = {
     register: false,
-    data: new SlashCommandBuilder()
+    data: addSubcommands(new SlashCommandBuilder()
         .setName('f1')
-        .setDescription('Formula 1 racing data and standings')
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('schedule')
-                .setDescription('Show upcoming F1 race schedule'))
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('standings')
-                .setDescription('Show current F1 driver championship standings'))
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('info')
-                .setDescription('Get info about a specific race circuit')
-                .addStringOption(option =>
-                    option.setName('circuit')
-                        .setDescription('Circuit name (e.g., Silverstone, Monaco, Spa)')
-                        .setRequired(false))
-                .addIntegerOption(option =>
-                    option.setName('year')
-                        .setDescription('Year to search (e.g., 2024, 2025, 2026)')
-                        .setRequired(false)
-                        .setMinValue(2018)
-                        .setMaxValue(2030)))
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('drivers')
-                .setDescription('List F1 drivers for the current season')
-                .addIntegerOption(option =>
-                    option.setName('year')
-                        .setDescription('Year to search (e.g., 2024, 2025, 2026)')
-                        .setRequired(false)
-                        .setMinValue(2018)
-                        .setMaxValue(2030))),
+        .setDescription('Formula 1 racing data and standings'), [
+        ['schedule', 'Show upcoming F1 race schedule'],
+        ['standings', 'Show current F1 driver championship standings'],
+        ['info', 'Get info about a specific race circuit'],
+        ['drivers', 'List F1 drivers for the current season']
+    ]),
 
     cooldown: 10,
 

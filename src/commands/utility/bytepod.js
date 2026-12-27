@@ -1,4 +1,4 @@
-const { SlashCommandBuilder, PermissionFlagsBits, ChannelType, ActionRowBuilder, UserSelectMenuBuilder, MessageFlags, OverwriteType } = require('discord.js');
+const { SlashCommandBuilder, PermissionFlagsBits, ActionRowBuilder, UserSelectMenuBuilder, MessageFlags, OverwriteType } = require('discord.js');
 const { renameChannel } = require('../../utils/voice/channelRename');
 const { db } = require('../../database');
 const { guilds, bytepods, bytepodAutoWhitelist, bytepodUserSettings, bytepodVoiceStats, bytepodTemplates } = require('../../database/schema');
@@ -14,6 +14,7 @@ const { getPodState, OWNER_PERMISSIONS, transferPodPermissions } = require('../.
 const { panelPayload, replaceControlPanel, postPanelForNewOwner } = require('../../utils/voice/bytepodPanel');
 const { withPodLock, scheduleOwnerReconcile } = require('../../utils/voice/bytepodOwnershipState');
 const { departureFor, armOwnerDeparture } = require('../../events/voiceStateUpdate');
+const addSubcommands = require('../../utils/common/addSubcommands');
 
 const MEMBER_MENUS = new Map([
     ['bytepod_whitelist_menu_open', {
@@ -48,88 +49,28 @@ async function ownedVoicePod(interaction, verb) {
 
 module.exports = {
     register: false,
-    data: new SlashCommandBuilder()
+    data: addSubcommands(new SlashCommandBuilder()
         .setName('bytepod')
         .setDescription('Manage BytePod ephemeral voice channels.')
-        .addSubcommand(sub =>
-            sub.setName('setup')
-                .setDescription('Configure the "Join to Create" Hub channel (Admin Only).')
-                .addChannelOption(option =>
-                    option.setName('channel')
-                        .setDescription('The voice channel to act as the Hub')
-                        .addChannelTypes(ChannelType.GuildVoice)
-                        .setRequired(true))
-                .addChannelOption(option =>
-                    option.setName('category')
-                        .setDescription('The category where new BytePods will be created')
-                        .addChannelTypes(ChannelType.GuildCategory)))
-        .addSubcommand(sub =>
-            sub.setName('disable')
-                .setDescription('Disable BytePods for this server (Admin Only).'))
-        .addSubcommand(sub =>
-            sub.setName('panel')
-                .setDescription('Resend the control panel for your current BytePod.'))
-        .addSubcommandGroup(group =>
-            group.setName('preset')
-                .setDescription('Manage your auto-whitelist presets.')
-                .addSubcommand(sub =>
-                    sub.setName('add')
-                        .setDescription('Add a user to your auto-whitelist.')
-                        .addUserOption(option => option.setName('user').setDescription('The user to add').setRequired(true)))
-                .addSubcommand(sub =>
-                    sub.setName('remove')
-                        .setDescription('Remove a user from your auto-whitelist.')
-                        .addUserOption(option => option.setName('user').setDescription('The user to remove').setRequired(true)))
-                .addSubcommand(sub =>
-                    sub.setName('list')
-                        .setDescription('View your current auto-whitelist.')))
-        .addSubcommand(sub =>
-            sub.setName('stats')
-                .setDescription('View BytePod voice activity statistics.')
-                .addUserOption(opt => opt
-                    .setName('user')
-                    .setDescription('User to view stats for (defaults to you)')))
-        .addSubcommandGroup(group =>
-            group.setName('template')
-                .setDescription('Manage BytePod configuration templates.')
-                .addSubcommand(sub =>
-                    sub.setName('save')
-                        .setDescription('Save current pod configuration as a template.')
-                        .addStringOption(opt => opt.setName('name').setDescription('Template name').setRequired(true).setMaxLength(32)))
-                .addSubcommand(sub =>
-                    sub.setName('load')
-                        .setDescription('Load a saved template to current pod.')
-                        .addStringOption(opt => opt.setName('name').setDescription('Template name').setRequired(true)))
-                .addSubcommand(sub =>
-                    sub.setName('list')
-                        .setDescription('List your saved templates.'))
-                .addSubcommand(sub =>
-                    sub.setName('delete')
-                        .setDescription('Delete a saved template.')
-                        .addStringOption(opt => opt.setName('name').setDescription('Template name').setRequired(true))))
-        .addSubcommand(sub =>
-            sub.setName('leaderboard')
-                .setDescription('View the top BytePod users by voice time.'))
-        .addSubcommand(sub =>
-            sub.setName('autolock')
-                .setDescription('Toggle auto-locking when you create a new BytePod (per-server)')
-                .addBooleanOption(opt => opt
-                    .setName('enabled')
-                    .setDescription('Auto-lock new pods?')
-                    .setRequired(true)))
-        .addSubcommand(sub =>
-            sub.setName('namestyle')
-                .setDescription('Choose how your BytePod is named when it spawns (per-server)')
-                .addStringOption(opt => opt
-                    .setName('style')
-                    .setDescription('Name style')
-                    .setRequired(true)
-                    .addChoices(
-                        { name: "Username's Pod  (e.g. Lu's Pod)", value: 'username' },
-                        { name: 'Random funny name  (e.g. Wobbly Narwhal Pod)', value: 'random' }
-                    )
-                )
-        ),
+        .addSubcommandGroup(group => addSubcommands(group.setName('preset').setDescription('Manage your auto-whitelist presets.'), [
+            ['add', 'Add a user to your auto-whitelist.'],
+            ['remove', 'Remove a user from your auto-whitelist.'],
+            ['list', 'View your current auto-whitelist.']
+        ]))
+        .addSubcommandGroup(group => addSubcommands(group.setName('template').setDescription('Manage BytePod configuration templates.'), [
+            ['save', 'Save current pod configuration as a template.'],
+            ['load', 'Load a saved template to current pod.'],
+            ['list', 'List your saved templates.'],
+            ['delete', 'Delete a saved template.']
+        ])), [
+        ['setup', 'Configure the "Join to Create" Hub channel (Admin Only).'],
+        ['disable', 'Disable BytePods for this server (Admin Only).'],
+        ['panel', 'Resend the control panel for your current BytePod.'],
+        ['stats', 'View BytePod voice activity statistics.'],
+        ['leaderboard', 'View the top BytePod users by voice time.'],
+        ['autolock', 'Toggle auto-locking when you create a new BytePod (per-server)'],
+        ['namestyle', 'Choose how your BytePod is named when it spawns (per-server)']
+    ]),
 
     async execute(interaction) {
         const subdomain = interaction.options.getSubcommand();

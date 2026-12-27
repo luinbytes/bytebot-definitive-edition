@@ -3,31 +3,16 @@ const wtService = require('../../utils/wtService');
 const embeds = require('../../utils/embeds');
 const { handleCommandError } = require('../../utils/errorHandlerUtil');
 const { shouldBeEphemeral } = require('../../utils/ephemeralHelper');
+const addSubcommands = require('../../utils/common/addSubcommands');
 
 module.exports = {
     register: false,
-    data: new SlashCommandBuilder()
+    data: addSubcommands(new SlashCommandBuilder()
         .setName('warthunder')
-        .setDescription('War Thunder statistics and tools')
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('stats')
-                .setDescription('Get statistics for a War Thunder player')
-                .addStringOption(option =>
-                    option.setName('nickname')
-                        .setDescription('The player\'s nickname (defaults to your bound account)'))
-                .addBooleanOption(option =>
-                    option.setName('private')
-                        .setDescription('Make response visible only to you')
-                        .setRequired(false)))
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('bind')
-                .setDescription('Bind your War Thunder account to your Discord ID')
-                .addStringOption(option =>
-                    option.setName('nickname')
-                        .setDescription('Your War Thunder nickname')
-                        .setRequired(true))),
+        .setDescription('War Thunder statistics and tools'), [
+        ['stats', 'Get statistics for a War Thunder player'],
+        ['bind', 'Bind your War Thunder account to your Discord ID']
+    ]),
 
     cooldown: 10,
 

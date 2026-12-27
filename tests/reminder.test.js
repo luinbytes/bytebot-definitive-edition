@@ -130,34 +130,13 @@ describe('Reminder System', () => {
     });
 });
 
-describe('Reminder Command', () => {
-    function findGroup(command, name) {
-        return command.data.options.find(opt => opt.name === name);
-    }
+test('/me reminder requires a time, a message and a positive ID', () => {
+    const { options } = require('../src/commands/utility/me').data.toJSON();
+    const find = (list, name) => list.find(option => option.name === name);
+    const reminder = find(options, 'reminder').options;
+    const add = find(reminder, 'add').options;
 
-    function findSubcommand(command, groupName, subcommandName) {
-        const group = findGroup(command, groupName);
-        return group.options.find(opt => opt.name === subcommandName);
-    }
-
-    test('/reminder me should require time and message', () => {
-        const reminderCmd = require('../src/commands/utility/reminder');
-        const meSubcommand = findSubcommand(reminderCmd, 'create', 'me');
-
-        const timeOption = meSubcommand.options.find(opt => opt.name === 'time');
-        const messageOption = meSubcommand.options.find(opt => opt.name === 'message');
-
-        expect(timeOption.required).toBe(true);
-        expect(messageOption.required).toBe(true);
-        expect(messageOption.max_length).toBe(1000);
-    });
-
-    test('/reminder cancel should validate ID as positive integer', () => {
-        const reminderCmd = require('../src/commands/utility/reminder');
-        const cancelSubcommand = findSubcommand(reminderCmd, 'manage', 'cancel');
-        const idOption = cancelSubcommand.options.find(opt => opt.name === 'id');
-
-        expect(idOption.required).toBe(true);
-        expect(idOption.min_value).toBe(1);
-    });
+    expect(find(add, 'time').required).toBe(true);
+    expect(find(add, 'message')).toMatchObject({ required: true, max_length: 1000 });
+    expect(find(find(reminder, 'cancel').options, 'id')).toMatchObject({ required: true, min_value: 1 });
 });

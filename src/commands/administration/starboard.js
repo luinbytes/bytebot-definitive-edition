@@ -1,10 +1,11 @@
-const { SlashCommandBuilder, PermissionFlagsBits, ChannelType } = require('discord.js');
+const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
 const { db } = require('../../database');
 const { starboardConfig, starboardMessages } = require('../../database/schema');
 const { eq, desc } = require('drizzle-orm');
 const embeds = require('../../utils/embeds');
 const { dbLog } = require('../../utils/dbLogger');
 const { handleCommandError } = require('../../utils/errorHandlerUtil');
+const addSubcommands = require('../../utils/common/addSubcommands');
 
 // The public Community Hub must not turn a leaderboard request into an
 // unbounded database read or one channel fetch per historical starboard row.
@@ -12,60 +13,16 @@ const MAX_PUBLIC_STARBOARD_CANDIDATES = 100;
 
 module.exports = {
     register: false,
-    data: new SlashCommandBuilder()
+    data: addSubcommands(new SlashCommandBuilder()
         .setName('starboard')
         .setDescription('Configure the starboard system for popular messages')
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('setup')
-                .setDescription('Set up the starboard channel')
-                .addChannelOption(option =>
-                    option.setName('channel')
-                        .setDescription('Channel where starred messages will be posted')
-                        .addChannelTypes(ChannelType.GuildText)
-                        .setRequired(true)
-                )
-                .addIntegerOption(option =>
-                    option.setName('threshold')
-                        .setDescription('Number of stars needed to be featured (default: 5)')
-                        .setMinValue(1)
-                        .setMaxValue(50)
-                        .setRequired(false)
-                )
-                .addStringOption(option =>
-                    option.setName('emoji')
-                        .setDescription('Emoji to track for starring (default: ⭐)')
-                        .setRequired(false)
-                )
-        )
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('config')
-                .setDescription('View current starboard configuration')
-        )
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('disable')
-                .setDescription('Disable the starboard system')
-        )
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('enable')
-                .setDescription('Enable the starboard system')
-        )
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('top')
-                .setDescription('View the top starred messages')
-                .addIntegerOption(option =>
-                    option.setName('limit')
-                        .setDescription('Number of messages to show (default: 10)')
-                        .setMinValue(1)
-                        .setMaxValue(25)
-                        .setRequired(false)
-                )
-        )
-        .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+        .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild), [
+        ['setup', 'Set up the starboard channel'],
+        ['config', 'View current starboard configuration'],
+        ['disable', 'Disable the starboard system'],
+        ['enable', 'Enable the starboard system'],
+        ['top', 'View the top starred messages']
+    ]),
 
     permissions: [PermissionFlagsBits.ManageGuild],
     longRunning: true,

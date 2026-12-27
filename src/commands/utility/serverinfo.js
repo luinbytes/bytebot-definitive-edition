@@ -7,13 +7,7 @@ module.exports = {
     register: false,
     data: new SlashCommandBuilder()
         .setName('serverinfo')
-        .setDescription('Displays information about the server.')
-        .addStringOption(option => option.setName('server').setDescription('Server ID, invite, or vanity URL').setMaxLength(2048))
-        .addBooleanOption(option =>
-            option
-                .setName('private')
-                .setDescription('Make response visible only to you')
-                .setRequired(false)),
+        .setDescription('Displays information about the server.'),
 
     async execute(interaction, client) {
         const guild = await resolveServer(interaction, client, interaction.options.getString('server'));

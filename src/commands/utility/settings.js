@@ -5,55 +5,18 @@ const { eq, and } = require('drizzle-orm');
 const embeds = require('../../utils/embeds');
 const { getUserPreference, setUserPreference } = require('../../utils/ephemeralHelper');
 const logger = require('../../utils/logger');
+const addSubcommands = require('../../utils/common/addSubcommands');
 
 module.exports = {
     register: false,
-    data: new SlashCommandBuilder()
+    data: addSubcommands(new SlashCommandBuilder()
         .setName('settings')
-        .setDescription('Manage your personal ByteBot settings')
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('privacy')
-                .setDescription('Configure when command responses are visible only to you')
-                .addStringOption(option =>
-                    option
-                        .setName('preference')
-                        .setDescription('Your ephemeral preference')
-                        .setRequired(true)
-                        .addChoices(
-                            { name: 'Default (Smart)', value: 'default' },
-                            { name: 'Always Private', value: 'always' },
-                            { name: 'Always Public', value: 'public' }
-                        )
-                )
-        )
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('achievements')
-                .setDescription('Enable or disable achievement tracking for yourself')
-                .addBooleanOption(option =>
-                    option
-                        .setName('enabled')
-                        .setDescription('Track achievements?')
-                        .setRequired(true)
-                )
-        )
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('summaries')
-                .setDescription('Enable or disable BytePod session summary DMs')
-                .addBooleanOption(option =>
-                    option
-                        .setName('enabled')
-                        .setDescription('Receive session summaries via DM when your pod ends?')
-                        .setRequired(true)
-                )
-        )
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('view')
-                .setDescription('View your current settings')
-        ),
+        .setDescription('Manage your personal ByteBot settings'), [
+        ['privacy', 'Configure when command responses are visible only to you'],
+        ['achievements', 'Enable or disable achievement tracking for yourself'],
+        ['summaries', 'Enable or disable BytePod session summary DMs'],
+        ['view', 'View your current settings']
+    ]),
 
     longRunning: true,
     deferEphemeral: true,

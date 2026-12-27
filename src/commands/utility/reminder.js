@@ -10,27 +10,19 @@ const addSubcommands = require('../../utils/common/addSubcommands');
 
 const MAX_REMINDERS_PER_USER = 25;
 
-const reminderOptions = messageDescription => sub => sub
-    .addStringOption(option => option.setName('time')
-        .setDescription('Time until reminder (e.g., 10m, 2h, 3d, 2h 30m)').setRequired(true))
-    .addStringOption(option => option.setName('message').setDescription(messageDescription).setRequired(true).setMaxLength(1000));
-const idOption = description => sub => sub
-    .addIntegerOption(option => option.setName('id').setDescription(description).setRequired(true).setMinValue(1));
-
 module.exports = {
     register: false,
     data: new SlashCommandBuilder()
         .setName('reminder')
         .setDescription('Set and manage reminders')
         .addSubcommandGroup(group => addSubcommands(group.setName('create').setDescription('Create new reminders'), [
-            ['me', 'Set a personal DM reminder', reminderOptions('What to remind you about')],
-            ['here', 'Set a reminder in this channel', reminderOptions('What to remind about')]
+            ['me', 'Set a personal DM reminder'],
+            ['here', 'Set a reminder in this channel']
         ]))
         .addSubcommandGroup(group => addSubcommands(group.setName('manage').setDescription('Review and cancel reminders'), [
             ['list', 'View your active reminders'],
-            ['cancel', 'Cancel a reminder', idOption('Reminder ID (from /me reminder list)')],
-            ['snooze', 'Snooze an active reminder', idOption('Reminder ID'), sub =>
-                sub.addStringOption(option => option.setName('time').setDescription('New time until reminder').setRequired(true))]
+            ['cancel', 'Cancel a reminder'],
+            ['snooze', 'Snooze an active reminder']
         ])),
 
     longRunning: true,

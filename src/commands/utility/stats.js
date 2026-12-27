@@ -5,6 +5,7 @@ const { and, asc, desc, eq, gte, sql } = require('drizzle-orm');
 const embeds = require('../../utils/embeds');
 const { shouldBeEphemeral } = require('../../utils/ephemeralHelper');
 const { formatDurationSeconds } = require('../../utils/timeParser');
+const addSubcommands = require('../../utils/common/addSubcommands');
 
 const METRIC_CHOICES = [
     { name: 'All activity', value: 'all' },
@@ -17,22 +18,11 @@ const METRIC_CHOICES = [
 module.exports = {
     METRIC_CHOICES,
     register: false,
-    data: new SlashCommandBuilder()
+    data: addSubcommands(new SlashCommandBuilder()
         .setName('stats')
-        .setDescription('View server and bot statistics.')
-        .addSubcommand(sub =>
-            sub.setName('server')
-                .setDescription('View comprehensive server statistics.')
-                .addBooleanOption(option =>
-                    option
-                        .setName('private')
-                        .setDescription('Make response visible only to you')
-                        .setRequired(false))
-                .addIntegerOption(option => option
-                    .setName('days')
-                    .setDescription('Analytics range in days')
-                    .setMinValue(1)
-                    .setMaxValue(1095))),
+        .setDescription('View server and bot statistics.'), [
+        ['server', 'View comprehensive server statistics.']
+    ]),
 
     async execute(interaction) {
         const isEphemeral = await shouldBeEphemeral(interaction, {

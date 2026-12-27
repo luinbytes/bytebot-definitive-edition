@@ -7,15 +7,7 @@ module.exports = {
     register: false,
     data: new SlashCommandBuilder()
         .setName('deploy')
-        .setDescription('Manually deploy/sync slash commands (Bot Owner only)')
-        .addStringOption(opt => opt
-            .setName('scope')
-            .setDescription('Deployment scope')
-            .setRequired(true)
-            .addChoices(
-                { name: 'Current Guild', value: 'guild' },
-                { name: 'Global (All Guilds)', value: 'global' }
-            )),
+        .setDescription('Manually deploy/sync slash commands (Bot Owner only)'),
 
     devOnly: true,
     cooldown: 10,

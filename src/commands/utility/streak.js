@@ -12,103 +12,18 @@ const {
     createProgressBar,
     getNextMilestone
 } = require('../../utils/achievementUtils');
+const addSubcommands = require('../../utils/common/addSubcommands');
 
 module.exports = {
     register: false,
-    data: new SlashCommandBuilder()
+    data: addSubcommands(new SlashCommandBuilder()
         .setName('streak')
-        .setDescription('View activity streak information')
-        .setDMPermission(false)
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('view')
-                .setDescription('View your or another user\'s activity streak')
-                .addUserOption(option =>
-                    option
-                        .setName('user')
-                        .setDescription('User to view (defaults to yourself)')
-                        .setRequired(false))
-                .addBooleanOption(option =>
-                    option
-                        .setName('private')
-                        .setDescription('Make response visible only to you')
-                        .setRequired(false)))
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('leaderboard')
-                .setDescription('View server streak leaderboard')
-                .addStringOption(option =>
-                    option
-                        .setName('type')
-                        .setDescription('Leaderboard type')
-                        .setRequired(false)
-                        .addChoices(
-                            { name: 'Current Streak', value: 'current' },
-                            { name: 'Longest Streak', value: 'longest' },
-                            { name: 'Achievement Count', value: 'achievements' },
-                            { name: 'Achievement Points', value: 'points' },
-                            { name: 'Rarest Achievements', value: 'rare' }
-                        )))
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('achievements')
-                .setDescription('Browse all available achievements')
-                .addStringOption(option =>
-                    option
-                        .setName('category')
-                        .setDescription('Filter by category')
-                        .setRequired(false)
-                        .addChoices(
-                            { name: 'All', value: 'all' },
-                            { name: 'Streak', value: 'streak' },
-                            { name: 'Total Days', value: 'total' },
-                            { name: 'Messages', value: 'message' },
-                            { name: 'Voice', value: 'voice' },
-                            { name: 'Commands', value: 'command' },
-                            { name: 'Special', value: 'special' },
-                            { name: 'Social', value: 'social' },
-                            { name: 'Combo', value: 'combo' },
-                            { name: 'Meta', value: 'meta' }
-                        ))
-                .addStringOption(option =>
-                    option
-                        .setName('rarity')
-                        .setDescription('Filter by rarity')
-                        .setRequired(false)
-                        .addChoices(
-                            { name: 'All', value: 'all' },
-                            { name: 'Common', value: 'common' },
-                            { name: 'Uncommon', value: 'uncommon' },
-                            { name: 'Rare', value: 'rare' },
-                            { name: 'Epic', value: 'epic' },
-                            { name: 'Legendary', value: 'legendary' },
-                            { name: 'Mythic', value: 'mythic' }
-                        ))
-                .addStringOption(option =>
-                    option
-                        .setName('filter')
-                        .setDescription('Show specific achievements')
-                        .setRequired(false)
-                        .addChoices(
-                            { name: 'All', value: 'all' },
-                            { name: 'Earned', value: 'earned' },
-                            { name: 'Not Earned', value: 'not_earned' },
-                            { name: 'With Roles', value: 'with_roles' }
-                        )))
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName('progress')
-                .setDescription('View your progress toward next achievements')
-                .addUserOption(option =>
-                    option
-                        .setName('user')
-                        .setDescription('User to view (defaults to yourself)')
-                        .setRequired(false))
-                .addBooleanOption(option =>
-                    option
-                        .setName('private')
-                        .setDescription('Make response visible only to you')
-                        .setRequired(false))),
+        .setDescription('View activity streak information'), [
+        ['view', 'View your or another user\'s activity streak'],
+        ['leaderboard', 'View server streak leaderboard'],
+        ['achievements', 'Browse all available achievements'],
+        ['progress', 'View your progress toward next achievements']
+    ]),
     cooldown: 3,
 
     async execute(interaction, client) {

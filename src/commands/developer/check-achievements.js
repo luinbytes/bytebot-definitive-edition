@@ -10,12 +10,7 @@ module.exports = {
     register: false,
     data: new SlashCommandBuilder()
         .setName('check-achievements')
-        .setDescription('Manually trigger achievement check for users (Developer only)')
-        .addUserOption(option =>
-            option
-                .setName('user')
-                .setDescription('Specific user to check (optional - checks all if omitted)')
-                .setRequired(false)),
+        .setDescription('Manually trigger achievement check for users (Developer only)'),
 
     devOnly: true,
     cooldown: 10,

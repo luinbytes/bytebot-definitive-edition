@@ -6,20 +6,7 @@ module.exports = {
     register: false,
     data: new SlashCommandBuilder()
         .setName('avatar')
-        .setDescription('View a user\'s avatar')
-        .addUserOption(option =>
-            option
-                .setName('user')
-                .setDescription('The user to view (defaults to yourself)')
-                .setRequired(false)
-        )
-        .addBooleanOption(option =>
-            option
-                .setName('private')
-                .setDescription('Show response only to you (overrides your privacy preference)')
-                .setRequired(false)
-        )
-        .setDMPermission(true),
+        .setDescription('View a user\'s avatar'),
 
     cooldown: 2,
 

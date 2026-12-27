@@ -1,4 +1,4 @@
-const { SlashCommandBuilder, PermissionFlagsBits, ChannelType, MessageFlags } = require('discord.js');
+const { SlashCommandBuilder, PermissionFlagsBits, MessageFlags } = require('discord.js');
 const { db } = require('../../database');
 const { birthdays, birthdayConfig } = require('../../database/schema');
 const { eq, and } = require('drizzle-orm');
@@ -6,57 +6,23 @@ const embeds = require('../../utils/embeds');
 const { shouldBeEphemeral } = require('../../utils/ephemeralHelper');
 const { upsert } = require('../../utils/dbUtil');
 const { paginateArray, sendPaginatedMessage } = require('../../utils/paginationUtil');
+const addSubcommands = require('../../utils/common/addSubcommands');
 
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June',
     'July', 'August', 'September', 'October', 'November', 'December'];
 
 module.exports = {
     register: false,
-    data: new SlashCommandBuilder()
+    data: addSubcommands(new SlashCommandBuilder()
         .setName('birthday')
-        .setDescription('Birthday tracking and celebration system')
-        .addSubcommand(sub =>
-            sub.setName('set')
-                .setDescription('Set your birthday (month and day only, no year)')
-                .addStringOption(opt => opt
-                    .setName('date')
-                    .setDescription('Your birthday in MM-DD format (e.g., 03-15 for March 15th)')
-                    .setRequired(true)))
-        .addSubcommand(sub =>
-            sub.setName('remove')
-                .setDescription('Remove your birthday from this server'))
-        .addSubcommand(sub =>
-            sub.setName('view')
-                .setDescription('View someone\'s birthday')
-                .addUserOption(opt => opt
-                    .setName('user')
-                    .setDescription('User to check (defaults to yourself)'))
-                .addBooleanOption(opt => opt
-                    .setName('private')
-                    .setDescription('Make response visible only to you')
-                    .setRequired(false)))
-        .addSubcommand(sub =>
-            sub.setName('upcoming')
-                .setDescription('View upcoming birthdays in this server')
-                .addIntegerOption(opt => opt
-                    .setName('days')
-                    .setDescription('Number of days to look ahead (default: 7)')
-                    .setMinValue(1)
-                    .setMaxValue(30)))
-        .addSubcommand(sub =>
-            sub.setName('setup')
-                .setDescription('Configure birthday announcements (Admin only)')
-                .addChannelOption(opt => opt
-                    .setName('channel')
-                    .setDescription('Channel for birthday announcements')
-                    .addChannelTypes(ChannelType.GuildText)
-                    .setRequired(true)))
-        .addSubcommand(sub =>
-            sub.setName('role')
-                .setDescription('Set birthday role (assigned for 24h on birthdays) - Admin only')
-                .addRoleOption(opt => opt
-                    .setName('role')
-                    .setDescription('Role to assign on birthdays (leave empty to disable)'))),
+        .setDescription('Birthday tracking and celebration system'), [
+        ['set', 'Set your birthday (month and day only, no year)'],
+        ['remove', 'Remove your birthday from this server'],
+        ['view', 'View someone\'s birthday'],
+        ['upcoming', 'View upcoming birthdays in this server'],
+        ['setup', 'Configure birthday announcements (Admin only)'],
+        ['role', 'Set birthday role (assigned for 24h on birthdays) - Admin only']
+    ]),
 
     cooldown: 5,
     // Note: Manual defer in execute() based on subcommand (mixed ephemeral/public)
