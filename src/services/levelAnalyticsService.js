@@ -383,8 +383,9 @@ class LevelAnalyticsService {
         const day = new Date(now).toISOString().slice(0, 10);
         const members = [...(guild?.members?.cache?.values?.() || [])]
             .filter(member => !member.user?.bot);
-        const voiceStates = [...(guild?.voiceStates?.cache?.values?.() || [])]
-            .filter(state => state.channelId && !state.member?.user?.bot && !state.mute && !state.deaf);
+        const connected = [...(guild?.voiceStates?.cache?.values?.() || [])]
+            .filter(state => state.channelId && !state.member?.user?.bot);
+        const voiceStates = connected.filter(state => !state.mute && !state.deaf);
 
         return this.sqlite.transaction(() => {
             this.sqlite.prepare(`
@@ -425,14 +426,17 @@ class LevelAnalyticsService {
             this.sqlite.prepare(`DELETE FROM level_voice_sessions WHERE guild_id = ?`).run(guild.id);
             const peers = new Map();
             for (const state of voiceStates) peers.set(state.channelId, (peers.get(state.channelId) || 0) + 1);
-            const eligible = voiceStates.filter(state => !config.antiafk_enabled || peers.get(state.channelId) > 1);
+            const eligible = new Set(voiceStates.filter(state => !config.antiafk_enabled || peers.get(state.channelId) > 1));
             const insertVoice = this.sqlite.prepare(`
                 INSERT INTO level_voice_sessions
                     (guild_id, user_id, channel_id, joined_at, eligible_since, last_observed_at)
                 VALUES (?, ?, ?, ?, ?, ?)
             `);
-            for (const state of eligible) insertVoice.run(guild.id, state.member.id, state.channelId, now, now, now);
-            return { members: members.length, voiceSessions: eligible.length };
+            // Everyone connected gets a session, because the length of a stay counts even without XP.
+            for (const state of connected) {
+                insertVoice.run(guild.id, state.member.id, state.channelId, now, eligible.has(state) ? now : null, now);
+            }
+            return { members: members.length, voiceSessions: eligible.size };
         })();
     }
 

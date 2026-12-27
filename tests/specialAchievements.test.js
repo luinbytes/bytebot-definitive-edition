@@ -182,6 +182,13 @@ describe('special achievements', () => {
         expect(await check('user-2')).toEqual(['special_first_voice']);
     });
 
+    test('two first messages on the same day go to whoever wrote first, not whoever was active first', async () => {
+        log(TODAY, { reactions_given: 1, message_count: 1, first_activity_time: 2000 });
+        log(TODAY, { message_count: 1, first_activity_time: 1000 }, 'user-2');
+        expect(await check('user-1')).not.toContain('special_first_message');
+        expect(await check('user-2')).toContain('special_first_message');
+    });
+
     test('a first that somebody already holds is never given again, even after their history is gone', async () => {
         insert('activity_achievements', { user_id: 'gone', guild_id: 'guild-1', achievement_id: 'special_first_message' });
         log(TODAY);

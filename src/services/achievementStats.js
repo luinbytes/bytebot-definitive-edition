@@ -100,7 +100,9 @@ class AchievementStats {
             weekendWeeks: weekendWeeks(days, today),
             joinedFirstWeek: Number(Boolean(member?.joinedTimestamp) && member.joinedTimestamp - guild.createdTimestamp <= 7 * DAY_MS),
             firstMessage: Number(totals.totalMessages > 0 && await this.isFirst(
-                this.firstMessage, userId, guildId, 'special_first_message', gt(activityLogs.messageCount, 0))),
+                this.firstMessage, userId, guildId, 'special_first_message', gt(activityLogs.messageCount, 0),
+                // Only messages set this time. Old rows may not have it, and sort last.
+                sql`${activityLogs.firstActivityTime} IS NULL`, activityLogs.firstActivityTime)),
             firstVoice: Number(joinedVoice && await this.isFirst(
                 this.firstVoice, userId, guildId, 'special_first_voice',
                 or(gt(activityLogs.voiceMinutes, 0), gt(activityLogs.voiceSeconds, 0), gt(activityLogs.channelsJoined, 0))))
@@ -154,7 +156,7 @@ class AchievementStats {
     }
 
     /** One member per server can be first. Once anyone holds the achievement, nobody else can get it. */
-    async isFirst(cache, userId, guildId, achievementId, condition) {
+    async isFirst(cache, userId, guildId, achievementId, condition, ...sameDayOrder) {
         if (!cache.has(guildId)) {
             const holder = await dbLog.select('activityAchievements',
                 () => db.select({ userId: activityAchievements.userId }).from(activityAchievements).where(and(
@@ -165,7 +167,7 @@ class AchievementStats {
             const first = holder || await dbLog.select('activityLogs',
                 () => db.select({ userId: activityLogs.userId }).from(activityLogs)
                     .where(and(eq(activityLogs.guildId, guildId), condition))
-                    .orderBy(activityLogs.activityDate, activityLogs.id).limit(1).get(),
+                    .orderBy(activityLogs.activityDate, ...sameDayOrder, activityLogs.id).limit(1).get(),
                 { guildId, achievementId }
             );
             if (!first) return false;
