@@ -80,8 +80,8 @@ describe('activity accounting', () => {
 
     test('concurrent active hours are both preserved', async () => {
         await Promise.all([
-            service.recordActiveHour('user-1', 'guild-1', 8),
-            service.recordActiveHour('user-1', 'guild-1', 9)
+            service.recordMessageTime('user-1', 'guild-1', new Date('2026-10-23T08:00:00Z')),
+            service.recordMessageTime('user-1', 'guild-1', new Date('2026-10-23T09:00:00Z'))
         ]);
 
         const [log] = await mockDb.select().from(activityLogs);

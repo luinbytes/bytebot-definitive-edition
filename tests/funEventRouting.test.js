@@ -65,7 +65,7 @@ describe('fun event routing', () => {
         const { handleHoneypotMessage } = require('../src/utils/honeypotUtil');
         const client = {
             autoResponderService: { checkMessage: jest.fn() },
-            activityStreakService: { recordActivity: jest.fn(), recordActiveHour: jest.fn() }
+            activityStreakService: { recordActivity: jest.fn(), recordMessageTime: jest.fn() }
         };
         const message = { id: 'message1', guild: { id: 'guild1' }, author: { id: 'user1', bot: false } };
         handleHoneypotMessage.mockResolvedValueOnce(true);

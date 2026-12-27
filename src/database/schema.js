@@ -894,6 +894,7 @@ const activityStreaks = sqliteTable('activity_streaks', {
     streakCoveredThrough: text('streak_covered_through'),
     totalActiveDays: integer('total_active_days').default(0).notNull(),
     freezesAvailable: integer('freezes_available').default(1).notNull(), // Streak freeze items (1 per month)
+    freezesUsed: integer('freezes_used').default(0).notNull(), // Lifetime freezes spent
     lastFreezeReset: integer('last_freeze_reset', { mode: 'timestamp' }), // Monthly reset tracker
     createdAt: integer('created_at', { mode: 'timestamp' }).default(sql`(unixepoch())`),
     updatedAt: integer('updated_at', { mode: 'timestamp' }).default(sql`(unixepoch())`)
@@ -940,6 +941,10 @@ const activityLogs = sqliteTable('activity_logs', {
     activeHours: text('active_hours'), // JSON array of hours (0-23) when user was active
     firstActivityTime: integer('first_activity_time'), // Unix timestamp of first activity this day
     lastActivityTime: integer('last_activity_time'), // Unix timestamp of last activity this day
+    nightMessages: integer('night_messages').default(0).notNull(), // Messages sent 00:00-06:00 UTC
+    midnightMessages: integer('midnight_messages').default(0).notNull(), // Messages sent 23:59-00:01 UTC
+    morningVoiceSeconds: integer('morning_voice_seconds').default(0).notNull(), // Voice time 06:00-10:00 UTC
+    longestVoiceSeconds: integer('longest_voice_seconds').default(0).notNull(), // Longest unbroken stay in one voice channel
     updatedAt: integer('updated_at', { mode: 'timestamp' }).default(sql`(unixepoch())`)
 }, (table) => ({
     userGuildDateUnique: unique().on(table.userId, table.guildId, table.activityDate),
@@ -1365,6 +1370,7 @@ const levelVoiceSessions = sqliteTable('level_voice_sessions', {
     guildId: text('guild_id').notNull(),
     userId: text('user_id').notNull(),
     channelId: text('channel_id').notNull(),
+    joinedAt: integer('joined_at'), // When this stay in the channel began; mute and deafen don't reset it
     eligibleSince: integer('eligible_since'),
     lastObservedAt: integer('last_observed_at').notNull(),
     remainderSeconds: integer('remainder_seconds').default(0).notNull(),

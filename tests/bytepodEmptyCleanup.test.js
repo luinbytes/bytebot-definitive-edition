@@ -62,6 +62,34 @@ test('switching channels with achievements on records the join and still cleans 
     expect(count('bytepods')).toBe(0);
 });
 
+test('channel joins count without a BytePod hub, but not for the hub itself or a mute', async () => {
+    const recordChannelJoin = jest.fn();
+    client.activityStreakService = { recordChannelJoin };
+    const lounge = { channelId: 'lounge', channel: { id: 'lounge', members: new Map() } };
+    const move = (from, to) => voiceStateUpdate.execute(from, { member: { ...human('a'), guild }, guild, client, ...to });
+    database.sqlite.exec("UPDATE guilds SET voice_hub_channel_id = NULL");
+    await move({ channelId: null }, lounge);
+    expect(recordChannelJoin).toHaveBeenCalledTimes(1);
+    await move(lounge, lounge);
+    await move(lounge, { channelId: null, channel: null });
+    expect(recordChannelJoin).toHaveBeenCalledTimes(1);
+    database.sqlite.exec("UPDATE guilds SET voice_hub_channel_id = 'lounge'");
+    await move({ channelId: null }, lounge).catch(() => {});
+    expect(recordChannelJoin).toHaveBeenCalledTimes(1);
+});
+
+test('leaving voice checks achievements even when the stay earned no voice time, without touching the streak', async () => {
+    const service = { recordCommittedActivity: jest.fn(), checkAllAchievements: jest.fn() };
+    client.activityStreakService = service;
+    client.levelAnalyticsService = { reconcileVoiceState: jest.fn(() => ({ settledSeconds: 0 })) };
+    const muted = { channelId: 'lounge', channel: { id: 'lounge', members: new Map() }, member: { ...human('a'), guild }, guild, client };
+    await voiceStateUpdate.execute(muted, muted);
+    expect(service.checkAllAchievements).not.toHaveBeenCalled();
+    await voiceStateUpdate.execute(muted, { ...muted, channelId: null, channel: null });
+    expect(service.checkAllAchievements).toHaveBeenCalledWith('a', 'guild');
+    expect(service.recordCommittedActivity).not.toHaveBeenCalled();
+});
+
 test('two last leavers delete the pod once and archive one summary', async () => {
     await Promise.all([leave(human('a')), leave(human('b'))]);
 
