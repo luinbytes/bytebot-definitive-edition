@@ -152,6 +152,15 @@ describe('special achievements', () => {
         expect(await check('user-1', 8)).toContain('special_comeback_kid');
     });
 
+    test('Comeback Kid does not count today before the member is active, as in the check after a restart', async () => {
+        range(6, 1).forEach(i => log(before(i)));
+        log(before(50));
+        log(before(51));
+        expect(await check('user-1', 8)).not.toContain('special_comeback_kid');
+        log(TODAY);
+        expect(await check('user-1', 9)).toContain('special_comeback_kid');
+    });
+
     test('Weekend Warrior needs four weeks in a row, and an unfinished week does not break the run', async () => {
         const monday = before(2);
         for (const week of [1, 2, 3]) {

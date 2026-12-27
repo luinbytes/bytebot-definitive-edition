@@ -38,6 +38,8 @@ function seasonStats(days, window) {
 
 /** Days active in a row up to today, if they follow a break of at least 30 days; otherwise 0. */
 function comebackDays(activeDates, today, cutoff, totalDays) {
+    // The check after a restart can run before today's first activity.
+    if (!activeDates.has(today)) return 0;
     let start = today;
     while (activeDates.has(addDays(start, -1))) start = addDays(start, -1);
     const breakStart = addDays(start, -COMEBACK_BREAK_DAYS);
