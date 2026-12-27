@@ -324,6 +324,27 @@ describe('independent service startup recovery', () => {
         expect(message.edit).not.toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('<@entrant>') }));
     });
 
+    test('shutdown during the VoiceMaster sweep stops before AntiNuke recovery', async () => {
+        let entered;
+        let release;
+        const requested = new Promise(resolve => { entered = resolve; });
+        const fetch = jest.fn(() => {
+            entered();
+            return new Promise(resolve => { release = resolve; });
+        });
+        client.guilds.cache.set('voice-guild', { id: 'voice-guild', channels: { cache: new Map(), fetch } });
+        database.sqlite.exec(`INSERT INTO bytepods (channel_id, guild_id, owner_id, source_channel_id)
+            VALUES ('room', 'voice-guild', 'owner', 'hub')`);
+
+        const startup = require('../src/events/ready').execute(client);
+        await requested;
+        stopServices();
+        release({ members: new Map([['owner', { user: { bot: false } }]]) });
+        await startup;
+
+        expect(mockRecoverPendingIncidents).not.toHaveBeenCalled();
+    });
+
     test('shutdown during recovery prevents late schedulers and later ready initialization', async () => {
         const { message } = expiredGiveaway();
         const { channel: ticketChannel } = inactiveTicket();
