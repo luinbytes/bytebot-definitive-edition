@@ -327,6 +327,7 @@ module.exports = {
                         category: 'special',  // Custom achievements are in special category
                         rarity,
                         points,
+                        checkType: 'manual',
                         criteria: JSON.stringify({ type: 'manual' }),  // Manual-only by default
                         grantRole: false,  // No role by default
                         enabled: true,

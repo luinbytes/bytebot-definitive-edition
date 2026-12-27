@@ -236,6 +236,16 @@ describe('Greed-compatible AntiNuke', () => {
         expect(database.sqlite.prepare('SELECT status FROM antinuke_incidents').get().status).toBe('containment_failed');
     });
 
+    test('a managed dangerous role that Discord will not remove is reported as failed containment', async () => {
+        const { guild, attacker } = makeGuild();
+        attacker.roles.cache.set('bot-role', { ...attacker.roles.highest, id: 'bot-role', managed: true });
+        enable(undefined, { threshold: 1 });
+        const incident = await service.evaluateAuditEntry(audit('managed'), guild);
+        expect(attacker.roles.remove).toHaveBeenCalledTimes(1);
+        expect(incident.status).toBe('containment_failed');
+        expect(incident.error).toContain('<@&bot-role>');
+    });
+
     test('logging failure cannot erase a completed incident', async () => {
         const send = jest.fn().mockRejectedValue(new Error('Discord unavailable'));
         const { guild } = makeGuild({ logSend: send });
