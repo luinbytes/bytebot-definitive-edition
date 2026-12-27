@@ -48,6 +48,20 @@ const leave = member => voiceStateUpdate.execute(
     { member: { ...member, guild }, guild, channelId: null, channel: null, client }
 );
 
+test('switching channels with achievements on records the join and still cleans up the empty pod', async () => {
+    client.activityStreakService = new (require('../src/services/activityStreakService'))(client);
+    client.activityStreakService.awardEligibleAchievements = jest.fn().mockResolvedValue(0);
+
+    await voiceStateUpdate.execute({ channelId: 'pod', channel }, {
+        member: { ...human('a'), guild }, guild, channelId: 'lounge', channel: { id: 'lounge', members: new Map() }, client
+    });
+
+    expect(database.sqlite.prepare("SELECT channels_joined FROM activity_logs WHERE user_id = 'a'").get())
+        .toEqual({ channels_joined: 1 });
+    expect(channel.delete).toHaveBeenCalledTimes(1);
+    expect(count('bytepods')).toBe(0);
+});
+
 test('two last leavers delete the pod once and archive one summary', async () => {
     await Promise.all([leave(human('a')), leave(human('b'))]);
 
