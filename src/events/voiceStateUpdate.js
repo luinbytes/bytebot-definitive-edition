@@ -706,7 +706,6 @@ module.exports = {
         if (joinedChannelId && joinedChannelId !== hubId && oldState.channelId !== newState.channelId) {
             // Track channel join for achievements
             await newState.client.activityStreakService?.recordChannelJoin(member.id, member.guild.id);
-            await newState.client.activityStreakService?.startVoiceSession(member.id, member.guild.id, joinedChannelId);
 
             const podData = await dbLog.select('bytepods',
                 () => findHubPod(joinedChannelId),
