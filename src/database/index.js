@@ -286,41 +286,105 @@ function fixBytepodUserSettingsTable() {
 const BACKFILL_LEVEL_TRACKS = `UPDATE member_levels SET manual_adjustment = xp, level_floor = level
     WHERE text_xp = 0 AND voice_xp = 0 AND manual_adjustment = 0 AND level_floor = 0`;
 
+function addMissingColumns(tableName, columns) {
+    const existingColumns = getTableColumns(tableName);
+    const added = [];
+    for (const [columnName, columnType] of Object.entries(columns)) {
+        if (existingColumns.includes(columnName)) continue;
+        // SQLite accepts constant defaults when adding columns; retain them so
+        // compatibility-created rows behave like migrated rows.
+        const addType = columnType.includes('DEFAULT') && !columnType.includes('PRIMARY KEY')
+            ? columnType
+            : columnType.split(' ')[0];
+        try {
+            sqlite.exec(`ALTER TABLE ${sqlIdentifier(tableName)} ADD COLUMN ${columnName} ${addType}`);
+        } catch (e) {
+            throw new Error(`Failed to add column ${tableName}.${columnName}: ${e.message}`);
+        }
+        added.push(`Added column: ${tableName}.${columnName}`);
+    }
+    return added;
+}
+
+/**
+ * Older repairs created tables without their foreign keys, so deleting a parent left its rows behind.
+ * SQLite cannot add a key to a table, so each one is rebuilt; rows whose parent is already gone get what
+ * the key would have done (deleted or cleared). A table that cannot be rebuilt cleanly stays as it was.
+ */
+function restoreForeignKeys() {
+    const logger = require('../utils/logger');
+    const missing = [...migrationTables()].filter(([table, statement]) => statement.includes('FOREIGN KEY')
+        && tableExists(table) && !sqlite.pragma(`foreign_key_list(${sqlIdentifier(table)})`).length);
+    if (!missing.length) return [];
+
+    const restored = [];
+    // Ignored inside a transaction, and dropping a parent with keys enforced would delete its children.
+    sqlite.pragma('foreign_keys = OFF');
+    try {
+        for (const [table, statement] of missing) {
+            try {
+                sqlite.transaction(() => rebuildWithForeignKeys(table, statement))();
+                restored.push(`Restored foreign keys: ${table}`);
+            } catch (error) {
+                logger.warn(`Kept ${table} without its foreign keys (${error.message}); `
+                    + 'deleting a parent row will not clean up its rows', 'Database');
+            }
+        }
+    } finally {
+        sqlite.pragma('foreign_keys = ON');
+    }
+    return restored;
+}
+
+function rebuildWithForeignKeys(table, statement) {
+    const rebuilt = `__fk_${table}`;
+    const [oldTable, newTable] = [table, rebuilt].map(sqlIdentifier);
+    sqlite.exec(statement.replace(`\`${table}\``, `\`${rebuilt}\``).replaceAll(`"${table}".`, `"${rebuilt}".`));
+    addMissingColumns(rebuilt, expectedSchema[table]);
+    const known = getTableColumns(rebuilt);
+    const extra = getTableColumns(table).filter(column => !known.includes(column));
+    if (extra.length) throw new Error(`it has unknown columns ${extra.join(', ')}`);
+
+    for (const key of sqlite.pragma(`foreign_key_list(${newTable})`)) {
+        const column = sqlIdentifier(key.from);
+        const orphaned = `${column} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ${sqlIdentifier(key.table)} AS parent
+            WHERE parent.${sqlIdentifier(key.to)} = ${oldTable}.${column})`;
+        sqlite.exec(key.on_delete === 'CASCADE'
+            ? `DELETE FROM ${oldTable} WHERE ${orphaned}`
+            : `UPDATE ${oldTable} SET ${column} = NULL WHERE ${orphaned}`);
+    }
+    const copied = getTableColumns(table).map(sqlIdentifier).join(', ');
+    sqlite.exec(`INSERT INTO ${newTable} (${copied}) SELECT ${copied} FROM ${oldTable}`);
+    const indexes = sqlite.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL").all(table);
+    sqlite.exec(`DROP TABLE ${oldTable}`);
+    sqlite.exec(`ALTER TABLE ${newTable} RENAME TO ${oldTable}`);
+    for (const { sql } of indexes) sqlite.exec(sql);
+    if (sqlite.pragma(`foreign_key_check(${oldTable})`).length) throw new Error('some rows point at missing parents');
+}
+
+/** Every CREATE TABLE the current migrations hold, so a repaired table keeps its keys, checks and references. */
+function migrationTables() {
+    const tables = new Map();
+    for (const { sql } of readMigrationFiles({ migrationsFolder: BASELINE_MIGRATIONS })) {
+        for (const statement of sql) {
+            const name = /^\s*CREATE TABLE [`"]([^`"]+)[`"]/i.exec(statement)?.[1];
+            if (name) tables.set(name, statement);
+        }
+    }
+    return tables;
+}
+
 function validateAndFixSchema() {
     const fixes = [];
+    const createStatements = migrationTables();
     const levelTracksMissing = tableExists('member_levels') && !getTableColumns('member_levels').includes('manual_adjustment');
 
     for (const [tableName, columns] of Object.entries(expectedSchema)) {
         if (!tableExists(tableName)) {
-            const columnDefs = Object.entries(columns).map(([col, type]) => `${col} ${type}`).join(', ');
-
-            sqlite.exec(`CREATE TABLE IF NOT EXISTS ${tableName} (${columnDefs})`);
+            sqlite.exec(createStatements.get(tableName));
             fixes.push(`Created table: ${tableName}`);
-            continue;
         }
-
-        const existingColumns = getTableColumns(tableName);
-
-        for (const [columnName, columnType] of Object.entries(columns)) {
-            if (!existingColumns.includes(columnName)) {
-                // SQLite accepts constant defaults when adding columns; retain them so
-                // compatibility-created rows behave like migrated rows.
-                const simpleType = columnType.split(' ')[0];
-                const addType = columnType.includes('DEFAULT') && !columnType.includes('PRIMARY KEY')
-                    ? columnType
-                    : simpleType;
-                try {
-                    sqlite.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${addType}`);
-                    fixes.push(`Added column: ${tableName}.${columnName}`);
-                } catch (e) {
-                    // Column might already exist or other error - silently ignore duplicates
-                    if (!e.message.includes('duplicate column')) {
-                        // Will be logged by runMigrations if dbLoggingEnabled
-                        throw new Error(`Failed to add column ${tableName}.${columnName}: ${e.message}`);
-                    }
-                }
-            }
-        }
+        fixes.push(...addMissingColumns(tableName, columns));
     }
 
     if (levelTracksMissing) {
@@ -487,6 +551,9 @@ const runMigrations = async () => {
 
     if (baseline?.failed) baseline = applyMigrations(BASELINE_MIGRATIONS, { legacy: false });
     if (baseline?.failed) logger.error('Database baseline migration failed; retrying on next start:', baseline.failed);
+    else if (baseline) {
+        for (const fix of restoreForeignKeys()) logger.info(fix, 'Database');
+    }
 };
 
 module.exports = { db, sqlite, runMigrations, applyMigrations, LEGACY_MIGRATIONS, BASELINE_MIGRATIONS };

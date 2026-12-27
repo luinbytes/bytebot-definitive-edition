@@ -327,7 +327,8 @@ describe('database migrations', () => {
         await database.runMigrations();
         const tracks = migrationJournal.find(entry => entry.tag === '0029_level_tracks').when;
         rewindToLegacy(database.sqlite, tracks);
-        database.sqlite.exec("CREATE TABLE IF NOT EXISTS probe_block (id integer); DROP TABLE member_levels; CREATE VIEW member_levels AS SELECT 1 AS guild_id");
+        database.sqlite.exec(`INSERT INTO member_levels (guild_id, user_id, xp, updated_at) VALUES ('guild1', 'user1', 100, 1);
+            CREATE TRIGGER stuck BEFORE UPDATE ON member_levels BEGIN SELECT RAISE(ABORT, 'stuck'); END`);
 
         await database.runMigrations();
 
