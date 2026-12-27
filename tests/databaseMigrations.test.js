@@ -223,6 +223,10 @@ describe('database migrations', () => {
 
         expect(database.sqlite.prepare('SELECT owner_id, original_owner_id FROM bytepods').get())
             .toEqual({ owner_id: 'owner', original_owner_id: 'original' });
+        const replayed = database.sqlite.prepare('SELECT COUNT(*) FROM __drizzle_migrations WHERE hash = ?').pluck();
+        for (const migration of readMigrationFiles({ migrationsFolder: './drizzle/legacy' })) {
+            expect(replayed.get(migration.hash)).toBe(0);
+        }
         expect(database.sqlite.prepare("PRAGMA index_list('member_levels')").all().map(index => index.name))
             .toEqual(expect.arrayContaining(['member_levels_guild_xp_idx', 'member_levels_guild_text_xp_idx', 'member_levels_guild_voice_xp_idx']));
     });
@@ -576,9 +580,12 @@ describe('database migrations', () => {
             );
         `);
         const appliedMigration = seed.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)');
-        readMigrationFiles({ migrationsFolder: './drizzle/legacy' }).forEach(migration => {
-            appliedMigration.run(migration.hash, migration.folderMillis);
-        });
+        // With every migration on record, only the compatibility repair can create the missing tables.
+        for (const migrationsFolder of ['./drizzle/legacy', './drizzle']) {
+            for (const migration of readMigrationFiles({ migrationsFolder })) {
+                appliedMigration.run(migration.hash, migration.folderMillis);
+            }
+        }
         seed.close();
 
         database = require('../src/database');

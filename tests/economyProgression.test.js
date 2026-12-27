@@ -102,12 +102,82 @@ describe('economy games and progression', () => {
         expect(service.actGame({ guildId: 'guild1', userId: 'user1', sessionId: crash.id, nonce: crash.nonce, action: 'cashout' }).status)
             .toBe('cashed_out');
 
-        const blackjack = service.playGame({ guildId: 'guild1', userId: 'user1', game: 'blackjack', bet: 10 });
-        if (blackjack.status === 'active') {
-            expect(service.actGame({
-                guildId: 'guild1', userId: 'user1', sessionId: blackjack.id, nonce: blackjack.nonce, action: 'stand'
-            }).status).not.toBe('active');
+    });
+
+    function play(game, bet = 100) {
+        const session = service.playGame({ guildId: 'guild1', userId: 'user1', game, bet });
+        return {
+            session,
+            act: (action, value) => service.actGame({
+                guildId: 'guild1', userId: 'user1', sessionId: session.id, nonce: session.nonce, action, value
+            })
+        };
+    }
+
+    test.each([
+        ['won', 200, [[10, 'S'], [9, 'S']], [[10, 'H'], [7, 'H']], []],
+        ['lost', 0, [[10, 'S'], [7, 'S']], [[10, 'H'], [8, 'H']], []],
+        ['cashed_out', 100, [[10, 'S'], [8, 'S']], [[10, 'H'], [8, 'H']], []],
+        ['won', 200, [[10, 'S'], [2, 'S']], [[10, 'H'], [6, 'H']], [[10, 'D']]],
+        ['lost', 0, [[10, 'S'], [9, 'S']], [[10, 'H'], [6, 'H']], [[5, 'D']]]
+    ])('blackjack stand is %s and credits %i when the dealer draws to 17', (status, credit, player, dealer, deck) => {
+        jest.spyOn(service, 'interactiveState').mockReturnValue({ deck, player, dealer });
+        expect(play('blackjack').act('stand')).toMatchObject({ status, credit });
+    });
+
+    test('ladder climbs and pays by the published survival and return tables', () => {
+        const { GAME_TABLES: { LADDER_SURVIVAL, LADDER_RETURNS } } = require('../src/services/economyService');
+        LADDER_SURVIVAL.forEach((survival, index) => {
+            const climbTo = lastDraw => {
+                const game = play('ladder');
+                draws.push(...LADDER_SURVIVAL.slice(0, index), lastDraw);
+                let result;
+                for (let rung = 0; rung <= index; rung++) result = game.act('climb');
+                return { game, result };
+            };
+            const safe = climbTo(survival);
+            const paid = index === LADDER_RETURNS.length - 1 ? safe.result : safe.game.act('cashout');
+            expect(paid.credit).toBe(Math.floor(100 * LADDER_RETURNS[index]));
+            expect(climbTo(survival + 1).result).toMatchObject({ status: 'lost', credit: 0 });
+        });
+    });
+
+    test('crash busts at the drawn point and pays the last step reached', () => {
+        const { GAME_TABLES: { CRASH_POINTS, CRASH_STEPS } } = require('../src/services/economyService');
+        let previous = 0;
+        for (const [limit, point] of CRASH_POINTS) {
+            const reachable = CRASH_STEPS.filter(step => step < point);
+            for (const draw of [previous + 1, limit]) {
+                draws.push(draw);
+                const bust = play('crash');
+                reachable.forEach(step => expect(bust.act('advance')).toMatchObject({ status: 'active', state: { current: step } }));
+                expect(bust.act('advance')).toMatchObject({ status: 'lost', credit: 0 });
+            }
+            draws.push(limit);
+            const cashed = play('crash');
+            reachable.forEach(() => cashed.act('advance'));
+            expect(cashed.act('cashout').credit).toBe(reachable.at(-1) || 100);
+            previous = limit;
         }
+    });
+
+    test('bombs hides three bombs and pays the published return for each safe cell', () => {
+        const { GAME_TABLES: { bombsReturn } } = require('../src/services/economyService');
+        const start = () => {
+            const game = play('bombs');
+            const { bombs } = game.session.state;
+            expect(new Set(bombs).size).toBe(3);
+            return { ...game, bombs, safe: Array.from({ length: 25 }, (_, cell) => cell).filter(cell => !bombs.includes(cell)) };
+        };
+        const bust = start();
+        expect(bust.act('reveal', bust.bombs[0])).toMatchObject({ status: 'lost', credit: 0 });
+        for (const count of [1, 2, 10]) {
+            const game = start();
+            game.safe.slice(0, count).forEach(cell => game.act('reveal', cell));
+            expect(game.act('cashout')).toMatchObject({ status: 'cashed_out', credit: Math.floor(100 * bombsReturn(count)) });
+        }
+        const cleared = start();
+        expect(cleared.safe.map(cell => cleared.act('reveal', cell)).at(-1)).toMatchObject({ status: 'won', credit: 1200 });
     });
 
     test('binds interactive sessions to one actor and refunds an expired wager once', () => {

@@ -1,3 +1,6 @@
+jest.mock('../src/services/personalUtilityService', () => ({
+    clearAfk: jest.fn().mockResolvedValue(null), handleAfkMessage: jest.fn()
+}));
 jest.mock('../src/utils/honeypotUtil', () => ({ handleHoneypotMessage: jest.fn().mockResolvedValue(false) }));
 jest.mock('../src/utils/uwuLockUtil', () => ({ handleUwuLockMessage: jest.fn().mockResolvedValue(false) }));
 jest.mock('../src/services/antiraidService', () => ({

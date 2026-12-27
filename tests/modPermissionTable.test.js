@@ -1,4 +1,5 @@
 // Every /mod subcommand needs an explicit permission rule; a new one without a rule is refused.
+process.env.DATABASE_URL = ':memory:';
 const { PermissionFlagsBits } = require('discord.js');
 const mod = require('../src/commands/moderation/mod');
 

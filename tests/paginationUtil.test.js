@@ -300,11 +300,7 @@ describe('Pagination Utility', () => {
         });
 
         test('should navigate to previous page', async () => {
-            let currentPage = 1;
-            const renderPage = jest.fn().mockImplementation(async (page) => {
-                currentPage = page;
-                return { data: { title: `Page ${page}` } };
-            });
+            const renderPage = jest.fn(async page => ({ data: { title: `Page ${page}` } }));
 
             await handlePaginationInteraction({
                 message: mockMessage,
@@ -314,19 +310,13 @@ describe('Pagination Utility', () => {
                 customIdPrefix: 'test'
             });
 
-            // Start at page 1
-            currentPage = 1;
+            for (const action of ['next', 'next', 'prev', 'prev', 'prev']) {
+                await mockCollector.listeners.collect({
+                    user: { id: '123' }, update: jest.fn().mockResolvedValue({}), customId: `test_${action}`
+                });
+            }
 
-            const mockButtonInteraction = {
-                user: { id: '123' },
-                update: jest.fn().mockResolvedValue({}),
-                customId: 'test_prev'
-            };
-
-            // Trigger the 'collect' event with prev button
-            await mockCollector.listeners.collect(mockButtonInteraction);
-
-            expect(renderPage).toHaveBeenCalledWith(0); // Should render page 0
+            expect(renderPage.mock.calls).toEqual([[1], [2], [1], [0], [0]]);
         });
     });
 });

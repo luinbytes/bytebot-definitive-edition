@@ -125,6 +125,11 @@ test('voiceStateUpdate leave records voice minutes; ready recovery leaves that t
     seedSessions();
     const record = await callers['voiceStateUpdate leave']();
     expect(record.mock.calls).toEqual([['new-user', 'guild', 'voice', 2], ['old-user', 'guild', 'voice', 61]]);
+
+    seedSessions();
+    await callers['ready recovery']();
+    expect(rows().sessions).toEqual([]);
+    expect(mockRecordActivity).not.toHaveBeenCalled();
 });
 
 test('ready recovery credits a session only up to shortly after it was last seen, not the whole outage', async () => {

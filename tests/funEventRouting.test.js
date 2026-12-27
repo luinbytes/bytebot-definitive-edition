@@ -1,3 +1,6 @@
+jest.mock('../src/services/personalUtilityService', () => ({
+    clearAfk: jest.fn().mockResolvedValue(null), handleAfkMessage: jest.fn()
+}));
 jest.mock('../src/utils/bookmarkUtil', () => ({ markDeleted: jest.fn().mockResolvedValue(0) }));
 jest.mock('../src/services/antiraidService', () => ({ handleMassMention: jest.fn().mockResolvedValue(false) }));
 jest.mock('../src/services/automodService', () => ({ handleMessage: jest.fn().mockResolvedValue(false) }));
@@ -56,6 +59,23 @@ describe('fun event routing', () => {
 
         expect(funService.captureEdited).not.toHaveBeenCalled();
         expect(funService.captureReaction).not.toHaveBeenCalled();
+    });
+
+    test('a honeypot message never reaches responders or activity tracking', async () => {
+        const { handleHoneypotMessage } = require('../src/utils/honeypotUtil');
+        const client = {
+            autoResponderService: { checkMessage: jest.fn() },
+            activityStreakService: { recordActivity: jest.fn(), recordActiveHour: jest.fn() }
+        };
+        const message = { id: 'message1', guild: { id: 'guild1' }, author: { id: 'user1', bot: false } };
+        handleHoneypotMessage.mockResolvedValueOnce(true);
+        await created.execute(message, client);
+        expect(client.autoResponderService.checkMessage).not.toHaveBeenCalled();
+        expect(client.activityStreakService.recordActivity).not.toHaveBeenCalled();
+
+        await created.execute(message, client);
+        expect(client.autoResponderService.checkMessage).toHaveBeenCalledTimes(1);
+        expect(client.activityStreakService.recordActivity).toHaveBeenCalledTimes(1);
     });
 
     test('lets active games consume member messages before responders', async () => {

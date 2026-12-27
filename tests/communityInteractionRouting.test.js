@@ -118,7 +118,7 @@ describe('community public interaction routing', () => {
         await interactionCreate.execute(interaction, createClient());
 
         const payload = interaction.replyPayload();
-        expect(payload.flags).toBeDefined();
+        expect(payload.flags).toEqual([MessageFlags.Ephemeral]);
         expect(payload.embeds[0].toJSON().title).toContain('Community Hub');
         expect(payload.components[0].components.map(button => button.data.custom_id)).toContain('community_page_starboard');
     });
@@ -221,6 +221,31 @@ describe('community public interaction routing', () => {
         }));
     });
 
+    test.each([['economy', 'economyService'], ['fun', 'funService']])('routes %s buttons to their service', async (prefix, name) => {
+        const interaction = createInteraction({ id: `${prefix}-button`, type: 'button', customId: `${prefix}:game:x` });
+        const service = { handleInteraction: jest.fn() };
+
+        await interactionCreate.execute(interaction, { ...createClient(), [name]: service });
+
+        expect(service.handleInteraction).toHaveBeenCalledWith(interaction);
+    });
+
+    test('acknowledges long-running commands before recording command usage', async () => {
+        const { dbLog } = require('../src/utils/dbLogger');
+        const client = createClient();
+        const calls = [];
+        client.commands.set('slow', {
+            data: { name: 'slow' }, permissions: [], longRunning: true, execute: async () => calls.push('executed')
+        });
+        const interaction = createInteraction({ id: 'slow-command', type: 'command', commandName: 'slow' });
+        interaction.deferReply.mockImplementation(async () => { await Promise.resolve(); calls.push('acknowledged'); });
+        dbLog.insert.mockImplementationOnce(async table => { calls.push(`recorded ${table}`); });
+
+        await interactionCreate.execute(interaction, client);
+
+        expect(calls).toEqual(['acknowledged', 'recorded users', 'executed']);
+    });
+
     test('deduplicates repeated economy lab gateway events', async () => {
         const execute = jest.fn();
         const client = createClient();
@@ -231,6 +256,7 @@ describe('community public interaction routing', () => {
         const replay = createInteraction({ id: 'economy-lab-replay', type: 'command', commandName: 'economy', group: 'lab', subcommand: 'buy' });
 
         await interactionCreate.execute(first, client);
+        jest.advanceTimersByTime(3000); // Past the command cooldown, which would also block the replay.
         await interactionCreate.execute(replay, client);
 
         expect(execute).toHaveBeenCalledTimes(1);

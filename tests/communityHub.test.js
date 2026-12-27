@@ -1,3 +1,4 @@
+const { MessageFlags } = require('discord.js');
 const community = require('../src/commands/utility/community');
 
 function createInteraction({ customId } = {}) {
@@ -26,7 +27,7 @@ describe('community hub interaction', () => {
         const buttonIds = payload.components[0].components.map(button => button.data.custom_id);
 
         expect(community.data.toJSON().name).toBe('community');
-        expect(payload.flags).toBeDefined();
+        expect(payload.flags).toEqual([MessageFlags.Ephemeral]);
         expect(embed.title).toContain('Community Hub');
         expect(embed.fields.map(field => field.name)).toEqual(expect.arrayContaining([
             'Your Progress',
@@ -92,7 +93,7 @@ describe('community hub interaction', () => {
 
         const payload = interaction.replyPayload();
         expect(interaction.deferUpdate).not.toHaveBeenCalled();
-        expect(payload.flags).toBeDefined();
+        expect(payload.flags).toEqual([MessageFlags.Ephemeral]);
         expect(payload.embeds[0].toJSON().title).toContain('Destination Unavailable');
     });
 });

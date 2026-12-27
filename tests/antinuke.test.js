@@ -198,6 +198,7 @@ describe('Greed-compatible AntiNuke', () => {
         await event.execute({ ...audit('owner-action'), executorId: guild.ownerId }, guild);
         await event.execute({ ...audit('bot-action'), executorId: guild.members.me.id }, guild);
         expect(attacker.roles.remove).toHaveBeenCalledTimes(1);
+        expect(database.sqlite.prepare('SELECT DISTINCT actor_id FROM antinuke_incidents').pluck().all()).toEqual(['actor1']);
     });
 
     test('bans a moderator runs through ByteBot count against that moderator, not the bot', async () => {

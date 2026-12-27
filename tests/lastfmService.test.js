@@ -1,3 +1,4 @@
+const crypto = require('node:crypto');
 const Database = require('better-sqlite3');
 
 function schema(sqlite) {
@@ -149,11 +150,19 @@ describe('LastfmService', () => {
         await expect(service.completeOAuth(login.state, 'token')).rejects.toThrow('state');
         expect(service.fetch.mock.calls[0][1].method).toBe('POST');
         expect(service.fetch.mock.calls[0][1].redirect).toBe('error');
+        const signature = crypto.createHash('md5').update('api_keykeymethodauth.getSessiontokentokensecret').digest('hex');
+        expect(service.fetch.mock.calls[0][1].body.get('api_sig')).toBe(signature);
     });
 
     test('requires HTTPS callback and a 32-character encryption secret for OAuth', () => {
         const { LastfmService, trustedUrl } = require('../src/services/lastfmService');
-        expect(new LastfmService({ sqlite, apiKey: 'key', sharedSecret: 'secret', callbackUrl: 'http://localhost/callback', sessionEncryptionKey: 'short' }).oauthReady()).toBe(false);
+        const ready = overrides => new LastfmService({
+            sqlite, apiKey: 'key', sharedSecret: 'secret', callbackUrl: 'https://bot.example/callback',
+            sessionEncryptionKey: 'x'.repeat(32), ...overrides
+        }).oauthReady();
+        expect(ready()).toBe(true);
+        expect(ready({ callbackUrl: 'http://bot.example/callback' })).toBe(false);
+        expect(ready({ sessionEncryptionKey: 'x'.repeat(31) })).toBe(false);
         expect(trustedUrl('https://lastfm.freetls.fastly.net/i/u/300x300/a.jpg', true)).toContain('fastly');
         expect(trustedUrl('https://attacker.example/a.jpg', true)).toBeNull();
     });

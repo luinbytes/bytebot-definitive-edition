@@ -1,6 +1,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { MessageFlags } = require('discord.js');
 
 describe('personal utilities', () => {
     let tempDir;
@@ -80,7 +81,7 @@ describe('personal utilities', () => {
         expect(interaction.reply).toHaveBeenCalledWith(expect.objectContaining({
             content: expect.stringContaining('Diary entry #'),
             allowedMentions: { parse: [], repliedUser: false },
-            flags: expect.any(Array)
+            flags: [MessageFlags.Ephemeral]
         }));
         expect(await service.listDiaryEntries('user1')).toEqual([
             expect.objectContaining({ content: 'from slash' })
@@ -109,10 +110,12 @@ describe('personal utilities', () => {
             (user_id, message, trigger_at, created_at, active)
             VALUES ('user1', 'test', ?, 1, 1)`).run(Date.now() + 60_000);
         const ReminderService = require('../src/services/reminderService');
-        const reminderService = new ReminderService({});
+        const fetchUser = jest.fn().mockResolvedValue(null);
+        const reminderService = new ReminderService({ users: { fetch: fetchUser } });
 
         await reminderService.fireReminder(1);
 
+        expect(fetchUser).not.toHaveBeenCalled();
         expect(database.sqlite.prepare('SELECT active FROM reminders WHERE id = 1').get().active).toBe(1);
         reminderService.cleanup();
     });

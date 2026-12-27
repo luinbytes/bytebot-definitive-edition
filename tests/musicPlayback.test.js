@@ -156,7 +156,9 @@ describe('music playback', () => {
         const { MusicLibrary, MusicService } = require('../src/services/musicService');
         const sqlite = new Database(':memory:');
         const library = new MusicLibrary(libraryRoot);
-        const track = library.resolve('one').tracks[0];
+        // Within the two-second manifest tolerance, so only the cap can reject the probed 601.
+        const track = { ...library.resolve('one').tracks[0], durationSeconds: 600 };
+        library.tracks.set(track.id, track);
         const service = new MusicService({
             library, db: testDb(sqlite), probe: async () => ({ codec: 'mp3', durationSeconds: 601 })
         });
@@ -291,6 +293,12 @@ describe('music playback', () => {
             guild_id: 'guild1', dj_role_id: 'dj1', autoplay: 1
         });
         expect(reply).toHaveBeenCalledTimes(2);
+
+        interaction.member.permissions.has = permission => permission !== PermissionFlagsBits.ManageGuild;
+        interaction.options.getString = () => 'disable';
+        await service.execute(interaction);
+        expect(sqlite.prepare('SELECT autoplay FROM music_config').get().autoplay).toBe(1);
+        expect(reply.mock.calls[2][0].embeds[0].data.title).toContain('Access Denied');
         sqlite.close();
     });
 
@@ -374,7 +382,7 @@ describe('music playback', () => {
         expect(stage.reply.mock.calls[0][0].embeds[0].data.description).toContain('standard server voice');
         expect(service.players.get('guild1').queue).toHaveLength(25);
         expect(finalRequests.some(request => request.editReply.mock.calls
-            .some(call => call[0].embeds[0].data.description.includes('25')))).toBe(true);
+            .some(call => call[0].embeds[0].data.title.includes('Queue Full')))).toBe(true);
         await service.cleanup();
         sqlite.close();
     });

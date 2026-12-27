@@ -52,7 +52,7 @@ test('discovery excludes adapters and private operations for every caller', asyn
     client.commands.set('menu', { data: { type: 2, name: 'menu' } });
     const bot = text(await execute(client, 'bot'));
     for (const path of ['bot help', 'bot ping', 'bot stats']) expect(bot).toContain(`/${path}`);
-    for (const path of ['avatar', 'help', 'deploy', 'secret', 'bot deploy', 'bot unregister', 'bot guild', 'bot achievement check']) {
+    for (const path of ['avatar', 'help', 'deploy', 'secret', 'menu', 'bot deploy', 'bot unregister', 'bot guild', 'bot achievement check']) {
         expect(text(await execute(client, path))).toContain('Command Not Found');
     }
     expect(bot).toContain('Utility');

@@ -124,7 +124,11 @@ describe('server presentation', () => {
             guildId: 'guild1', name: 'Community', description: 'A friendly server', memberCount: 42,
             invite: 'https://discord.gg/community', tags: ['games', 'social'], bumpedAt: 1000
         }));
-        expect(service.listListings('games')).toEqual([expect.not.objectContaining({ ownerId: expect.anything() })]);
+        const [listing, ...others] = service.listListings('games');
+        expect(others).toEqual([]);
+        expect(Object.keys(listing).sort()).toEqual([
+            'banner', 'bumpedAt', 'description', 'guildId', 'icon', 'invite', 'memberCount', 'name', 'tags', 'updatedAt'
+        ]);
         expect(() => service.bump('guild1', 'admin1')).toThrow('one hour');
         service.now = () => 3601000;
         expect(service.bump('guild1', 'admin1').bumpedAt).toBe(3601000);

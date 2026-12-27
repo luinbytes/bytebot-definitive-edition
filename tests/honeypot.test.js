@@ -32,10 +32,12 @@ describe('Honeypot utility helpers', () => {
 
     test('sanitizes URLs and caps snippets', () => {
         const snippet = sanitizeSnippet(`grab this https://bad.example/${'x'.repeat(200)}`);
+        const words = 'y'.repeat(120);
 
         expect(snippet).toContain('[link removed]');
         expect(snippet).not.toContain('https://bad.example');
-        expect(snippet.length).toBeLessThanOrEqual(120);
+        expect(sanitizeSnippet(words)).toBe(words);
+        expect(sanitizeSnippet(`${words}y`)).toBe(`${'y'.repeat(119)}...`);
     });
 
     test('builds compact audit-log reason', () => {
@@ -43,16 +45,5 @@ describe('Honeypot utility helpers', () => {
 
         expect(reason).toBe('Honeypot trap triggered in #danger: "spam text"');
         expect(reason.length).toBeLessThanOrEqual(512);
-    });
-});
-
-describe('Honeypot messageCreate integration', () => {
-    test('runs before auto-responder and activity tracking', () => {
-        const fs = require('fs');
-        const source = fs.readFileSync(path.resolve('src/events/messageCreate.js'), 'utf8');
-
-        expect(source.indexOf('handleHoneypotMessage')).toBeGreaterThan(-1);
-        expect(source.indexOf('handleHoneypotMessage')).toBeLessThan(source.indexOf('client.autoResponderService'));
-        expect(source.indexOf('handleHoneypotMessage')).toBeLessThan(source.indexOf('client.activityStreakService'));
     });
 });

@@ -92,21 +92,22 @@ afterEach(() => {
 describe('Achievement DM batching', () => {
     test('cascade of multiple awards produces a single combined DM', async () => {
         const defs = {
-            msg_1000: fakeAchievement('msg_1000', { emoji: '💬', title: 'Chatterbox' }),
-            combo_balanced: fakeAchievement('combo_balanced', { emoji: '⚖️', title: 'Balanced User' }),
-            meta_master: fakeAchievement('meta_master', { emoji: '👑', title: 'Achievement Master' })
+            message_1000: fakeAchievement('message_1000', { emoji: '💬', title: 'Chatterbox' }),
+            combo_balanced_user: fakeAchievement('combo_balanced_user', { emoji: '⚖️', title: 'Balanced User' }),
+            meta_achievement_hunter: fakeAchievement('meta_achievement_hunter', { emoji: '👑', title: 'Achievement Master' })
         };
         const { service, sendMock } = buildService({ achievements: defs });
 
-        const ids = ['msg_1000', 'combo_balanced', 'meta_master'];
-        const awarded = [];
-        for (const id of ids) {
-            const def = await service._awardAchievementWithoutNotify('u1', 'g1', id);
-            if (def) awarded.push(def);
-        }
-        await service.notifyAchievementsBatch('u1', 'g1', awarded);
+        dbLog.select.mockImplementation(async table => ({
+            activityStreaks: { currentStreak: 0, totalActiveDays: 0 },
+            activityAchievements: []
+        })[table] ?? null);
+        service.isUserOptedOut = jest.fn().mockResolvedValue(false);
+        service.getUserTotals = jest.fn().mockResolvedValue({
+            totalMessages: 1000, totalVoiceMinutes: 6000, totalCommands: 500, totalBytepods: 0
+        });
+        await service.checkAllAchievements('u1', 'g1');
 
-        expect(awarded).toHaveLength(3);
         expect(dbLog.insert).toHaveBeenCalledTimes(3);
         expect(sendMock).toHaveBeenCalledTimes(1);
 
@@ -385,7 +386,9 @@ describe('Achievement award idempotency', () => {
                 })
             }))
         }));
+        db.delete = jest.fn(() => ({ where: jest.fn(() => { rows.clear(); return { changes: 1 }; }) }));
         dbLog.insert.mockImplementation(async (_table, operation) => operation());
+        dbLog.delete.mockImplementation(async (_table, operation) => operation());
 
         return rows;
     }
