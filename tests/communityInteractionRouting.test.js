@@ -123,6 +123,21 @@ describe('community public interaction routing', () => {
         expect(payload.components[0].components.map(button => button.data.custom_id)).toContain('community_page_starboard');
     });
 
+    test.each([
+        [{ group: 'lab', subcommand: 'open' }, 'community lab open'],
+        [{ subcommand: 'open' }, 'community open'],
+        [{}, 'community']
+    ])('achievement tracking records the full command path, case %#', async (options, path) => {
+        const interaction = createInteraction({ id: `tracked-${path}`, type: 'command', commandName: 'community', ...options });
+        const client = createClient();
+        client.commands.set('community', { data: { name: 'community' }, execute: jest.fn() });
+        client.activityStreakService = { recordActivity: jest.fn(), recordCommandUsage: jest.fn() };
+
+        await interactionCreate.execute(interaction, client);
+
+        expect(client.activityStreakService.recordCommandUsage).toHaveBeenCalledWith('member-1', 'guild-1', path);
+    });
+
     test('routes the public Starboard page with the Discord client and a safe edited response', async () => {
         const interaction = createInteraction({ id: 'community-starboard-button', type: 'button', customId: 'community_page_starboard' });
         const client = createClient();

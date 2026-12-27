@@ -81,11 +81,13 @@ const CORE_ACHIEVEMENTS = [
         [50000, 'Communication King', '👑', 'legendary', 750, true],
         [100000, 'Legendary Linguist', '💎', 'mythic', 1000, true],
     ]),
-    ...named('message', 'special', [
+    ...named('message', 'threshold', [
         [
             'perfect_day', 'Perfect Day',
-            'Send messages in all 24 hours of a single day', '🕐', 'rare', 200, { type: 'all_hours_active', hourCount: 24 }
+            'Send messages in all 24 hours of a single day', '🕐', 'rare', 200, { activeHoursInDay: 24 }
         ],
+    ]),
+    ...named('message', 'special', [
         [
             'night_owl', 'Night Owl',
             'Send 1,000 messages between midnight and 6 AM', '🦉', 'epic', 250, { type: 'night_messages', count: 1000, hours: [0, 1, 2, 3, 4, 5] }, true
@@ -124,10 +126,10 @@ const CORE_ACHIEVEMENTS = [
         [5000, 'Command Virtuoso', '⚡', 'legendary', 750, true],
         [10000, 'Command Deity', '💎', 'mythic', 1000, true],
     ]),
-    ...named('command', 'special', [
+    ...named('command', 'threshold', [
         [
             'explorer', 'Command Explorer',
-            'Use 50 different bot commands', '🗺️', 'rare', 150, { type: 'unique_commands', count: 50 }
+            'Use 50 different bot commands', '🗺️', 'rare', 150, { uniqueCommands: 50 }
         ],
     ]),
 

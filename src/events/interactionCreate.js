@@ -618,6 +618,11 @@ module.exports = {
         setTimeout(() => timestamps.delete(interaction.user.id), cooldownAmount);
 
         // 7. Execution
+        const commandPath = [
+            interaction.commandName,
+            interaction.options.getSubcommandGroup(false),
+            interaction.options.getSubcommand(false)
+        ].filter(Boolean).join(' ');
         try {
             await command.execute(interaction, client);
 
@@ -631,11 +636,11 @@ module.exports = {
                         1
                     );
 
-                    // Track unique command usage for Command Explorer achievement
+                    // Command Explorer counts each subcommand: there are too few top-level commands to reach 50
                     await client.activityStreakService.recordCommandUsage(
                         interaction.user.id,
                         interaction.guild.id,
-                        interaction.commandName
+                        commandPath
                     );
                 } catch (trackError) {
                     logger.error('Activity streak tracking error:', trackError);
@@ -643,13 +648,6 @@ module.exports = {
                 }
             }
         } catch (error) {
-            // Build detailed context for debugging
-            const subcommand = interaction.options.getSubcommand(false);
-            const subcommandGroup = interaction.options.getSubcommandGroup(false);
-            let commandPath = interaction.commandName;
-            if (subcommandGroup) commandPath += ` ${subcommandGroup}`;
-            if (subcommand) commandPath += ` ${subcommand}`;
-
             // Extract options for context (avoid sensitive data)
             const options = {};
             try {
